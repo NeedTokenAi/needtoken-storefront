@@ -138,7 +138,7 @@ export function useLogin(options: { onAuthenticated?: () => unknown } = {}) {
 
   const formValidation = useFormValidation(['email', 'password'])
   formValidation.addRule('email', formValidation.requiredRule())
-  formValidation.addRule('email', formValidation.emailRule())
+  formValidation.addRule('email', formValidation.accountOrEmailRule())
   formValidation.addRule('password', formValidation.requiredRule())
   const error = ref('')
   const info = ref('')
@@ -669,6 +669,11 @@ export function useLogin(options: { onAuthenticated?: () => unknown } = {}) {
     const reason = typeof route.query.reason === 'string' ? route.query.reason : ''
     if (reason === 'password_changed') {
       info.value = t('auth.login.passwordChangedTip')
+      const nextQuery = { ...route.query }
+      delete nextQuery.reason
+      router.replace({ path: route.path, query: nextQuery })
+    } else if (reason === 'session_revoked') {
+      error.value = t('auth.login.sessionRevokedTip')
       const nextQuery = { ...route.query }
       delete nextQuery.reason
       router.replace({ path: route.path, query: nextQuery })

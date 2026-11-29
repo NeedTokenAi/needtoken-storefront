@@ -60,7 +60,13 @@ type Service struct {
 	authUnitOfWork        AuthUnitOfWork
 	inviteCodes           InviteCodeChecker
 	loginHistory          LoginHistoryReader
+	totpVerifier          func(userID uint, code string) error
 	runtimeGuard          *authRuntimeGuard
+}
+
+// SetTOTPVerifier 注入用户 2FA 动态码校验器（用于修改登录账号名等敏感资料变更的二次核验）。
+func (s *Service) SetTOTPVerifier(fn func(userID uint, code string) error) {
+	s.totpVerifier = fn
 }
 
 type MemberLevelAssigner interface {
@@ -123,10 +129,34 @@ type UserJWTClaims struct {
 	Email        string `json:"email"`
 	TokenVersion uint64 `json:"token_version"`
 	Typ          string `json:"typ,omitempty"`
+	SessionID    string `json:"sid,omitempty"`
+	DeviceID     string `json:"did,omitempty"`
 	// ResellerID 签发时所在的分销站点（主站为 0）。令牌只在同一站点有效，
 	// 防止分销商在自己的域名上截获的令牌被拿到主站或其他分销站使用。
 	ResellerID uint `json:"rid,omitempty"`
 	jwt.RegisteredClaims
+}
+
+// AttachSessionToUserJWT 将服务端会话与设备标识写入访问令牌，并对齐分销站点。
+// 当启用服务端会话时，签名有效期放宽至 maxSignatureHours 上限，实际存活期由服务端 Session.ExpiresAt 权威控制。
+func (s *Service) AttachSessionToUserJWT(tokenString, sessionID, deviceID string, resellerID uint, maxSignatureHours int) (string, error) {
+	if tokenString == "" {
+		return "", nil
+	}
+	claims, err := s.ParseUserJWT(tokenString)
+	if err != nil {
+		return "", err
+	}
+	claims.SessionID = strings.TrimSpace(sessionID)
+	claims.DeviceID = strings.TrimSpace(deviceID)
+	claims.ResellerID = resellerID
+	if maxSignatureHours > 0 && claims.SessionID != "" {
+		candidateExp := time.Now().Add(time.Duration(maxSignatureHours) * time.Hour)
+		if claims.ExpiresAt == nil || claims.ExpiresAt.Time.Before(candidateExp) {
+			claims.ExpiresAt = jwt.NewNumericDate(candidateExp)
+		}
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.cfg.UserJWT.SecretKey))
 }
 
 // BindUserTokenTenant 将访问令牌绑定到签发请求所在的分销站点；主站（resellerID=0）原样返回。
@@ -447,13 +477,27 @@ func (s *Service) Register(email, password, code, inviteCode string, agreementAc
 	return user, token, expiresAt, nil
 }
 
-// LoginStep1 用户密码登录第一步：校验密码，根据是否启用 2FA 返回 challenge token 或正式 JWT。
-func (s *Service) LoginStep1(email, password string, rememberMe bool) (*UserLoginResult, error) {
-	normalized, err := normalizeEmail(email)
-	if err != nil {
-		return nil, err
+func (s *Service) resolveLoginAccount(raw string) (*userdomain.User, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.Contains(trimmed, "@") {
+		normalized, err := normalizeEmail(trimmed)
+		if err != nil {
+			return nil, "", err
+		}
+		u, err := s.userRepo.GetByEmail(normalized)
+		return u, normalized, err
 	}
-	user, err := s.userRepo.GetByEmail(normalized)
+	normalizedUser, ok := userdomain.NormalizeUsername(trimmed)
+	if !ok {
+		return nil, strings.ToLower(trimmed), ErrInvalidEmail
+	}
+	u, err := s.userRepo.GetByUsername(normalizedUser)
+	return u, "username:" + normalizedUser, err
+}
+
+// LoginStep1 用户密码登录第一步：校验密码（支持邮箱或登录账号名），根据是否启用 2FA 返回 challenge token 或正式 JWT。
+func (s *Service) LoginStep1(email, password string, rememberMe bool) (*UserLoginResult, error) {
+	user, _, err := s.resolveLoginAccount(email)
 	if err != nil {
 		return nil, err
 	}
@@ -1099,24 +1143,49 @@ func (s *Service) ParseLoginEmailChallengeToken(tokenString string) (*LoginEmail
 	return claims, nil
 }
 
-// LoginWithContext 执行带登录环境感知与账号级防爆破的密码登录。
+// LoginWithContext 执行带登录环境感知与账号级防爆破的密码登录（支持邮箱或独立登录账号名）。
 func (s *Service) LoginWithContext(ctx context.Context, input LoginContextInput) (*UserLoginResult, error) {
-	normalized, err := normalizeEmail(input.Email)
-	if err != nil {
-		return nil, err
+	trimmedInput := strings.TrimSpace(input.Email)
+	var lockKey string
+	if trimmedInput == "" || strings.Contains(trimmedInput, "@") {
+		normalized, err := normalizeEmail(trimmedInput)
+		if err != nil {
+			return nil, err
+		}
+		lockKey = normalized
+	} else {
+		normalizedUser, ok := userdomain.NormalizeUsername(trimmedInput)
+		if !ok {
+			return nil, ErrInvalidEmail
+		}
+		lockKey = "username:" + normalizedUser
 	}
-	if locked, retryAfter := s.checkAccountLoginLocked(ctx, normalized); locked {
+	if locked, retryAfter := s.checkAccountLoginLocked(ctx, lockKey); locked {
 		return nil, AccountLockedError{RetryAfterSeconds: retryAfter}
 	}
 
-	user, err := s.userRepo.GetByEmail(normalized)
+	var (
+		user *userdomain.User
+		err  error
+	)
+	if strings.HasPrefix(lockKey, "username:") {
+		user, err = s.userRepo.GetByUsername(strings.TrimPrefix(lockKey, "username:"))
+	} else {
+		user, err = s.userRepo.GetByEmail(lockKey)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if user == nil {
 		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$dummyhashtopreventtimingattacksxxxxxxxxxxxxxxxxxx"), []byte(input.Password))
-		s.recordAccountLoginFailure(ctx, normalized)
+		s.recordAccountLoginFailure(ctx, lockKey)
 		return nil, ErrInvalidCredentials
+	}
+	canonicalEmail := strings.ToLower(strings.TrimSpace(user.Email))
+	if canonicalEmail != "" && canonicalEmail != lockKey {
+		if locked, retryAfter := s.checkAccountLoginLocked(ctx, canonicalEmail); locked {
+			return nil, AccountLockedError{RetryAfterSeconds: retryAfter}
+		}
 	}
 	if strings.ToLower(user.Status) != constants.UserStatusActive {
 		return nil, ErrUserDisabled
@@ -1133,11 +1202,17 @@ func (s *Service) LoginWithContext(ctx context.Context, input LoginContextInput)
 		return nil, ErrEmailNotVerified
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(input.Password)); err != nil {
-		s.recordAccountLoginFailure(ctx, normalized)
+		s.recordAccountLoginFailure(ctx, lockKey)
+		if canonicalEmail != "" && canonicalEmail != lockKey {
+			s.recordAccountLoginFailure(ctx, canonicalEmail)
+		}
 		return nil, ErrInvalidCredentials
 	}
 
-	s.clearAccountLoginFailures(ctx, normalized)
+	s.clearAccountLoginFailures(ctx, lockKey)
+	if canonicalEmail != "" && canonicalEmail != lockKey {
+		s.clearAccountLoginFailures(ctx, canonicalEmail)
+	}
 
 	// 已开启 TOTP 时直接走 TOTP 验证，避免新环境叠加两次验证码
 	if user.TOTPEnabledAt != nil {

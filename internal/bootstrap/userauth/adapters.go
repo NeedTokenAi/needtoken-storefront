@@ -27,6 +27,9 @@ import (
 	usertotpapp "github.com/dujiao-next/internal/modules/identity/userauth/totp/application"
 	userauthtransport "github.com/dujiao-next/internal/modules/identity/userauth/transport/http"
 	notificationcontract "github.com/dujiao-next/internal/modules/notification/contract"
+	usersessionapp "github.com/dujiao-next/internal/modules/usersession/application"
+	usersessioncontract "github.com/dujiao-next/internal/modules/usersession/contract"
+	usersessiondomain "github.com/dujiao-next/internal/modules/usersession/domain"
 )
 
 // userProfileTransportAdapter 将用户认证服务适配为用户资料 transport 端口。
@@ -51,6 +54,11 @@ func (a userProfileTransportAdapter) ResolvePasswordChangeMode(user *userdomain.
 
 func (a userProfileTransportAdapter) UpdateProfile(userID uint, nickname, locale *string) (*userdomain.User, error) {
 	user, err := a.service.UpdateProfile(userID, nickname, locale)
+	return user, mapUserAuthTransportError(err)
+}
+
+func (a userProfileTransportAdapter) UpdateUsername(userID uint, username, currentPassword, totpCode string) (*userdomain.User, error) {
+	user, err := a.service.UpdateUsername(userID, username, currentPassword, totpCode)
 	return user, mapUserAuthTransportError(err)
 }
 
@@ -82,6 +90,7 @@ func (a userEmailTransportAdapter) ResolvePasswordChangeMode(user *userdomain.Us
 type userPasswordTransportAdapter struct {
 	auth     *userauthapp.Service
 	settings *settingsapp.Service
+	sessions *usersessionapp.Service
 }
 
 func (a userPasswordTransportAdapter) GetEmailVerificationEnabled(defaultValue bool) (bool, error) {
@@ -89,11 +98,20 @@ func (a userPasswordTransportAdapter) GetEmailVerificationEnabled(defaultValue b
 }
 
 func (a userPasswordTransportAdapter) ResetPassword(email, code, newPassword string) error {
-	return mapUserAuthTransportError(a.auth.ResetPassword(email, code, newPassword))
+	if err := a.auth.ResetPassword(email, code, newPassword); err != nil {
+		return mapUserAuthTransportError(err)
+	}
+	return nil
 }
 
 func (a userPasswordTransportAdapter) ChangePassword(userID uint, oldPassword, newPassword string) error {
-	return mapUserAuthTransportError(a.auth.ChangePassword(userID, oldPassword, newPassword))
+	if err := a.auth.ChangePassword(userID, oldPassword, newPassword); err != nil {
+		return mapUserAuthTransportError(err)
+	}
+	if a.sessions != nil {
+		_, _ = a.sessions.KickOtherDevices(context.Background(), userID, "", "password_changed")
+	}
+	return nil
 }
 
 // userVerifyTransportAdapter 将用户认证/设置服务适配为验证码发送端口。
@@ -128,13 +146,15 @@ func (a userVerifyTransportAdapter) VerifyEmailAuth(ctx context.Context, email, 
 
 // userTelegramTransportAdapter 将用户认证服务适配为 Telegram widget/MiniApp transport 端口。
 type userTelegramTransportAdapter struct {
-	auth *userauthapp.Service
+	auth     *userauthapp.Service
+	sessions *usersessionapp.Service
 }
 
 // userGoogleTransportAdapter adapts Google authentication application services
 // to the user HTTP transport port.
 type userGoogleTransportAdapter struct {
-	auth *userauthapp.Service
+	auth     *userauthapp.Service
+	sessions *usersessionapp.Service
 }
 
 func (a userGoogleTransportAdapter) LoginWithGoogle(ctx context.Context, credential string) (*userauthtransport.AuthLoginResult, error) {
@@ -145,7 +165,7 @@ func (a userGoogleTransportAdapter) LoginWithGoogle(ctx context.Context, credent
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, result)
+	return toUserAuthTransportLoginResult(ctx, a.auth, a.sessions, result, "google", "Google 快捷登录")
 }
 
 func (a userGoogleTransportAdapter) GetGoogleBinding(userID uint) (*userauthtransport.GoogleBindingResult, error) {
@@ -223,7 +243,7 @@ func (a userGoogleTransportAdapter) ExchangeGoogleRedirectLogin(
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, result)
+	return toUserAuthTransportLoginResult(ctx, a.auth, a.sessions, result, "google", "Google 重定向登录")
 }
 
 func (a userGoogleTransportAdapter) ExchangeGoogleRedirectBind(
@@ -267,12 +287,61 @@ func toGoogleTransportBindingResult(result *userauthapp.GoogleBinding) *userauth
 	}
 }
 
-// toUserAuthTransportLoginResult 转换登录结果，并把访问令牌绑定到当前请求所在的分销站点。
-func toUserAuthTransportLoginResult(ctx context.Context, auth *userauthapp.Service, result *userauthapp.UserLoginResult) (*userauthtransport.AuthLoginResult, error) {
+// toUserAuthTransportLoginResult 转换登录结果，校验设备黑名单，建立服务端设备会话并绑定分销租户。
+func toUserAuthTransportLoginResult(
+	ctx context.Context,
+	auth *userauthapp.Service,
+	sessions *usersessionapp.Service,
+	result *userauthapp.UserLoginResult,
+	loginSource string,
+	eventDesc string,
+) (*userauthtransport.AuthLoginResult, error) {
 	if result == nil {
 		return nil, nil
 	}
-	token, err := auth.BindUserTokenTenant(result.Token, resellercontract.RequestResellerID(ctx))
+	resellerID := resellercontract.RequestResellerID(ctx)
+	meta, _ := usersessioncontract.AuthRequestMetaFromContext(ctx)
+
+	if sessions != nil && result.User != nil && result.User.ID > 0 {
+		if result.Token == "" {
+			if _, err := sessions.CheckDeviceAllowed(result.User.ID, meta.RawDeviceToken, meta.UserAgent); err != nil {
+				return nil, mapUserAuthTransportError(err)
+			}
+		} else {
+			opened, err := sessions.OpenSession(ctx, usersessioncontract.OpenSessionInput{
+				UserID:         result.User.ID,
+				RawDeviceToken: meta.RawDeviceToken,
+				ClientIP:       meta.ClientIP,
+				Location:       meta.Location,
+				UserAgent:      meta.UserAgent,
+				LoginSource:    loginSource,
+				Event:          eventDesc,
+				ExpiresAt:      result.ExpiresAt,
+			})
+			if err != nil {
+				return nil, mapUserAuthTransportError(err)
+			}
+			token, signErr := auth.AttachSessionToUserJWT(result.Token, opened.SessionID, opened.DeviceID, resellerID, 24*30)
+			if signErr != nil {
+				return nil, signErr
+			}
+			return &userauthtransport.AuthLoginResult{
+				RequiresTOTP:        result.RequiresTOTP,
+				RequiresEmailVerify: result.RequiresEmailVerify,
+				MaskedEmail:         result.MaskedEmail,
+				TrustedDeviceToken:  result.TrustedDeviceToken,
+				User:                result.User,
+				Token:               token,
+				ExpiresAt:           result.ExpiresAt,
+				ChallengeToken:      result.ChallengeToken,
+				ChallengeExpiresAt:  result.ChallengeExpiresAt,
+				InviteRequired:      result.InviteRequired,
+				InviteTicket:        result.InviteTicket,
+			}, nil
+		}
+	}
+
+	token, err := auth.BindUserTokenTenant(result.Token, resellerID)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +362,8 @@ func toUserAuthTransportLoginResult(ctx context.Context, auth *userauthapp.Servi
 
 // userInviteTransportAdapter 将第三方登录补填邀请码用例适配为 transport 端口。
 type userInviteTransportAdapter struct {
-	auth *userauthapp.Service
+	auth     *userauthapp.Service
+	sessions *usersessionapp.Service
 }
 
 func (a userInviteTransportAdapter) CompleteInviteRegistration(ctx context.Context, ticket, inviteCode string) (*userauthtransport.AuthLoginResult, error) {
@@ -301,7 +371,7 @@ func (a userInviteTransportAdapter) CompleteInviteRegistration(ctx context.Conte
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, res)
+	return toUserAuthTransportLoginResult(ctx, a.auth, a.sessions, res, "web", "邀请注册登录")
 }
 
 func (a userTelegramTransportAdapter) toServicePayload(payload userauthtransport.TelegramAuthPayload) telegramauthapp.LoginPayload {
@@ -324,7 +394,7 @@ func (a userTelegramTransportAdapter) LoginWithTelegram(ctx context.Context, pay
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, res)
+	return toUserAuthTransportLoginResult(ctx, a.auth, a.sessions, res, "telegram", "Telegram 快捷登录")
 }
 
 func (a userTelegramTransportAdapter) LoginWithTelegramMiniApp(ctx context.Context, initData string) (*userauthtransport.AuthLoginResult, error) {
@@ -335,7 +405,7 @@ func (a userTelegramTransportAdapter) LoginWithTelegramMiniApp(ctx context.Conte
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, res)
+	return toUserAuthTransportLoginResult(ctx, a.auth, a.sessions, res, "telegram", "Telegram 小程序登录")
 }
 
 func (a userTelegramTransportAdapter) GetTelegramBinding(userID uint) (*userauthtransport.TelegramBindingResult, error) {
@@ -376,7 +446,8 @@ func (a userTelegramTransportAdapter) UnbindTelegram(userID uint) error {
 
 // userTelegramOIDCTransportAdapter 将用户认证服务适配为 Telegram OIDC transport 端口。
 type userTelegramOIDCTransportAdapter struct {
-	auth *userauthapp.Service
+	auth     *userauthapp.Service
+	sessions *usersessionapp.Service
 }
 
 func (a userTelegramOIDCTransportAdapter) StartTelegramOIDC(ctx context.Context, intent string, userID uint) (string, error) {
@@ -397,7 +468,7 @@ func (a userTelegramOIDCTransportAdapter) LoginWithTelegramOIDC(ctx context.Cont
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, res)
+	return toUserAuthTransportLoginResult(ctx, a.auth, a.sessions, res, "telegram", "Telegram OIDC 登录")
 }
 
 func (a userTelegramOIDCTransportAdapter) BindTelegramOIDC(ctx context.Context, userID uint, code, state string) (*externalidentitydomain.Identity, error) {
@@ -414,6 +485,7 @@ func (a userTelegramOIDCTransportAdapter) BindTelegramOIDC(ctx context.Context, 
 type userLoginTransportAdapter struct {
 	auth     *userauthapp.Service
 	settings *settingsapp.Service
+	sessions *usersessionapp.Service
 }
 
 func (a userLoginTransportAdapter) GetRegistrationEnabled(defaultValue bool) (bool, error) {
@@ -429,7 +501,24 @@ func (a userLoginTransportAdapter) Register(ctx context.Context, email, password
 	if err != nil {
 		return user, token, expiresAt, mapUserAuthTransportError(err)
 	}
-	token, err = a.auth.BindUserTokenTenant(token, resellercontract.RequestResellerID(ctx))
+	resellerID := resellercontract.RequestResellerID(ctx)
+	if a.sessions != nil && user != nil && user.ID > 0 && token != "" {
+		meta, _ := usersessioncontract.AuthRequestMetaFromContext(ctx)
+		if opened, oErr := a.sessions.OpenSession(ctx, usersessioncontract.OpenSessionInput{
+			UserID:         user.ID,
+			RawDeviceToken: meta.RawDeviceToken,
+			ClientIP:       meta.ClientIP,
+			Location:       meta.Location,
+			UserAgent:      meta.UserAgent,
+			LoginSource:    "web",
+			Event:          "注册并自动登录",
+			ExpiresAt:      expiresAt,
+		}); oErr == nil {
+			token, err = a.auth.AttachSessionToUserJWT(token, opened.SessionID, opened.DeviceID, resellerID, 24*30)
+			return user, token, expiresAt, err
+		}
+	}
+	token, err = a.auth.BindUserTokenTenant(token, resellerID)
 	return user, token, expiresAt, err
 }
 
@@ -438,11 +527,25 @@ func (a userLoginTransportAdapter) LoginStep1(ctx context.Context, email, passwo
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, res)
+	return toUserAuthTransportLoginResult(ctx, a.auth, a.sessions, res, "web", "账号密码登录")
 }
 
 func (a userLoginTransportAdapter) LoginStep1WithEnv(ctx context.Context, params userauthtransport.LoginContextParams) (*userauthtransport.AuthLoginResult, error) {
-	res, err := a.auth.LoginWithContext(ctx, userauthapp.LoginContextInput{
+	meta := usersessioncontract.AuthRequestMeta{
+		ClientIP:  params.ClientIP,
+		UserAgent: params.UserAgent,
+	}
+	if existing, ok := usersessioncontract.AuthRequestMetaFromContext(ctx); ok {
+		meta = existing
+		if meta.ClientIP == "" {
+			meta.ClientIP = params.ClientIP
+		}
+		if meta.UserAgent == "" {
+			meta.UserAgent = params.UserAgent
+		}
+	}
+	ctxWithMeta := usersessioncontract.WithAuthRequestMeta(ctx, meta)
+	res, err := a.auth.LoginWithContext(ctxWithMeta, userauthapp.LoginContextInput{
 		Email:              params.Email,
 		Password:           params.Password,
 		RememberMe:         params.RememberMe,
@@ -454,7 +557,7 @@ func (a userLoginTransportAdapter) LoginStep1WithEnv(ctx context.Context, params
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, res)
+	return toUserAuthTransportLoginResult(ctxWithMeta, a.auth, a.sessions, res, "web", "账号密码登录")
 }
 
 func (a userLoginTransportAdapter) VerifyLoginEmail(ctx context.Context, challengeToken, code, userAgent string) (*userauthtransport.AuthLoginResult, error) {
@@ -462,7 +565,7 @@ func (a userLoginTransportAdapter) VerifyLoginEmail(ctx context.Context, challen
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, res)
+	return toUserAuthTransportLoginResult(ctx, a.auth, a.sessions, res, "web", "新环境邮箱验证登录")
 }
 
 func (a userLoginTransportAdapter) ResendLoginEmail(ctx context.Context, challengeToken, locale string) error {
@@ -521,7 +624,8 @@ func (a userLoginRecorderAdapter) Record(email string, userID uint, status, fail
 
 // user2FATOTPTransportAdapter 将用户 TOTP 服务适配为 2FA transport 端口。
 type user2FATOTPTransportAdapter struct {
-	totp *usertotpapp.Service
+	totp     *usertotpapp.Service
+	sessions *usersessionapp.Service
 }
 
 func (a user2FATOTPTransportAdapter) GetStatus(userID uint) (*userauthtransport.UserTOTPStatus, error) {
@@ -563,6 +667,9 @@ func (a user2FATOTPTransportAdapter) Enable(userID uint, code string) (*userauth
 	if res == nil {
 		return nil, nil
 	}
+	if a.sessions != nil {
+		_, _ = a.sessions.KickOtherDevices(context.Background(), userID, "", "2fa_enabled")
+	}
 	return &userauthtransport.UserTOTPEnableResult{
 		EnabledAt:     res.EnabledAt,
 		RecoveryCodes: res.RecoveryCodes,
@@ -572,7 +679,13 @@ func (a user2FATOTPTransportAdapter) Enable(userID uint, code string) (*userauth
 }
 
 func (a user2FATOTPTransportAdapter) Disable(userID uint, code string, isRecoveryCode bool) error {
-	return mapUserAuthTransportError(a.totp.Disable(userID, code, isRecoveryCode))
+	if err := a.totp.Disable(userID, code, isRecoveryCode); err != nil {
+		return mapUserAuthTransportError(err)
+	}
+	if a.sessions != nil {
+		_, _ = a.sessions.KickOtherDevices(context.Background(), userID, "", "2fa_disabled")
+	}
+	return nil
 }
 
 func (a user2FATOTPTransportAdapter) RegenerateRecoveryCodes(userID uint, code string) ([]string, error) {
@@ -590,8 +703,9 @@ func (a user2FATOTPTransportAdapter) VerifyChallengeRecoveryCode(userID uint, co
 
 // user2FAAuthTransportAdapter 将用户认证/仓储适配为 2FA 登录完成端口。
 type user2FAAuthTransportAdapter struct {
-	auth  *userauthapp.Service
-	users usercontract.Store
+	auth     *userauthapp.Service
+	users    usercontract.Store
+	sessions *usersessionapp.Service
 }
 
 func (a user2FAAuthTransportAdapter) ParseUserChallengeToken(tokenString string) (*userauthtransport.UserChallengeClaims, error) {
@@ -615,7 +729,7 @@ func (a user2FAAuthTransportAdapter) CompleteLoginAfter2FA(ctx context.Context, 
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
-	return toUserAuthTransportLoginResult(ctx, a.auth, res)
+	return toUserAuthTransportLoginResult(ctx, a.auth, a.sessions, res, "2fa", "两步验证登录")
 }
 
 func (a user2FAAuthTransportAdapter) GetUserEmail(userID uint) (string, error) {
@@ -693,6 +807,10 @@ func mapUserAuthTransportError(err error) error {
 	}{
 		{userauthapp.ErrProfileEmpty, userauthtransport.ErrProfileEmpty},
 		{userauthapp.ErrNicknameInvalid, userauthtransport.ErrNicknameInvalid},
+		{userauthapp.ErrUsernameInvalid, userauthtransport.ErrUsernameInvalid},
+		{userauthapp.ErrUsernameExists, userauthtransport.ErrUsernameExists},
+		{userauthapp.ErrDeviceBlocked, userauthtransport.ErrDeviceBlocked},
+		{usersessiondomain.ErrDeviceBlocked, userauthtransport.ErrDeviceBlocked},
 		{userauthapp.ErrNotFound, userauthtransport.ErrUserNotFound},
 		{totpapplication.ErrSubjectNotFound, userauthtransport.ErrUserNotFound},
 		{userauthapp.ErrInvalidEmail, userauthtransport.ErrInvalidEmail},

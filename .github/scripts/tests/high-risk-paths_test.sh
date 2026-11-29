@@ -111,6 +111,15 @@ high_risk_cases=(
   "frontend/user/src/views/personal/AffiliatePanel.vue"
   "frontend/user/src/views/reseller/ResellerApply.vue"
   "frontend/admin/src/views/admin/Wallet.vue"
+  "internal/modules/usersession/application/service.go"
+  "internal/modules/identity/user/domain/user.go"
+  "internal/modules/identity/userauth/application/profile.go"
+  "internal/app/httpserver/middleware/middleware.go"
+  "frontend/user/src/api/user.ts"
+  "frontend/user/src/composables/useFormValidation.ts"
+  "frontend/user/src/views/auth/Login.vue"
+  "frontend/user/src/templates/vault/auth/Login.vue"
+  "frontend/user/src/templates/atelier/auth/Login.vue"
 )
 
 for path in "${high_risk_cases[@]}" "internal/modules/identity/user/contract/store.go"; do

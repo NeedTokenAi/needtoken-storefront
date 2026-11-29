@@ -12,6 +12,7 @@ import (
 // UserProfileResp 用户资料响应
 type UserProfileResp struct {
 	ID                 uint         `json:"id"`
+	Username           string       `json:"username,omitempty"`
 	Email              string       `json:"email"`
 	Nickname           string       `json:"nickname"`
 	EmailVerifiedAt    *time.Time   `json:"email_verified_at"`
@@ -30,6 +31,7 @@ func NewUserProfileResp(user *userdomain.User, emailMode, passwordMode string) U
 	}
 	return UserProfileResp{
 		ID:                 user.ID,
+		Username:           userdomain.UsernameValue(user),
 		Email:              user.Email,
 		Nickname:           user.DisplayName,
 		EmailVerifiedAt:    user.EmailVerifiedAt,
@@ -107,6 +109,7 @@ func NewTelegramBindingResp(identity *externalidentitydomain.Identity, canUnbind
 // UserAuthBriefResp 登录/注册返回的精简用户信息
 type UserAuthBriefResp struct {
 	ID              uint       `json:"id"`
+	Username        string     `json:"username,omitempty"`
 	Email           string     `json:"email"`
 	Nickname        string     `json:"nickname"`
 	EmailVerifiedAt *time.Time `json:"email_verified_at"`
@@ -114,8 +117,12 @@ type UserAuthBriefResp struct {
 
 // NewUserAuthBriefResp 从 userdomain.User 构造登录/注册精简响应
 func NewUserAuthBriefResp(user *userdomain.User) UserAuthBriefResp {
+	if user == nil {
+		return UserAuthBriefResp{}
+	}
 	return UserAuthBriefResp{
 		ID:              user.ID,
+		Username:        userdomain.UsernameValue(user),
 		Email:           user.Email,
 		Nickname:        user.DisplayName,
 		EmailVerifiedAt: user.EmailVerifiedAt,

@@ -84,6 +84,9 @@ func (r memberIdentityReader) RevokeUserSessions(ctx context.Context, userID uin
 	if err := r.c.UserStore.Update(user); err != nil {
 		return err
 	}
+	if r.c.UserSessionService != nil {
+		_, _ = r.c.UserSessionService.KickOtherDevices(ctx, userID, "", "logout_slo")
+	}
 	_ = cache.SetUserAuthState(ctx, cache.BuildUserAuthState(user))
 	return nil
 }

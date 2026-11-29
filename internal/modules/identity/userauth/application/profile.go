@@ -143,6 +143,57 @@ func (s *Service) UpdateProfile(userID uint, nickname, locale *string) (*userdom
 	return user, nil
 }
 
+// UpdateUsername 设置或更新用户独立登录账号名（需核验当前登录密码；已开启 2FA 时需同时核验 6 位动态码）。
+func (s *Service) UpdateUsername(userID uint, rawUsername, currentPassword, totpCode string) (*userdomain.User, error) {
+	if userID == 0 {
+		return nil, ErrNotFound
+	}
+	normalized, ok := userdomain.NormalizeUsername(rawUsername)
+	if !ok {
+		return nil, ErrUsernameInvalid
+	}
+	user, err := s.userRepo.GetByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, ErrNotFound
+	}
+
+	pwMode, err := s.ResolvePasswordChangeMode(user)
+	if err != nil {
+		return nil, err
+	}
+	if pwMode == PasswordChangeModeChangeWithOld {
+		if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(currentPassword)); err != nil {
+			return nil, ErrInvalidPassword
+		}
+	}
+	if user.TOTPEnabledAt != nil && s.totpVerifier != nil {
+		if err := s.totpVerifier(user.ID, strings.TrimSpace(totpCode)); err != nil {
+			return nil, err
+		}
+	}
+
+	if userdomain.UsernameValue(user) == normalized {
+		return user, nil
+	}
+	existing, err := s.userRepo.GetByUsername(normalized)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil && existing.ID != user.ID {
+		return nil, ErrUsernameExists
+	}
+
+	user.Username = &normalized
+	user.UpdatedAt = time.Now()
+	if err := s.userRepo.Update(user); err != nil {
+		return nil, err
+	}
+	return user, nil
+}
+
 // SendChangeEmailCode 发送更换邮箱验证码
 func (s *Service) SendChangeEmailCode(ctx context.Context, userID uint, kind, newEmail, locale string) error {
 	if s.emailService == nil {

@@ -64,6 +64,7 @@
     <Loading v-if="!isNeedtoken && startupPhase === 'ready'" :loading="appStore.loading" />
     <Toast />
     <ConfirmDialog />
+    <UserLoginNoticeDialog v-if="startupPhase === 'ready'" />
   </div>
   </ConfigProvider>
 </template>
@@ -88,6 +89,7 @@ import ConfirmDialog from './components/ConfirmDialog.vue'
 import ErrorBoundary from './components/ErrorBoundary.vue'
 import BackToTop from './components/BackToTop.vue'
 import MobileBottomNav from './components/MobileBottomNav.vue'
+import UserLoginNoticeDialog from './templates/needtoken/components/UserLoginNoticeDialog.vue'
 
 // 独立模板外壳按需加载，classic 用户不会拉取其 chunk/样式
 const VaultLayout = defineAsyncComponent(lazyImportWithRetry(() => import('./templates/vault/layout/VaultLayout.vue')))

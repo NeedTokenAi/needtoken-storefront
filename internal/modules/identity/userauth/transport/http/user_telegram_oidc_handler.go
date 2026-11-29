@@ -110,6 +110,8 @@ func respondTelegramOIDCError(c *gin.Context, err error) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.telegram_already_bound", nil)
 	case errors.Is(err, ErrUserDisabled):
 		ginutil.RespondError(c, response.CodeUnauthorized, "error.user_disabled", nil)
+	case errors.Is(err, ErrDeviceBlocked):
+		ginutil.RespondError(c, response.CodeForbidden, "error.device_blocked", nil)
 	case errors.Is(err, ErrRegistrationDisabled):
 		ginutil.RespondError(c, response.CodeForbidden, "error.registration_disabled", nil)
 	default:

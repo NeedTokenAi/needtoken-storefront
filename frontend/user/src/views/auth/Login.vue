@@ -153,7 +153,7 @@
           @submit.prevent="handleLogin"
         >
           <FormField
-            :label="t('auth.login.emailLabel')"
+            :label="t('auth.login.accountOrEmailLabel')"
             :error="formValidation.getError('email')"
           >
             <template #icon>
@@ -163,13 +163,17 @@
               <Input
                 :id="id"
                 v-model="email"
-                type="email"
+                type="text"
+                autocomplete="username"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
                 required
                 class="h-11"
                 :class="{ 'ring-2 ring-destructive/50': hasError }"
                 :aria-invalid="hasError"
                 :aria-describedby="describedBy"
-                :placeholder="t('auth.login.emailPlaceholder')"
+                :placeholder="t('auth.login.accountOrEmailPlaceholder')"
                 @blur="formValidation.touchField('email', email)"
               />
             </template>

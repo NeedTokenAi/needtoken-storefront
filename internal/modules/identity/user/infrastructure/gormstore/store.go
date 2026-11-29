@@ -35,6 +35,22 @@ func (r *Store) GetByEmail(email string) (*userdomain.User, error) {
 	return &user, nil
 }
 
+// GetByUsername 根据登录账号名获取用户
+func (r *Store) GetByUsername(username string) (*userdomain.User, error) {
+	normalized, ok := userdomain.NormalizeUsername(username)
+	if !ok {
+		return nil, nil
+	}
+	var user userdomain.User
+	if err := r.db.Where("username = ? AND deleted_at IS NULL", normalized).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &user, nil
+}
+
 // GetByID 根据 ID 获取用户
 func (r *Store) GetByID(id uint) (*userdomain.User, error) {
 	var user userdomain.User
@@ -89,7 +105,7 @@ func (r *Store) List(filter usercontract.ListFilter) ([]userdomain.User, int64, 
 	if filter.Keyword != "" {
 		like := "%" + filter.Keyword + "%"
 		query = query.Where(
-			"email LIKE ? OR display_name LIKE ? OR EXISTS ("+
+			"email LIKE ? OR username LIKE ? OR display_name LIKE ? OR EXISTS ("+
 				"SELECT 1 FROM user_oauth_identities "+
 				"WHERE user_oauth_identities.user_id = users.id "+
 				"AND ("+
@@ -98,7 +114,7 @@ func (r *Store) List(filter usercontract.ListFilter) ([]userdomain.User, int64, 
 				"user_oauth_identities.username LIKE ?"+
 				")"+
 				")",
-			like, like, like, like, like,
+			like, like, like, like, like, like,
 		)
 	}
 	if filter.Status != "" {
@@ -233,6 +249,7 @@ func (r *Store) SoftDelete(userID uint, archivedEmail string, deletedAt time.Tim
 		return errors.New("invalid user id")
 	}
 	return r.db.Model(&userdomain.User{}).Where("id = ? AND deleted_at IS NULL", userID).Updates(map[string]interface{}{
+		"username":                nil,
 		"email":                   archivedEmail,
 		"status":                  constants.UserStatusDisabled,
 		"totp_secret":             "",

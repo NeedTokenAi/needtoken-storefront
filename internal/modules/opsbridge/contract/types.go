@@ -5,6 +5,7 @@ import (
 	"time"
 
 	productcontract "github.com/dujiao-next/internal/modules/catalog/product/contract"
+	usersessioncontract "github.com/dujiao-next/internal/modules/usersession/contract"
 )
 
 var (
@@ -831,23 +832,27 @@ type OrderActionStore interface {
 }
 
 type StorefrontUser struct {
-	ID             uint       `json:"id"`
-	Email          string     `json:"email"`
-	DisplayName    string     `json:"display_name"`
-	Locale         string     `json:"locale"`
-	Status         string     `json:"status"`
-	MemberLevelID  uint       `json:"member_level_id"`
-	WalletBalance  string     `json:"wallet_balance"`
-	WalletCurrency string     `json:"wallet_currency"`
-	TotalRecharged string     `json:"total_recharged"`
-	TotalSpent     string     `json:"total_spent"`
-	AdminNote      string     `json:"admin_note,omitempty"`
-	TOTPEnabled    bool       `json:"totp_enabled"`
-	EmailVerified  bool       `json:"email_verified"`
-	OAuthProviders []string   `json:"oauth_providers,omitempty"`
-	LastLoginAt    *time.Time `json:"last_login_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID                 uint       `json:"id"`
+	Username           string     `json:"username,omitempty"`
+	Email              string     `json:"email"`
+	DisplayName        string     `json:"display_name"`
+	Locale             string     `json:"locale"`
+	Status             string     `json:"status"`
+	MemberLevelID      uint       `json:"member_level_id"`
+	WalletBalance      string     `json:"wallet_balance"`
+	WalletCurrency     string     `json:"wallet_currency"`
+	TotalRecharged     string     `json:"total_recharged"`
+	TotalSpent         string     `json:"total_spent"`
+	AdminNote          string     `json:"admin_note,omitempty"`
+	TOTPEnabled        bool       `json:"totp_enabled"`
+	EmailVerified      bool       `json:"email_verified"`
+	OAuthProviders     []string   `json:"oauth_providers,omitempty"`
+	OnlineDeviceCount  int        `json:"online_device_count"`
+	TotalDeviceCount   int        `json:"total_device_count"`
+	BlockedDeviceCount int        `json:"blocked_device_count"`
+	LastLoginAt        *time.Time `json:"last_login_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type UsersResult struct {
@@ -872,6 +877,7 @@ type CreateUserInput struct {
 }
 
 type UpdateUserInput struct {
+	Username      *string `json:"username,omitempty"`
 	Email         *string `json:"email,omitempty"`
 	Password      *string `json:"password,omitempty"`
 	DisplayName   *string `json:"display_name,omitempty"`
@@ -880,6 +886,18 @@ type UpdateUserInput struct {
 	MemberLevelID *uint   `json:"member_level_id,omitempty"`
 	EmailVerified *bool   `json:"email_verified,omitempty"`
 	AdminNote     *string `json:"admin_note,omitempty"`
+}
+
+type UserDeviceStore interface {
+	ListUserDevices(userID uint) (*usersessioncontract.DevicesOverview, error)
+	KickUserDevice(userID uint, deviceID, reason string) (int, error)
+	KickAllUserDevices(userID uint, reason string) (int, error)
+	BlockUserDevice(userID uint, deviceID, reason string) error
+	UnblockUserDevice(userID uint, deviceID string) error
+}
+
+type UserDeviceHandler interface {
+	UserDeviceStore
 }
 
 type AdjustUserWalletInput struct {

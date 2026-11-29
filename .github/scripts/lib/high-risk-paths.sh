@@ -31,22 +31,19 @@ is_high_risk_path() {
       internal/app/container/container.go | internal/app/container/repositories.go | internal/app/container/services_application.go | \
       internal/modules/diagnostics/* | internal/modules/radarsubscription/* | \
       internal/modules/notification/infrastructure/smtp/radar_reset_template.go | \
-      internal/modules/opsbridge/* | internal/modules/apipublic/* | \
-      internal/modules/identity/userauth/application/service.go | \
-      internal/modules/identity/userauth/transport/http/user_login_handler.go | \
-      internal/modules/identity/userauth/transport/http/user_2fa_handler.go | \
-      internal/modules/identity/userauth/transport/http/routes.go | \
+      internal/modules/opsbridge/* | internal/modules/apipublic/* | internal/modules/usersession/* | \
+      internal/modules/identity/user/domain/* | internal/modules/identity/userauth/* | \
       internal/modules/identity/telegramauth/application/service.go | \
       internal/modules/captcha/application/service.go | \
       internal/web/handler.go | \
       internal/modules/identity/user/contract/* | \
       internal/modules/giftcard/application/* | internal/modules/giftcard/contract/* | \
       internal/modules/giftcard/transport/http/* | \
-      internal/app/httpserver/router.go | internal/app/httpserver/routes_storefront.go | internal/app/httpserver/routes_channel.go | \
+      internal/app/httpserver/router.go | internal/app/httpserver/routes_storefront.go | internal/app/httpserver/routes_channel.go | internal/app/httpserver/middleware/* | \
       frontend/user/src/templates/needtoken/* | frontend/user/index.html | frontend/user/src/App.vue | \
       frontend/user/public/dj.svg | frontend/user/src/main.ts | \
       frontend/user/src/stores/app.ts | frontend/user/src/utils/storefrontStartup.ts | \
-      frontend/user/src/router/index.ts | frontend/user/src/api/order.ts | frontend/user/src/api/auth.ts | \
+      frontend/user/src/router/index.ts | frontend/user/src/api/order.ts | frontend/user/src/api/auth.ts | frontend/user/src/api/user.ts | \
       frontend/user/src/api/radar.ts | frontend/user/src/api/wallet.ts | frontend/user/src/api/types.ts | frontend/user/src/api/index.ts | \
       frontend/user/src/style.css | frontend/user/src/components/ui/select/SelectContent.vue | \
       frontend/user/src/composables/useCheckout.ts | \
@@ -81,6 +78,8 @@ is_high_risk_path() {
       frontend/admin/src/components/captcha/TurnstileCaptcha.vue | \
       frontend/admin/src/views/Login.vue | \
       frontend/user/src/composables/useLogin.ts | frontend/user/src/composables/useRegister.ts | \
+      frontend/user/src/composables/useFormValidation.ts | \
+      frontend/user/src/views/auth/Login.vue | frontend/user/src/templates/vault/auth/Login.vue | frontend/user/src/templates/atelier/auth/Login.vue | \
       frontend/user/src/types/telegram-webapp.d.ts | \
       internal/modules/affiliate/transport/http/handler.go | \
       internal/modules/settings/contract/wallet_recharge_bonus.go | \

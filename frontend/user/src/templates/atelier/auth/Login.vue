@@ -85,19 +85,23 @@
 
         <!-- 常规登录表单 -->
         <form v-else class="space-y-5" @submit.prevent="handleLogin">
-          <FormField :label="t('auth.login.emailLabel')" :error="formValidation.getError('email')">
+          <FormField :label="t('auth.login.accountOrEmailLabel')" :error="formValidation.getError('email')">
             <template #icon><Mail class="h-3.5 w-3.5" aria-hidden="true" /></template>
             <template #default="{ id, hasError, describedBy }">
               <Input
                 :id="id"
                 v-model="email"
-                type="email"
+                type="text"
+                autocomplete="username"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
                 required
                 class="h-11 rounded-[12px]"
                 :class="{ 'ring-2 ring-destructive/50': hasError }"
                 :aria-invalid="hasError"
                 :aria-describedby="describedBy"
-                :placeholder="t('auth.login.emailPlaceholder')"
+                :placeholder="t('auth.login.accountOrEmailPlaceholder')"
                 @blur="formValidation.touchField('email', email)"
               />
             </template>

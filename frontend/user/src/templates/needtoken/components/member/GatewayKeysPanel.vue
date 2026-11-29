@@ -42,6 +42,32 @@
       </div>
     </div>
 
+    <!-- 密钥请求 IP 不一致全局提示横幅 -->
+    <div
+      v-if="anomalyTokenCount > 0"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/8 px-4 py-3 text-xs"
+    >
+      <div class="flex items-center gap-2.5 text-amber-800 dark:text-amber-200">
+        <ShieldAlert class="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <span class="font-medium">
+          {{ t('needtoken.memberConsole.keys.security.anomalyBanner', { n: anomalyTokenCount }) }}
+        </span>
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        class="h-7 border-amber-500/40 px-2.5 text-xs text-amber-700 hover:bg-amber-500/15 dark:text-amber-300"
+        @click="securityFilter = securityFilter === 'mismatch' ? 'all' : 'mismatch'"
+      >
+        {{
+          securityFilter === 'mismatch'
+            ? t('needtoken.memberConsole.keys.security.filterAll')
+            : t('needtoken.memberConsole.keys.security.viewMismatchOnly')
+        }}
+      </Button>
+    </div>
+
     <!-- 新建密钥一次性高亮提示条 -->
     <div v-if="newlyCreatedKey" class="rounded-2xl border border-primary/35 bg-primary/5 p-4 shadow-sm">
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -73,9 +99,9 @@
 
     <!-- 密钥列表 -->
     <div class="rounded-2xl border bg-card shadow-sm">
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5">
+      <div class="flex flex-col gap-3 border-b px-5 py-3.5 lg:flex-row lg:items-center lg:justify-between">
         <div class="flex flex-wrap items-center gap-2">
-          <div class="relative w-full min-w-[220px] sm:w-64">
+          <div class="relative w-full min-w-[200px] sm:w-60">
             <Search class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
               v-model="keyword"
@@ -91,8 +117,24 @@
             :label="t('needtoken.memberConsole.keys.allGroupsFilter')"
             compact
             align="start"
-            class="min-w-[180px]"
+            class="min-w-[170px]"
           />
+
+          <!-- 安全状态筛选胶囊 -->
+          <div class="flex flex-wrap items-center gap-1">
+            <button
+              v-for="pill in securityFilterOptions"
+              :key="pill.value"
+              type="button"
+              class="rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors"
+              :class="securityFilter === pill.value
+                ? 'border-primary bg-primary/10 text-primary'
+                : 'border-border bg-background text-muted-foreground hover:text-foreground'"
+              @click="securityFilter = pill.value"
+            >
+              {{ pill.label }}
+            </button>
+          </div>
         </div>
         <span class="text-xs text-muted-foreground">
           {{ t('needtoken.memberConsole.keys.countSummary', { n: filteredTokens.length }) }}
@@ -117,116 +159,296 @@
         <div
           v-for="tok in filteredTokens"
           :key="tok.id"
-          class="flex flex-col gap-3 px-5 py-4 transition-colors hover:bg-muted/20 lg:flex-row lg:items-center lg:justify-between"
+          class="px-5 py-4 transition-colors hover:bg-muted/20"
         >
-          <div class="min-w-0 flex-1 space-y-1.5">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="truncate text-sm font-bold text-foreground">{{ tok.name || `Key #${tok.id}` }}</span>
-              <Badge :variant="tok.status === 1 ? 'success' : 'secondary'" size="sm">
-                {{ tokenStatusLabel(tok.status) }}
-              </Badge>
-              <span
-                v-for="badge in tokenGroupBadges(tok)"
-                :key="badge"
-                class="rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground/80"
-              >
-                {{ badge }}
-              </span>
-              <span
-                v-if="tok.model_limits_enabled && countTokenModels(tok) > 0"
-                class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
-              >
-                {{ t('needtoken.memberConsole.keys.modelLockedCount', { n: countTokenModels(tok) }) }}
-              </span>
-              <span
-                v-else
-                class="rounded-md border border-primary/25 bg-primary/5 px-2 py-0.5 text-[11px] font-medium text-primary"
-              >
-                {{ t('needtoken.memberConsole.keys.modelAutoFollow') }}
-              </span>
+          <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div class="min-w-0 flex-1 space-y-2">
+              <!-- 第一行：名称、状态、分组、模型策略 -->
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="truncate text-sm font-bold text-foreground">{{ tok.name || `Key #${tok.id}` }}</span>
+                <Badge :variant="tok.status === 1 ? 'success' : 'secondary'" size="sm">
+                  {{ tokenStatusLabel(tok.status) }}
+                </Badge>
+                <span
+                  v-for="badge in tokenGroupBadges(tok)"
+                  :key="badge"
+                  class="rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground/80"
+                >
+                  {{ badge }}
+                </span>
+                <span
+                  v-if="tok.model_limits_enabled && countTokenModels(tok) > 0"
+                  class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                >
+                  {{ t('needtoken.memberConsole.keys.modelLockedCount', { n: countTokenModels(tok) }) }}
+                </span>
+                <span
+                  v-else
+                  class="rounded-md border border-primary/25 bg-primary/5 px-2 py-0.5 text-[11px] font-medium text-primary"
+                >
+                  {{ t('needtoken.memberConsole.keys.modelAutoFollow') }}
+                </span>
+              </div>
+
+              <!-- 第二行：密钥复制区 -->
+              <div class="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
+                <span class="max-w-full truncate rounded bg-muted/60 px-2 py-0.5 text-foreground">
+                  {{ revealedIds.has(tok.id) ? tok.key : tok.masked_key }}
+                </span>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-accent hover:text-foreground"
+                  :aria-label="revealedIds.has(tok.id) ? t('needtoken.memberConsole.keys.hideKey') : t('needtoken.memberConsole.keys.showKey')"
+                  @click="toggleReveal(tok.id)"
+                >
+                  <EyeOff v-if="revealedIds.has(tok.id)" class="h-3.5 w-3.5" />
+                  <Eye v-else class="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-accent hover:text-foreground"
+                  @click="copyText(tok.key, `tok-${tok.id}`)"
+                >
+                  <Check v-if="copiedKey === `tok-${tok.id}`" class="h-3.5 w-3.5 text-primary" />
+                  <Copy v-else class="h-3.5 w-3.5" />
+                  <span>{{ copiedKey === `tok-${tok.id}` ? t('needtoken.common.copied') : t('needtoken.common.copy') }}</span>
+                </button>
+              </div>
+
+              <!-- 第三行：三大安全维度徽章（1. 使用设备关联 2. 请求白名单 3. 请求 IP 一致性） -->
+              <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <!-- ① 使用设备是否关联 -->
+                <span
+                  v-if="tok.device_linked"
+                  class="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/8 px-2 py-0.5 text-[11px] font-semibold text-primary"
+                  :title="tok.bound_device_ip ? `IP: ${tok.bound_device_ip}` : ''"
+                >
+                  <MonitorSmartphone class="h-3 w-3 shrink-0" />
+                  <span>
+                    {{
+                      t('needtoken.memberConsole.keys.security.deviceLinkedBadge', {
+                        name: tok.bound_device_name || tok.bound_device_id || '-',
+                      })
+                    }}
+                  </span>
+                  <span
+                    v-if="tok.enforce_device_ip"
+                    class="rounded bg-primary/15 px-1 text-[10px] font-bold"
+                  >
+                    {{ t('needtoken.memberConsole.keys.security.enforcedShort') }}
+                  </span>
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center gap-1 rounded-md border border-border bg-muted/35 px-2 py-0.5 text-[11px] text-muted-foreground"
+                >
+                  <MonitorSmartphone class="h-3 w-3 shrink-0 opacity-70" />
+                  <span>{{ t('needtoken.memberConsole.keys.security.deviceUnlinkedBadge') }}</span>
+                </span>
+
+                <!-- ② 是否开启请求 IP 白名单 -->
+                <span
+                  v-if="tok.whitelist_enabled"
+                  class="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+                  :title="(tok.whitelist_ips || []).join(', ')"
+                >
+                  <ShieldCheck class="h-3 w-3 shrink-0" />
+                  <span>{{ t('needtoken.memberConsole.keys.security.whitelistEnabledBadge', { n: tok.whitelist_count || 1 }) }}</span>
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center gap-1 rounded-md border border-border bg-muted/35 px-2 py-0.5 text-[11px] text-muted-foreground"
+                >
+                  <ShieldCheck class="h-3 w-3 shrink-0 opacity-70" />
+                  <span>{{ t('needtoken.memberConsole.keys.security.whitelistOffBadge') }}</span>
+                </span>
+
+                <!-- ③ 是否存在请求 IP 不一致 -->
+                <button
+                  v-if="tok.ip_mismatch"
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-800 transition-colors hover:bg-amber-500/25 dark:text-amber-200"
+                  @click="toggleAuditExpand(tok.id)"
+                >
+                  <ShieldAlert class="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>{{ t('needtoken.memberConsole.keys.security.ipMismatchBadge') }}</span>
+                  <span class="font-normal opacity-85">({{ formatMismatchReasons(tok) }})</span>
+                </button>
+                <button
+                  v-else-if="tok.last_used_ip"
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/8 px-2 py-0.5 text-[11px] font-medium text-emerald-700 transition-colors hover:bg-emerald-500/15 dark:text-emerald-300"
+                  @click="toggleAuditExpand(tok.id)"
+                >
+                  <Check class="h-3 w-3 shrink-0" />
+                  <span>{{ t('needtoken.memberConsole.keys.security.ipConsistentBadge', { ip: tok.last_used_ip }) }}</span>
+                </button>
+                <span
+                  v-else
+                  class="inline-flex items-center gap-1 rounded-md border border-border bg-muted/35 px-2 py-0.5 text-[11px] text-muted-foreground"
+                >
+                  <span>{{ t('needtoken.memberConsole.keys.security.ipNoTrafficBadge') }}</span>
+                </span>
+
+                <button
+                  v-if="tok.device_linked || tok.whitelist_enabled || tok.last_used_ip || (tok.blocked_attempt_count ?? 0) > 0"
+                  type="button"
+                  class="text-[11px] font-semibold text-primary hover:underline"
+                  @click="toggleAuditExpand(tok.id)"
+                >
+                  {{
+                    expandedAuditIds.has(tok.id)
+                      ? t('needtoken.memberConsole.keys.security.hideAudit')
+                      : t('needtoken.memberConsole.keys.security.showAudit')
+                  }}
+                </button>
+              </div>
+
+              <!-- 第四行：用量与有效期 -->
+              <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted-foreground">
+                <span>
+                  {{ t('needtoken.memberConsole.keys.usedLabel') }}:
+                  <strong class="font-mono text-foreground" :title="formatApiQuotaUsdExact(tok.used_quota)">{{ formatApiQuotaUsd(tok.used_quota, { compact: true }) }}</strong>
+                </span>
+                <span>
+                  {{ t('needtoken.memberConsole.keys.quotaLabel') }}:
+                  <strong class="font-mono text-foreground" :title="tok.unlimited_quota ? '' : formatApiQuotaUsdExact(tok.remain_quota)">
+                    {{ tok.unlimited_quota ? t('needtoken.memberConsole.keys.unlimited') : formatApiQuotaUsd(tok.remain_quota, { compact: true }) }}
+                  </strong>
+                </span>
+                <span>
+                  {{ t('needtoken.memberConsole.keys.expiryLabel') }}:
+                  {{ tok.expired_time > 0 ? formatUnixDate(tok.expired_time) : t('needtoken.memberConsole.keys.neverExpire') }}
+                </span>
+              </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
-              <span class="max-w-full truncate rounded bg-muted/60 px-2 py-0.5 text-foreground">
-                {{ revealedIds.has(tok.id) ? tok.key : tok.masked_key }}
-              </span>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-accent hover:text-foreground"
-                :aria-label="revealedIds.has(tok.id) ? t('needtoken.memberConsole.keys.hideKey') : t('needtoken.memberConsole.keys.showKey')"
-                @click="toggleReveal(tok.id)"
+            <!-- 操作区 -->
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                v-if="tok.status === 1"
+                variant="outline"
+                size="sm"
+                class="border-primary/30 text-primary hover:bg-primary/5"
+                @click="emit('open-quick-use', tok.id)"
               >
-                <EyeOff v-if="revealedIds.has(tok.id)" class="h-3.5 w-3.5" />
-                <Eye v-else class="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-accent hover:text-foreground"
-                @click="copyText(tok.key, `tok-${tok.id}`)"
+                <Zap class="mr-1 h-3.5 w-3.5" />
+                {{ t('needtoken.memberConsole.keys.quickUse') }}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="busyId === tok.id"
+                @click="toggleStatus(tok)"
               >
-                <Check v-if="copiedKey === `tok-${tok.id}`" class="h-3.5 w-3.5 text-primary" />
-                <Copy v-else class="h-3.5 w-3.5" />
-                <span>{{ copiedKey === `tok-${tok.id}` ? t('needtoken.common.copied') : t('needtoken.common.copy') }}</span>
-              </button>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted-foreground">
-              <span>
-                {{ t('needtoken.memberConsole.keys.usedLabel') }}:
-                <strong class="font-mono text-foreground" :title="formatApiQuotaUsdExact(tok.used_quota)">{{ formatApiQuotaUsd(tok.used_quota, { compact: true }) }}</strong>
-              </span>
-              <span>
-                {{ t('needtoken.memberConsole.keys.quotaLabel') }}:
-                <strong class="font-mono text-foreground" :title="tok.unlimited_quota ? '' : formatApiQuotaUsdExact(tok.remain_quota)">
-                  {{ tok.unlimited_quota ? t('needtoken.memberConsole.keys.unlimited') : formatApiQuotaUsd(tok.remain_quota, { compact: true }) }}
-                </strong>
-              </span>
-              <span>
-                {{ t('needtoken.memberConsole.keys.expiryLabel') }}:
-                {{ tok.expired_time > 0 ? formatUnixDate(tok.expired_time) : t('needtoken.memberConsole.keys.neverExpire') }}
-              </span>
+                {{ tok.status === 1 ? t('needtoken.memberConsole.keys.disable') : t('needtoken.memberConsole.keys.enable') }}
+              </Button>
+              <Button variant="outline" size="sm" :disabled="busyId === tok.id" @click="openEditModal(tok)">
+                <Pencil class="mr-1 h-3.5 w-3.5" />
+                {{ t('needtoken.memberConsole.keys.edit') }}
+              </Button>
+              <Button
+                v-if="confirmDeleteId !== tok.id"
+                variant="ghost"
+                size="sm"
+                class="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                :disabled="busyId === tok.id"
+                @click="confirmDeleteId = tok.id"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+              </Button>
+              <div v-else class="flex items-center gap-1">
+                <Button variant="destructive" size="sm" :disabled="busyId === tok.id" @click="confirmDelete(tok)">
+                  {{ t('needtoken.memberConsole.keys.confirmDelete') }}
+                </Button>
+                <Button variant="ghost" size="sm" @click="confirmDeleteId = null">
+                  {{ t('needtoken.memberConsole.keys.cancel') }}
+                </Button>
+              </div>
             </div>
           </div>
 
-          <div class="flex shrink-0 flex-wrap items-center gap-2">
-            <Button
-              v-if="tok.status === 1"
-              variant="outline"
-              size="sm"
-              class="border-primary/30 text-primary hover:bg-primary/5"
-              @click="emit('open-quick-use', tok.id)"
+          <!-- 展开式 IP 与设备审计详情 -->
+          <div
+            v-if="expandedAuditIds.has(tok.id)"
+            class="mt-3 space-y-2.5 rounded-xl border bg-muted/25 p-3.5 text-xs"
+          >
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <span class="text-muted-foreground">{{ t('needtoken.memberConsole.keys.security.boundDeviceDetail') }}:</span>
+                <p class="mt-0.5 font-medium text-foreground">
+                  <template v-if="tok.device_linked">
+                    {{ tok.bound_device_name || tok.bound_device_id }}
+                    <span v-if="tok.bound_device_ip" class="font-mono text-muted-foreground">({{ tok.bound_device_ip }})</span>
+                  </template>
+                  <template v-else>{{ t('needtoken.memberConsole.keys.security.deviceUnlinkedBadge') }}</template>
+                </p>
+              </div>
+              <div>
+                <span class="text-muted-foreground">{{ t('needtoken.memberConsole.keys.security.lastRequestDetail') }}:</span>
+                <p class="mt-0.5 font-mono text-foreground">
+                  {{ tok.last_used_ip || '-' }}
+                  <span v-if="tok.last_used_at" class="font-sans text-muted-foreground">
+                    · {{ formatUnixDateTime(tok.last_used_at) }}
+                  </span>
+                </p>
+              </div>
+              <div>
+                <span class="text-muted-foreground">{{ t('needtoken.memberConsole.keys.security.recentIps24hDetail') }}:</span>
+                <p class="mt-0.5 font-mono text-foreground">
+                  {{ (tok.recent_ips && tok.recent_ips.length) ? tok.recent_ips.join(', ') : '-' }}
+                </p>
+              </div>
+            </div>
+
+            <div v-if="tok.whitelist_enabled && tok.whitelist_ips?.length" class="flex flex-wrap items-center gap-1.5">
+              <span class="text-muted-foreground">{{ t('needtoken.memberConsole.keys.security.whitelistDetail') }}:</span>
+              <code
+                v-for="ip in tok.whitelist_ips"
+                :key="ip"
+                class="rounded border bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+              >
+                {{ ip }}
+              </code>
+            </div>
+
+            <div
+              v-if="(tok.blocked_attempt_count ?? 0) > 0"
+              class="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11.5px] text-destructive"
             >
-              <Zap class="mr-1 h-3.5 w-3.5" />
-              {{ t('needtoken.memberConsole.keys.quickUse') }}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              :disabled="busyId === tok.id"
-              @click="toggleStatus(tok)"
-            >
-              {{ tok.status === 1 ? t('needtoken.memberConsole.keys.disable') : t('needtoken.memberConsole.keys.enable') }}
-            </Button>
-            <Button variant="outline" size="sm" :disabled="busyId === tok.id" @click="openEditModal(tok)">
-              <Pencil class="mr-1 h-3.5 w-3.5" />
-              {{ t('needtoken.memberConsole.keys.edit') }}
-            </Button>
-            <Button
-              v-if="confirmDeleteId !== tok.id"
-              variant="ghost"
-              size="sm"
-              class="text-destructive hover:bg-destructive/10 hover:text-destructive"
-              :disabled="busyId === tok.id"
-              @click="confirmDeleteId = tok.id"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-            </Button>
-            <div v-else class="flex items-center gap-1">
-              <Button variant="destructive" size="sm" :disabled="busyId === tok.id" @click="confirmDelete(tok)">
-                {{ t('needtoken.memberConsole.keys.confirmDelete') }}
+              {{
+                t('needtoken.memberConsole.keys.security.blockedSummary', {
+                  count: tok.blocked_attempt_count,
+                  ip: tok.last_blocked_ip || '-',
+                  reason: formatBlockedReason(tok.last_blocked_reason),
+                })
+              }}
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <Button
+                v-if="tok.last_used_ip && !(tok.whitelist_ips || []).includes(tok.last_used_ip)"
+                type="button"
+                variant="outline"
+                size="sm"
+                class="h-7 text-xs"
+                :disabled="busyId === tok.id"
+                @click="appendIpToTokenWhitelist(tok, tok.last_used_ip)"
+              >
+                <Plus class="mr-1 h-3 w-3" />
+                {{ t('needtoken.memberConsole.keys.security.trustLastIpBtn', { ip: tok.last_used_ip }) }}
               </Button>
-              <Button variant="ghost" size="sm" @click="confirmDeleteId = null">
-                {{ t('needtoken.memberConsole.keys.cancel') }}
+              <Button
+                v-if="tok.ip_mismatch || (tok.blocked_attempt_count ?? 0) > 0"
+                type="button"
+                variant="outline"
+                size="sm"
+                class="h-7 text-xs"
+                :disabled="busyId === tok.id"
+                @click="resetTokenIpAnomaly(tok)"
+              >
+                <RefreshCw class="mr-1 h-3 w-3" />
+                {{ t('needtoken.memberConsole.keys.security.resetAnomalyBtn') }}
               </Button>
             </div>
           </div>
@@ -350,6 +572,96 @@
                 align="start"
                 class="w-full"
               />
+            </div>
+          </div>
+
+          <!-- 设备关联与请求 IP 白名单 -->
+          <div class="space-y-3 rounded-xl border bg-muted/20 p-4 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-foreground">
+                {{ t('needtoken.memberConsole.keys.security.sectionTitle') }}
+              </span>
+              <span v-if="currentClientIp" class="font-mono text-[11px] text-muted-foreground">
+                {{ t('needtoken.memberConsole.keys.security.currentIpTag', { ip: currentClientIp }) }}
+              </span>
+            </div>
+
+            <!-- 1. 关联使用设备 -->
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="space-y-1.5">
+                <span class="block text-muted-foreground">{{ t('needtoken.memberConsole.keys.security.bindDeviceLabel') }}</span>
+                <select
+                  v-model="form.boundDeviceId"
+                  class="h-9 w-full rounded-lg border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary"
+                  @change="onSelectBoundDevice"
+                >
+                  <option value="">{{ t('needtoken.memberConsole.keys.security.noDeviceOption') }}</option>
+                  <option
+                    v-for="dev in userDevices"
+                    :key="dev.device_id"
+                    :value="dev.device_id"
+                  >
+                    {{ dev.device_name }}{{ dev.is_current ? ` (${t('needtoken.securityTabs.devices.currentBadge')})` : '' }} — {{ dev.last_ip || '-' }}
+                  </option>
+                </select>
+              </div>
+
+              <div v-if="form.boundDeviceId" class="space-y-1.5">
+                <span class="block text-muted-foreground">{{ t('needtoken.memberConsole.keys.security.boundDeviceIpLabel') }}</span>
+                <input
+                  v-model.trim="form.boundDeviceIp"
+                  type="text"
+                  placeholder="203.0.113.10"
+                  class="h-9 w-full rounded-lg border bg-background px-3 font-mono text-xs text-foreground outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+
+            <label v-if="form.boundDeviceId" class="flex cursor-pointer items-center gap-2 pt-0.5 text-foreground">
+              <input v-model="form.enforceDeviceIp" type="checkbox" class="h-4 w-4 accent-primary" />
+              <span>{{ t('needtoken.memberConsole.keys.security.enforceDeviceIpToggle') }}</span>
+            </label>
+
+            <!-- 2. 请求 IP 白名单 -->
+            <div class="space-y-1.5 border-t pt-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-medium text-foreground">{{ t('needtoken.memberConsole.keys.security.allowIpsLabel') }}</span>
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <button
+                    v-if="currentClientIp"
+                    type="button"
+                    class="rounded border bg-background px-2 py-0.5 font-medium text-primary hover:border-primary/40"
+                    @click="appendDraftAllowIp(currentClientIp)"
+                  >
+                    + {{ t('needtoken.memberConsole.keys.security.fillCurrentIp') }}
+                  </button>
+                  <button
+                    v-if="form.boundDeviceIp && form.boundDeviceIp !== currentClientIp"
+                    type="button"
+                    class="rounded border bg-background px-2 py-0.5 font-medium text-primary hover:border-primary/40"
+                    @click="appendDraftAllowIp(form.boundDeviceIp)"
+                  >
+                    + {{ t('needtoken.memberConsole.keys.security.fillDeviceIp') }}
+                  </button>
+                  <button
+                    v-if="form.allowIps"
+                    type="button"
+                    class="rounded border bg-background px-2 py-0.5 text-muted-foreground hover:text-foreground"
+                    @click="form.allowIps = ''"
+                  >
+                    {{ t('needtoken.memberConsole.keys.modelClearSelected') }}
+                  </button>
+                </div>
+              </div>
+              <textarea
+                v-model="form.allowIps"
+                rows="3"
+                :placeholder="t('needtoken.memberConsole.keys.security.allowIpsPlaceholder')"
+                class="w-full rounded-xl border bg-background px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              />
+              <p class="text-[11px] text-muted-foreground">
+                {{ t('needtoken.memberConsole.keys.security.allowIpsHint') }}
+              </p>
             </div>
           </div>
 
@@ -528,9 +840,26 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Copy, Eye, EyeOff, KeyRound, Pencil, Plus, RefreshCw, Search, Trash2, X, Zap } from 'lucide-vue-next'
+import {
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  MonitorSmartphone,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { userProfileAPI, type UserDeviceItem, type UserDevicesOverview } from '@/api'
 import NeedtokenSelect from '../NeedtokenSelect.vue'
 import { API_BASE_URL } from '../../config'
 import { formatApiQuotaUsd, formatApiQuotaUsdExact } from '../../lib/apiAccountLinkPolicy'
@@ -555,6 +884,8 @@ import {
   type GatewayTokenItem,
 } from '../../lib/gatewayConsoleApi'
 
+type SecurityFilterMode = 'all' | 'mismatch' | 'linked' | 'whitelist'
+
 const emit = defineEmits<{
   (e: 'changed'): void
   (e: 'open-quick-use', tokenId?: number): void
@@ -568,6 +899,7 @@ const errorMsg = ref('')
 const formError = ref('')
 const keyword = ref('')
 const filterGroup = ref('')
+const securityFilter = ref<SecurityFilterMode>('all')
 
 const tokens = ref<GatewayTokenItem[]>([])
 const usableGroups = ref<Record<string, string>>({})
@@ -577,7 +909,11 @@ const pricingModels = ref<GatewayModelPricingItem[]>([])
 const defaultGroup = ref('default')
 const userAutoGroups = ref<string[]>([])
 
+const userDevices = ref<UserDeviceItem[]>([])
+const currentClientIp = ref('')
+
 const revealedIds = ref<Set<number>>(new Set())
+const expandedAuditIds = ref<Set<number>>(new Set())
 const copiedKey = ref('')
 const newlyCreatedKey = ref('')
 const newlyCreatedTokenId = ref<number | null>(null)
@@ -598,7 +934,21 @@ const form = reactive({
   expirePreset: 'never',
   modelStrategy: 'follow' as 'follow' | 'lock',
   selectedModels: [] as string[],
+  boundDeviceId: '',
+  boundDeviceName: '',
+  boundDeviceIp: '',
+  enforceDeviceIp: false,
+  allowIps: '',
 })
+
+const anomalyTokenCount = computed(() => tokens.value.filter(item => item.ip_mismatch).length)
+
+const securityFilterOptions = computed<Array<{ value: SecurityFilterMode; label: string }>>(() => [
+  { value: 'all', label: t('needtoken.memberConsole.keys.security.filterAll') },
+  { value: 'mismatch', label: t('needtoken.memberConsole.keys.security.filterMismatch') },
+  { value: 'linked', label: t('needtoken.memberConsole.keys.security.filterLinked') },
+  { value: 'whitelist', label: t('needtoken.memberConsole.keys.security.filterWhitelist') },
+])
 
 const formatGroup = (code: string) =>
   formatConsoleGroupLabel(code, groupMeta.value, usableGroups.value, groupRatio.value)
@@ -727,7 +1077,12 @@ const countTokenModels = (tok: GatewayTokenItem): number =>
 const filteredTokens = computed(() => {
   const q = keyword.value.trim().toLowerCase()
   const grpFilter = filterGroup.value
+  const sec = securityFilter.value
   return tokens.value.filter((item) => {
+    if (sec === 'mismatch' && !item.ip_mismatch) return false
+    if (sec === 'linked' && !item.device_linked) return false
+    if (sec === 'whitelist' && !item.whitelist_enabled) return false
+
     const codes = tokenGroupCodes(item)
     if (grpFilter && !codes.includes(grpFilter)) return false
     if (!q) return true
@@ -744,6 +1099,8 @@ const filteredTokens = computed(() => {
       || codes.some(c => c.toLowerCase().includes(q))
       || summary.includes(q)
       || item.masked_key.toLowerCase().includes(q)
+      || String(item.bound_device_name || '').toLowerCase().includes(q)
+      || String(item.last_used_ip || '').toLowerCase().includes(q)
     )
   })
 })
@@ -755,6 +1112,27 @@ const tokenStatusLabel = (status: number) => {
   return t('needtoken.memberConsole.keys.statusDisabled')
 }
 
+const formatMismatchReasons = (tok: GatewayTokenItem) => {
+  const reasons = tok.ip_mismatch_reasons || []
+  const parts: string[] = []
+  for (const r of reasons) {
+    if (r === 'multi_ip') {
+      parts.push(t('needtoken.memberConsole.keys.security.reasonMultiIp', { n: tok.distinct_ip_count_24h || 2 }))
+    } else if (r === 'device_ip_drift') {
+      parts.push(t('needtoken.memberConsole.keys.security.reasonDeviceDrift'))
+    } else if (r === 'whitelist_blocked') {
+      parts.push(t('needtoken.memberConsole.keys.security.reasonWhitelistBlocked', { n: tok.blocked_attempt_count || 1 }))
+    }
+  }
+  return parts.join(' / ') || t('needtoken.memberConsole.keys.security.ipMismatchBadge')
+}
+
+const formatBlockedReason = (raw?: string) => {
+  if (raw === 'device_ip_mismatch') return t('needtoken.memberConsole.keys.security.reasonDeviceDrift')
+  if (raw === 'whitelist_denied') return t('needtoken.memberConsole.keys.security.reasonWhitelistDenied')
+  return raw || '-'
+}
+
 const formatUnixDate = (ts: number) => {
   try {
     return new Intl.DateTimeFormat(locale.value || 'zh-CN', {
@@ -764,6 +1142,19 @@ const formatUnixDate = (ts: number) => {
     }).format(new Date(ts * 1000))
   } catch {
     return new Date(ts * 1000).toISOString().slice(0, 10)
+  }
+}
+
+const formatUnixDateTime = (ts: number) => {
+  try {
+    return new Intl.DateTimeFormat(locale.value || 'zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ts * 1000))
+  } catch {
+    return new Date(ts * 1000).toLocaleString()
   }
 }
 
@@ -784,6 +1175,13 @@ const toggleReveal = (id: number) => {
   if (next.has(id)) next.delete(id)
   else next.add(id)
   revealedIds.value = next
+}
+
+const toggleAuditExpand = (id: number) => {
+  const next = new Set(expandedAuditIds.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedAuditIds.value = next
 }
 
 const toggleGroupSelection = (code: string) => {
@@ -828,6 +1226,43 @@ const addCustomModel = () => {
   customModelDraft.value = ''
 }
 
+const loadUserDevices = async () => {
+  try {
+    const res = await userProfileAPI.getDevices()
+    const overview = (res?.data?.data || null) as UserDevicesOverview | null
+    if (overview) {
+      userDevices.value = Array.isArray(overview.devices) ? overview.devices.filter(d => !d.is_blocked) : []
+      currentClientIp.value = overview.current_ip || ''
+    }
+  } catch {
+    /* ignore device fetch errors */
+  }
+}
+
+const onSelectBoundDevice = () => {
+  if (!form.boundDeviceId) {
+    form.boundDeviceName = ''
+    form.boundDeviceIp = ''
+    form.enforceDeviceIp = false
+    return
+  }
+  const hit = userDevices.value.find(d => d.device_id === form.boundDeviceId)
+  if (hit) {
+    form.boundDeviceName = hit.device_name || ''
+    form.boundDeviceIp = hit.last_ip || ''
+  }
+}
+
+const appendDraftAllowIp = (ip: string) => {
+  const clean = String(ip || '').trim()
+  if (!clean) return
+  const lines = form.allowIps.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)
+  if (!lines.includes(clean)) {
+    lines.push(clean)
+  }
+  form.allowIps = lines.join('\n')
+}
+
 const loadTokens = async () => {
   loading.value = true
   errorMsg.value = ''
@@ -835,6 +1270,7 @@ const loadTokens = async () => {
     const [tokRes, modRes] = await Promise.all([
       listGatewayTokens(),
       getGatewayModels().catch(() => null),
+      loadUserDevices(),
     ])
     tokens.value = Array.isArray(tokRes.items) ? tokRes.items : []
     usableGroups.value = { ...(modRes?.usable_groups || {}), ...(tokRes.usable_groups || {}) }
@@ -863,6 +1299,7 @@ const resetModalFilters = () => {
 const openCreateModal = () => {
   editingToken.value = null
   resetModalFilters()
+  void loadUserDevices()
   form.name = ''
   const firstActive = baseSelectableGroups.value[0]?.code || defaultGroup.value || 'default'
   form.selectedGroups = firstActive && firstActive !== 'auto' ? [firstActive] : []
@@ -871,12 +1308,18 @@ const openCreateModal = () => {
   form.expirePreset = 'never'
   form.modelStrategy = 'follow'
   form.selectedModels = []
+  form.boundDeviceId = ''
+  form.boundDeviceName = ''
+  form.boundDeviceIp = ''
+  form.enforceDeviceIp = false
+  form.allowIps = ''
   modalOpen.value = true
 }
 
 const openEditModal = (tok: GatewayTokenItem) => {
   editingToken.value = tok
   resetModalFilters()
+  void loadUserDevices()
   form.name = tok.name
   const existingGroups = tokenGroupCodes(tok).filter(g => g && g !== 'auto')
   form.selectedGroups = existingGroups.length
@@ -888,6 +1331,13 @@ const openEditModal = (tok: GatewayTokenItem) => {
   const parsedModels = String(tok.model_limits || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean)
   form.modelStrategy = tok.model_limits_enabled && parsedModels.length > 0 ? 'lock' : 'follow'
   form.selectedModels = parsedModels
+  form.boundDeviceId = tok.bound_device_id || ''
+  form.boundDeviceName = tok.bound_device_name || ''
+  form.boundDeviceIp = tok.bound_device_ip || ''
+  form.enforceDeviceIp = Boolean(tok.enforce_device_ip)
+  form.allowIps = (tok.whitelist_ips && tok.whitelist_ips.length)
+    ? tok.whitelist_ips.join('\n')
+    : String(tok.allow_ips || '')
   modalOpen.value = true
 }
 
@@ -928,6 +1378,13 @@ const submitModal = async () => {
   try {
     const isMultiGroup = selectedGroups.length > 1
     const lockModels = form.modelStrategy === 'lock'
+    const selectedDevice = userDevices.value.find(d => d.device_id === form.boundDeviceId)
+    const normalizedAllowIps = form.allowIps
+      .split(/[\n,]+/)
+      .map(s => s.trim())
+      .filter(Boolean)
+      .join('\n')
+
     const payload = {
       name,
       group: isMultiGroup ? 'auto' : selectedGroups[0],
@@ -938,6 +1395,11 @@ const submitModal = async () => {
       expired_time: resolveExpiredTimestamp(form.expirePreset, editingToken.value ? editingToken.value.expired_time : -1),
       model_limits_enabled: lockModels,
       model_limits: lockModels ? form.selectedModels.join(',') : '',
+      allow_ips: normalizedAllowIps,
+      bound_device_id: form.boundDeviceId,
+      bound_device_name: form.boundDeviceId ? (selectedDevice?.device_name || form.boundDeviceName) : '',
+      bound_device_ip: form.boundDeviceId ? form.boundDeviceIp.trim() : '',
+      enforce_device_ip: form.boundDeviceId ? form.enforceDeviceIp : false,
     }
     if (editingToken.value) {
       await updateGatewayToken(editingToken.value.id, payload)
@@ -955,6 +1417,39 @@ const submitModal = async () => {
     formError.value = err?.response?.data?.msg || err?.message || t('needtoken.memberConsole.actionFailed')
   } finally {
     saving.value = false
+  }
+}
+
+const appendIpToTokenWhitelist = async (tok: GatewayTokenItem, ip: string) => {
+  busyId.value = tok.id
+  errorMsg.value = ''
+  try {
+    const list = [...(tok.whitelist_ips || [])]
+    if (!list.includes(ip)) list.push(ip)
+    await updateGatewayToken(tok.id, {
+      allow_ips: list.join('\n'),
+      reset_ip_anomaly: true,
+    })
+    await loadTokens()
+    emit('changed')
+  } catch (err: any) {
+    errorMsg.value = err?.response?.data?.msg || err?.message || t('needtoken.memberConsole.actionFailed')
+  } finally {
+    busyId.value = null
+  }
+}
+
+const resetTokenIpAnomaly = async (tok: GatewayTokenItem) => {
+  busyId.value = tok.id
+  errorMsg.value = ''
+  try {
+    await updateGatewayToken(tok.id, { reset_ip_anomaly: true })
+    await loadTokens()
+    emit('changed')
+  } catch (err: any) {
+    errorMsg.value = err?.response?.data?.msg || err?.message || t('needtoken.memberConsole.actionFailed')
+  } finally {
+    busyId.value = null
   }
 }
 

@@ -9,6 +9,7 @@ import type {
     SendChangeEmailCodePayload,
     TelegramAuthPayload,
     TelegramBindingData,
+    UpdateUsernamePayload,
     UpdateUserProfilePayload,
     UserLoginLogItem,
     UserProfileData,
@@ -59,6 +60,7 @@ export const useUserProfileStore = defineStore('user-profile', () => {
     const sendingCode = ref(false)
     const changingEmail = ref(false)
     const changingPassword = ref(false)
+    const updatingUsername = ref(false)
 
     const profileError = ref('')
     const securityError = ref('')
@@ -249,6 +251,23 @@ export const useUserProfileStore = defineStore('user-profile', () => {
             return false
         } finally {
             savingProfile.value = false
+        }
+    }
+
+    const updateUsername = async (payload: UpdateUsernamePayload) => {
+        updatingUsername.value = true
+        clearProfileError()
+        try {
+            const response = await userProfileAPI.updateUsername(payload)
+            const data = response.data.data
+            profile.value = data
+            userAuthStore.syncUserProfile(data)
+            return true
+        } catch (error) {
+            profileError.value = normalizeErrorMessage(error, '更新登录账号名失败')
+            return false
+        } finally {
+            updatingUsername.value = false
         }
     }
 
@@ -482,6 +501,7 @@ export const useUserProfileStore = defineStore('user-profile', () => {
         sendingCode,
         changingEmail,
         changingPassword,
+        updatingUsername,
         profileError,
         securityError,
         displayName,
@@ -489,6 +509,7 @@ export const useUserProfileStore = defineStore('user-profile', () => {
         clearSecurityError,
         loadProfile,
         saveProfile,
+        updateUsername,
         sendChangeEmailCode,
         changeEmail,
         changePassword,

@@ -113,18 +113,18 @@
         <!-- 1. 密码登录（默认主入口：受信任环境一次直接登录；环境变更时自动触发邮箱验证） -->
         <form v-if="stage === 'login'" @submit.prevent="submitLogin">
           <div class="field-group">
-            <label for="entry-login-email">{{ t('auth.login.emailLabel') }}</label>
+            <label for="entry-login-email">{{ t('auth.login.accountOrEmailLabel') }}</label>
             <input
               id="entry-login-email"
               v-model="email"
-              type="email"
+              type="text"
               autocomplete="username"
               autocorrect="off"
               autocapitalize="none"
               spellcheck="false"
               maxlength="254"
               required
-              :placeholder="t('auth.login.emailPlaceholder')"
+              :placeholder="t('auth.login.accountOrEmailPlaceholder')"
               :disabled="login.userAuthStore.loading"
             />
           </div>

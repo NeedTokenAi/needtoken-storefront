@@ -167,6 +167,18 @@ test('member console locales keep Wallet Balance, Plan Quota, and My Wallet labe
     assert.equal(mc.keys.quickConnect, undefined)
     assert.ok(mc.keys.modelStrategyFollowTitle)
     assert.ok(mc.keys.modelStrategyLockTitle)
+    assert.ok(mc.keys.security.deviceLinkedBadge)
+    assert.ok(mc.keys.security.whitelistEnabledBadge)
+    assert.ok(mc.keys.security.ipMismatchBadge)
+  }
+
+  for (const file of ['zh-CN.json', 'zh-TW.json', 'en-US.json']) {
+    const loc = loadLocale(file)
+    assert.ok(loc.auth.login.accountOrEmailLabel)
+    assert.ok(loc.needtoken.deviceGuard.alertTitle)
+    assert.ok(loc.needtoken.securityTabs.tabs.devices)
+    assert.ok(loc.needtoken.securityTabs.username.saveBtn)
+    assert.ok(loc.needtoken.securityTabs.devices.kickOthersBtn)
   }
 })
 

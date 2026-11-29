@@ -2,6 +2,7 @@ package userstore
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -188,4 +190,97 @@ func TestStoreSoftDeleteExcludesUserFromReadsListsAndMutations(t *testing.T) {
 	if persisted.Status != "active" || persisted.TokenVersion != 3 || persisted.TotalRecharged.String() != "10.00" {
 		t.Fatalf("deleted user was mutated: %#v", persisted)
 	}
+}
+
+func TestUserUsernameUpgradeMigrationAndLookupAcrossDialects(t *testing.T) {
+	type legacyUserWithoutUsername struct {
+		ID           uint   `gorm:"primarykey"`
+		Email        string `gorm:"uniqueIndex;not null"`
+		PasswordHash string `gorm:"not null"`
+		Status       string `gorm:"default:'active'"`
+		CreatedAt    time.Time
+		UpdatedAt    time.Time
+	}
+
+	runDialect := func(t *testing.T, db *gorm.DB) {
+		t.Helper()
+		_ = db.Migrator().DropTable(&walletdomain.Account{}, &userdomain.User{})
+		if err := db.Table("users").AutoMigrate(&legacyUserWithoutUsername{}); err != nil {
+			t.Fatalf("migrate legacy users table: %v", err)
+		}
+		if err := db.Table("users").Create(&legacyUserWithoutUsername{Email: "legacy1@example.test", PasswordHash: "h1", Status: "active"}).Error; err != nil {
+			t.Fatalf("seed legacy user 1: %v", err)
+		}
+		if err := db.Table("users").Create(&legacyUserWithoutUsername{Email: "legacy2@example.test", PasswordHash: "h2", Status: "active"}).Error; err != nil {
+			t.Fatalf("seed legacy user 2: %v", err)
+		}
+
+		// Upgrade twice to prove AutoMigrate idempotency & multiple NULL usernames compatibility.
+		if err := db.AutoMigrate(&userdomain.User{}, &walletdomain.Account{}); err != nil {
+			t.Fatalf("first upgrade AutoMigrate failed: %v", err)
+		}
+		if err := db.AutoMigrate(&userdomain.User{}, &walletdomain.Account{}); err != nil {
+			t.Fatalf("second idempotent AutoMigrate failed: %v", err)
+		}
+
+		store := New(db)
+		u1, err := store.GetByEmail("legacy1@example.test")
+		if err != nil || u1 == nil {
+			t.Fatalf("lookup legacy1 after upgrade failed: u=%v err=%v", u1, err)
+		}
+		if u1.Username != nil {
+			t.Fatalf("expected nil username on legacy user, got %v", *u1.Username)
+		}
+
+		uname := "need_alpha"
+		u1.Username = &uname
+		if err := store.Update(u1); err != nil {
+			t.Fatalf("set username failed: %v", err)
+		}
+
+		foundByName, err := store.GetByUsername("NEED_ALPHA")
+		if err != nil || foundByName == nil || foundByName.ID != u1.ID {
+			t.Fatalf("case-insensitive GetByUsername failed: got=%v err=%v", foundByName, err)
+		}
+
+		// Duplicate username on another user must fail unique constraint.
+		u2, err := store.GetByEmail("legacy2@example.test")
+		if err != nil || u2 == nil {
+			t.Fatalf("lookup legacy2 failed: %v", err)
+		}
+		dup := "need_alpha"
+		u2.Username = &dup
+		if err := store.Update(u2); err == nil {
+			t.Fatalf("expected unique index violation for duplicate username")
+		}
+	}
+
+	t.Run("sqlite", func(t *testing.T) {
+		dsn := fmt.Sprintf("file:user_username_mig_%d?mode=memory&cache=shared", time.Now().UnixNano())
+		db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open sqlite: %v", err)
+		}
+		runDialect(t, db)
+	})
+
+	t.Run("postgres", func(t *testing.T) {
+		dsn := os.Getenv("TEST_POSTGRES_DSN")
+		if dsn == "" {
+			t.Skip("TEST_POSTGRES_DSN is not configured")
+		}
+		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open postgres: %v", err)
+		}
+		sqlDB, err := db.DB()
+		if err != nil {
+			t.Fatalf("sqlDB: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = db.Migrator().DropTable(&walletdomain.Account{}, &userdomain.User{})
+			_ = sqlDB.Close()
+		})
+		runDialect(t, db)
+	})
 }

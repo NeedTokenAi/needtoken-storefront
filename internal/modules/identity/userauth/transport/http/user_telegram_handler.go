@@ -119,6 +119,7 @@ var telegramLoginErrorRules = []telegramLoginErrorRule{
 	{target: ErrTelegramAuthExpired, code: response.CodeBadRequest, key: "error.telegram_auth_expired", failReason: constants.LoginLogFailReasonTelegramExpired},
 	{target: ErrTelegramAuthReplay, code: response.CodeBadRequest, key: "error.telegram_auth_replayed", failReason: constants.LoginLogFailReasonTelegramReplayed},
 	{target: ErrUserDisabled, code: response.CodeUnauthorized, key: "error.user_disabled", failReason: constants.LoginLogFailReasonUserDisabled},
+	{target: ErrDeviceBlocked, code: response.CodeForbidden, key: "error.device_blocked", failReason: "device_blocked"},
 	{target: ErrRegistrationDisabled, code: response.CodeForbidden, key: "error.registration_disabled", failReason: constants.LoginLogFailReasonBadRequest},
 }
 

@@ -9,6 +9,7 @@ func RegisterUserProfileRoutes(user gin.IRoutes, handler *UserProfileHandler) {
 	}
 	user.GET("/me", handler.GetCurrentUser)
 	user.PUT("/me/profile", handler.UpdateUserProfile)
+	user.PUT("/me/username", handler.UpdateUsername)
 }
 
 // RegisterUserEmailRoutes 注册当前用户更换邮箱端点。
