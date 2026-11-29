@@ -37,6 +37,7 @@ import (
 	sitemapcontract "github.com/dujiao-next/internal/modules/sitemap/contract"
 	sitemapcache "github.com/dujiao-next/internal/modules/sitemap/infrastructure/cacheadapter"
 	sitemapcatalog "github.com/dujiao-next/internal/modules/sitemap/infrastructure/catalogreader"
+	usersessionapp "github.com/dujiao-next/internal/modules/usersession/application"
 	walletapp "github.com/dujiao-next/internal/modules/wallet/application"
 	giftcardredeemgormuow "github.com/dujiao-next/internal/workflows/giftcardredeem/infrastructure/gormuow"
 )
@@ -171,4 +172,15 @@ func (c *Container) initApplicationServices() {
 		EmailSender:   c.EmailSender,
 		BrandResolver: c.EmailBrandResolver,
 	})
+	sessionSecret := ""
+	if c.Config != nil {
+		sessionSecret = c.Config.UserJWT.SecretKey
+	}
+	c.UserSessionService = usersessionapp.NewService(usersessionapp.Options{
+		Store:  c.UserSessionRepo,
+		Secret: sessionSecret,
+	})
+	if c.UserAuthService != nil && c.UserTOTPService != nil {
+		c.UserAuthService.SetTOTPVerifier(c.UserTOTPService.VerifyChallengeCode)
+	}
 }

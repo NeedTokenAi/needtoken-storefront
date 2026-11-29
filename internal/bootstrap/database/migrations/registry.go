@@ -39,6 +39,7 @@ import (
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	broadcastdomain "github.com/dujiao-next/internal/modules/telegram/broadcast/domain"
+	usersessiondomain "github.com/dujiao-next/internal/modules/usersession/domain"
 	walletdomain "github.com/dujiao-next/internal/modules/wallet/domain"
 )
 
@@ -108,6 +109,9 @@ func AutoMigrate() error {
 		&radarsubscriptiondomain.SeenEvent{},
 		&radarsubscriptiondomain.EventDelivery{},
 		&radarsubscriptiondomain.MemberExclusion{},
+		&usersessiondomain.UserDeviceSession{},
+		&usersessiondomain.UserDevice{},
+		&usersessiondomain.UserLoginNotice{},
 	); err != nil {
 		return err
 	}

@@ -270,6 +270,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     const syncUserProfile = (profile: {
         id?: number
         email?: string
+        username?: string
         nickname?: string
         locale?: string
         email_verified_at?: string | null

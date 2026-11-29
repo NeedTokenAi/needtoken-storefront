@@ -28,6 +28,25 @@ export interface GatewayTokenItem {
   allow_ips?: string | null
   cross_group_retry: boolean
   auto_groups?: string[] | null
+  device_linked?: boolean
+  bound_device_id?: string
+  bound_device_name?: string
+  bound_device_ip?: string
+  enforce_device_ip?: boolean
+  whitelist_enabled?: boolean
+  whitelist_ips?: string[]
+  whitelist_count?: number
+  ip_mismatch?: boolean
+  ip_mismatch_reasons?: Array<'multi_ip' | 'device_ip_drift' | 'whitelist_blocked' | string>
+  recent_ips?: string[]
+  distinct_ip_count_24h?: number
+  last_used_ip?: string
+  last_used_ua?: string
+  last_used_at?: number
+  blocked_attempt_count?: number
+  last_blocked_ip?: string
+  last_blocked_reason?: string
+  last_blocked_at?: number
 }
 
 export interface GatewayGroupMetaItem {
@@ -73,8 +92,14 @@ export interface GatewayTokenUpsertPayload {
   expired_time?: number
   model_limits_enabled?: boolean
   model_limits?: string
+  allow_ips?: string
   cross_group_retry?: boolean
   auto_groups?: string[]
+  bound_device_id?: string
+  bound_device_name?: string
+  bound_device_ip?: string
+  enforce_device_ip?: boolean
+  reset_ip_anomaly?: boolean
 }
 
 export interface GatewayLogItem {
@@ -84,6 +109,7 @@ export interface GatewayLogItem {
   model_name: string
   token_name: string
   group: string
+  ip?: string
   prompt_tokens: number
   completion_tokens: number
   quota: number

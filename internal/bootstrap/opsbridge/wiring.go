@@ -123,7 +123,14 @@ func NewHandler(c *container.Container) *opstransport.Handler {
 			oauth:    c.ExternalIdentityStore,
 			userAuth: c.UserAuthService,
 			settings: c.SettingService,
+			sessions: c.UserSessionService,
 		})
+		if c.UserSessionService != nil {
+			svc.WithUserDevices(&userDeviceStoreAdapter{
+				users:    c.UserStore,
+				sessions: c.UserSessionService,
+			})
+		}
 		svc.WithOrderEnricher(&orderEnricherAdapter{users: c.UserStore})
 	}
 	if c.OrderStore != nil || c.ProcurementOrderService != nil {

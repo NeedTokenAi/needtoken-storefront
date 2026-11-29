@@ -11,6 +11,7 @@ import (
 	diagnosticsbootstrap "github.com/dujiao-next/internal/bootstrap/diagnostics"
 	orderbootstrap "github.com/dujiao-next/internal/bootstrap/order"
 	radarsubscriptionbootstrap "github.com/dujiao-next/internal/bootstrap/radarsubscription"
+	usersessionbootstrap "github.com/dujiao-next/internal/bootstrap/usersession"
 	"github.com/dujiao-next/internal/config"
 	affiliatetransport "github.com/dujiao-next/internal/modules/affiliate/transport/http"
 	apicredentialtransport "github.com/dujiao-next/internal/modules/apicredential/transport/http"
@@ -35,6 +36,7 @@ import (
 	radarsubscriptiontransport "github.com/dujiao-next/internal/modules/radarsubscription/transport/http"
 	resellertransport "github.com/dujiao-next/internal/modules/reseller/transport/http/user"
 	publicconfigtransport "github.com/dujiao-next/internal/modules/settings/transport/http/public"
+	usersessiontransport "github.com/dujiao-next/internal/modules/usersession/transport/http"
 	wallettransport "github.com/dujiao-next/internal/modules/wallet/transport/http"
 
 	"github.com/gin-gonic/gin"
@@ -182,6 +184,7 @@ func registerStorefrontRoutes(
 	}
 	auth := storefront.Group("/auth")
 	auth.Use(middleware.RateLimitMiddleware(redisClient, authIPRule, middleware.KeyByIP))
+	auth.Use(usersessiontransport.CaptureAuthRequestMetaMiddleware())
 	{
 		userauthtransport.RegisterUserVerifyAuthRoutes(auth, userVerifyHandler, authRateLimit)
 		userauthtransport.RegisterUserRegisterAuthRoutes(auth, userLoginHandler, authRateLimit)
@@ -196,9 +199,11 @@ func registerStorefrontRoutes(
 
 	// 用户接口（需鉴权）
 	user := storefront.Group("")
-	user.Use(middleware.UserJWTAuthMiddleware(cfg.UserJWT.SecretKey, c.UserStore))
+	user.Use(middleware.UserJWTAuthMiddleware(cfg.UserJWT.SecretKey, c.UserStore, c.UserSessionService))
+	user.Use(usersessiontransport.CaptureAuthRequestMetaMiddleware())
 	{
 		userauthtransport.RegisterUserProfileRoutes(user, userProfileHandler)
+		usersessiontransport.RegisterUserRoutes(user, usersessionbootstrap.NewHandler(c))
 		auditlogtransport.RegisterUserRoutes(user, userAuditLogHandler)
 		userauthtransport.RegisterUserPasswordRoutes(user, userPasswordHandler)
 		userauthtransport.RegisterUserTelegramRoutes(user, userTelegramHandler)

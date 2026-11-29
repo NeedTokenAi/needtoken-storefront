@@ -26,7 +26,7 @@ func New(c *container.Container) Handlers {
 		c.UserAuthService.SetLoginHistoryReader(userLoginHistoryAdapter{logs: c.UserLoginLogService})
 	}
 	verify := userVerifyTransportAdapter{auth: c.UserAuthService, settings: c.SettingService}
-	login := userLoginTransportAdapter{auth: c.UserAuthService, settings: c.SettingService}
+	login := userLoginTransportAdapter{auth: c.UserAuthService, settings: c.SettingService, sessions: c.UserSessionService}
 	recorder := userLoginRecorderAdapter{logs: c.UserLoginLogService}
 	captcha := captchahttp.NewVerifier(c.CaptchaService)
 
@@ -38,7 +38,7 @@ func New(c *container.Container) Handlers {
 			userEmailTransportAdapter{service: c.UserAuthService},
 		),
 		Password: userauthtransport.NewUserPasswordHandler(userPasswordTransportAdapter{
-			auth: c.UserAuthService, settings: c.SettingService,
+			auth: c.UserAuthService, settings: c.SettingService, sessions: c.UserSessionService,
 		}),
 		Verify: userauthtransport.NewUserVerifyHandler(
 			verify,
@@ -52,25 +52,25 @@ func New(c *container.Container) Handlers {
 			recorder,
 		),
 		TwoFA: userauthtransport.NewUser2FAHandler(
-			user2FATOTPTransportAdapter{totp: c.UserTOTPService},
-			user2FAAuthTransportAdapter{auth: c.UserAuthService, users: c.UserStore},
+			user2FATOTPTransportAdapter{totp: c.UserTOTPService, sessions: c.UserSessionService},
+			user2FAAuthTransportAdapter{auth: c.UserAuthService, users: c.UserStore, sessions: c.UserSessionService},
 			user2FAChallengeStoreAdapter{},
 			recorder,
 		),
 		TelegramOIDC: userauthtransport.NewUserTelegramOIDCHandler(
-			userTelegramOIDCTransportAdapter{auth: c.UserAuthService},
+			userTelegramOIDCTransportAdapter{auth: c.UserAuthService, sessions: c.UserSessionService},
 			recorder,
 		),
 		Telegram: userauthtransport.NewUserTelegramHandler(
-			userTelegramTransportAdapter{auth: c.UserAuthService},
+			userTelegramTransportAdapter{auth: c.UserAuthService, sessions: c.UserSessionService},
 			recorder,
 		),
 		Google: userauthtransport.NewUserGoogleHandler(
-			userGoogleTransportAdapter{auth: c.UserAuthService},
+			userGoogleTransportAdapter{auth: c.UserAuthService, sessions: c.UserSessionService},
 			recorder,
 		),
 		Invite: userauthtransport.NewUserInviteHandler(
-			userInviteTransportAdapter{auth: c.UserAuthService},
+			userInviteTransportAdapter{auth: c.UserAuthService, sessions: c.UserSessionService},
 			recorder,
 		),
 	}

@@ -80,6 +80,17 @@ export function useFormValidation<T extends Record<string, string>>(fields: (key
     return emailRegex.test(value) ? null : t('formValidation.emailInvalid')
   }
 
+  const accountOrEmailRule = (): ValidationRule => (value: string) => {
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    if (trimmed.includes('@')) {
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+      return emailRegex.test(trimmed) ? null : t('formValidation.accountOrEmailInvalid')
+    }
+    const usernameRegex = /^[a-zA-Z][a-zA-Z0-9_-]{2,31}$/
+    return usernameRegex.test(trimmed) ? null : t('formValidation.accountOrEmailInvalid')
+  }
+
   const minLengthRule = (min: number): ValidationRule => (value: string) => {
     if (!value) return null
     return value.length >= min ? null : t('formValidation.passwordTooShort', { min })
@@ -98,6 +109,7 @@ export function useFormValidation<T extends Record<string, string>>(fields: (key
     clearErrors,
     requiredRule,
     emailRule,
+    accountOrEmailRule,
     minLengthRule,
   }
 }

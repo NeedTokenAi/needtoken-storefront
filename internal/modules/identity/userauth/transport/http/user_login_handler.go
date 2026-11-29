@@ -31,6 +31,7 @@ var (
 	ErrEmailNotVerified           = errors.New("email not verified")
 	ErrLoginEmailChallengeInvalid = errors.New("login email challenge invalid")
 	ErrAccountLocked              = errors.New("account login temporarily locked")
+	ErrDeviceBlocked              = errors.New("device blocked")
 )
 
 // AccountLockedError 携带账号临时锁定的剩余秒数。
@@ -299,6 +300,9 @@ func (h *UserLoginHandler) UserLogin(c *gin.Context) {
 		case errors.Is(err, ErrUserDisabled):
 			h.recordLogin(c, req.Email, 0, constants.LoginLogStatusFailed, constants.LoginLogFailReasonUserDisabled, constants.LoginLogSourceWeb)
 			ginutil.RespondError(c, response.CodeUnauthorized, "error.user_disabled", nil)
+		case errors.Is(err, ErrDeviceBlocked):
+			h.recordLogin(c, req.Email, 0, constants.LoginLogStatusFailed, "device_blocked", constants.LoginLogSourceWeb)
+			ginutil.RespondError(c, response.CodeForbidden, "error.device_blocked", nil)
 		case errors.Is(err, ErrVerifyCodeTooFrequent):
 			h.recordLogin(c, req.Email, 0, constants.LoginLogStatusFailed, constants.LoginLogFailReasonTooManyAttempts, constants.LoginLogSourceWeb)
 			ginutil.RespondError(c, response.CodeTooManyRequests, "error.verify_code_too_frequent", nil)
@@ -381,6 +385,9 @@ func (h *UserLoginHandler) VerifyLoginEmail(c *gin.Context) {
 		case errors.Is(err, ErrUserDisabled):
 			h.recordLogin(c, "", 0, constants.LoginLogStatusFailed, constants.LoginLogFailReasonUserDisabled, constants.LoginLogSourceWeb)
 			ginutil.RespondError(c, response.CodeUnauthorized, "error.user_disabled", nil)
+		case errors.Is(err, ErrDeviceBlocked):
+			h.recordLogin(c, "", 0, constants.LoginLogStatusFailed, "device_blocked", constants.LoginLogSourceWeb)
+			ginutil.RespondError(c, response.CodeForbidden, "error.device_blocked", nil)
 		default:
 			ginutil.RespondError(c, response.CodeInternal, "error.login_failed", err)
 		}

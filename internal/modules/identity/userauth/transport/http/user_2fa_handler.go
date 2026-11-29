@@ -324,6 +324,11 @@ func (h *User2FAHandler) VerifyUser2FA(c *gin.Context) {
 	}
 	loginRes, err := h.auth.CompleteLoginAfter2FA(c.Request.Context(), claims.UserID, claims.RememberMe)
 	if err != nil {
+		if errors.Is(err, ErrDeviceBlocked) {
+			h.recordLogin(c, email, claims.UserID, constants.LoginLogStatusFailed, "device_blocked", resolvedChallengeLoginSource(claims))
+			ginutil.RespondError(c, response.CodeForbidden, "error.device_blocked", nil)
+			return
+		}
 		ginutil.RespondError(c, response.CodeInternal, "error.login_failed", err)
 		return
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/dujiao-next/internal/logger"
 	admincontract "github.com/dujiao-next/internal/modules/identity/admin/contract"
 	adminauthapp "github.com/dujiao-next/internal/modules/identity/adminauth/application"
+	usersessioncontract "github.com/dujiao-next/internal/modules/usersession/contract"
 	"github.com/dujiao-next/internal/platform/http/response"
 
 	"github.com/gin-gonic/gin"
@@ -324,7 +325,14 @@ func AdminRBACMiddleware(authzService *authz.Service) gin.HandlerFunc {
 }
 
 // UserJWTAuthMiddleware 用户 JWT 鉴权中间件
-func UserJWTAuthMiddleware(secretKey string, userRepo usercontract.Store) gin.HandlerFunc {
+func UserJWTAuthMiddleware(secretKey string, userRepo usercontract.Store, sessionValidators ...usersessioncontract.SessionValidator) gin.HandlerFunc {
+	var sessionValidator usersessioncontract.SessionValidator
+	for _, v := range sessionValidators {
+		if v != nil {
+			sessionValidator = v
+			break
+		}
+	}
 	return func(c *gin.Context) {
 		if secretKey == "" {
 			msg := i18n.T(i18n.ResolveLocale(c), "error.jwt_secret_missing")
@@ -393,8 +401,16 @@ func UserJWTAuthMiddleware(secretKey string, userRepo usercontract.Store) gin.Ha
 				c.Abort()
 				return
 			}
+			if sessionValidator != nil && claims.SessionID != "" && !sessionValidator.ValidateAccessSession(c.Request.Context(), claims.UserID, claims.SessionID) {
+				msg := i18n.T(i18n.ResolveLocale(c), "error.token_revoked")
+				response.Unauthorized(c, msg)
+				c.Abort()
+				return
+			}
 			c.Set("user_id", claims.UserID)
 			c.Set("user_email", claims.Email)
+			c.Set("user_session_id", claims.SessionID)
+			c.Set("user_device_id", claims.DeviceID)
 			c.Next()
 			return
 		}
@@ -418,10 +434,18 @@ func UserJWTAuthMiddleware(secretKey string, userRepo usercontract.Store) gin.Ha
 			c.Abort()
 			return
 		}
+		if sessionValidator != nil && claims.SessionID != "" && !sessionValidator.ValidateAccessSession(c.Request.Context(), claims.UserID, claims.SessionID) {
+			msg := i18n.T(i18n.ResolveLocale(c), "error.token_revoked")
+			response.Unauthorized(c, msg)
+			c.Abort()
+			return
+		}
 		_ = cache.SetUserAuthState(c.Request.Context(), cache.BuildUserAuthState(user))
 
 		c.Set("user_id", claims.UserID)
 		c.Set("user_email", claims.Email)
+		c.Set("user_session_id", claims.SessionID)
+		c.Set("user_device_id", claims.DeviceID)
 		c.Next()
 	}
 }

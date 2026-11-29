@@ -51,6 +51,13 @@ export type {
     CreatePaymentPayload,
     PaymentCreateResult,
     CaptchaPayload,
+    UpdateUsernamePayload,
+    UserDeviceItem,
+    UserAccessEventItem,
+    UserLoginNoticeItem,
+    UserDevicesOverview,
+    DecideLoginNoticePayload,
+    UserSessionEvent,
 } from './types'
 
 // Re-export domain APIs

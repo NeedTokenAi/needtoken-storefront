@@ -29,6 +29,8 @@ import (
 	radarsubscriptioncontract "github.com/dujiao-next/internal/modules/radarsubscription/contract"
 	radarsubscriptiondomain "github.com/dujiao-next/internal/modules/radarsubscription/domain"
 	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
+	usersessionapp "github.com/dujiao-next/internal/modules/usersession/application"
+	usersessioncontract "github.com/dujiao-next/internal/modules/usersession/contract"
 	walletapp "github.com/dujiao-next/internal/modules/wallet/application"
 	walletcontract "github.com/dujiao-next/internal/modules/wallet/contract"
 	"github.com/dujiao-next/internal/shared/money"
@@ -42,6 +44,7 @@ type userStoreAdapter struct {
 	oauth    externalidentitycontract.Store
 	userAuth *userauthapp.Service
 	settings *settingsapp.Service
+	sessions *usersessionapp.Service
 }
 
 func (a *userStoreAdapter) siteCurrency() string {
@@ -53,25 +56,29 @@ func (a *userStoreAdapter) siteCurrency() string {
 	return constants.SiteCurrencyDefault
 }
 
-func (a *userStoreAdapter) mapUser(u userdomain.User, balance money.Amount, currency string, providers []string) opscontract.StorefrontUser {
+func (a *userStoreAdapter) mapUser(u userdomain.User, balance money.Amount, currency string, providers []string, devStat usersessioncontract.UserDeviceStat) opscontract.StorefrontUser {
 	return opscontract.StorefrontUser{
-		ID:             u.ID,
-		Email:          u.Email,
-		DisplayName:    u.DisplayName,
-		Locale:         u.Locale,
-		Status:         u.Status,
-		MemberLevelID:  u.MemberLevelID,
-		WalletBalance:  balance.Decimal.Round(2).StringFixed(2),
-		WalletCurrency: currency,
-		TotalRecharged: u.TotalRecharged.Decimal.Round(2).StringFixed(2),
-		TotalSpent:     u.TotalSpent.Decimal.Round(2).StringFixed(2),
-		AdminNote:      u.AdminNote,
-		TOTPEnabled:    u.TOTPEnabledAt != nil,
-		EmailVerified:  u.EmailVerifiedAt != nil,
-		OAuthProviders: providers,
-		LastLoginAt:    u.LastLoginAt,
-		CreatedAt:      u.CreatedAt,
-		UpdatedAt:      u.UpdatedAt,
+		ID:                 u.ID,
+		Username:           userdomain.UsernameValue(&u),
+		Email:              u.Email,
+		DisplayName:        u.DisplayName,
+		Locale:             u.Locale,
+		Status:             u.Status,
+		MemberLevelID:      u.MemberLevelID,
+		WalletBalance:      balance.Decimal.Round(2).StringFixed(2),
+		WalletCurrency:     currency,
+		TotalRecharged:     u.TotalRecharged.Decimal.Round(2).StringFixed(2),
+		TotalSpent:         u.TotalSpent.Decimal.Round(2).StringFixed(2),
+		AdminNote:          u.AdminNote,
+		TOTPEnabled:        u.TOTPEnabledAt != nil,
+		EmailVerified:      u.EmailVerifiedAt != nil,
+		OAuthProviders:     providers,
+		OnlineDeviceCount:  devStat.OnlineCount,
+		TotalDeviceCount:   devStat.TotalCount,
+		BlockedDeviceCount: devStat.BlockedCount,
+		LastLoginAt:        u.LastLoginAt,
+		CreatedAt:          u.CreatedAt,
+		UpdatedAt:          u.UpdatedAt,
 	}
 }
 
@@ -106,19 +113,27 @@ func (a *userStoreAdapter) ListUsers(page, pageSize int, keyword, status string)
 		return nil, err
 	}
 	balances := map[uint]money.Amount{}
-	if a.wallets != nil && len(users) > 0 {
+	devStats := map[uint]usersessioncontract.UserDeviceStat{}
+	if len(users) > 0 {
 		ids := make([]uint, 0, len(users))
 		for _, u := range users {
 			ids = append(ids, u.ID)
 		}
-		if loaded, bErr := a.wallets.GetBalancesByUserIDs(ids); bErr == nil && loaded != nil {
-			balances = loaded
+		if a.wallets != nil {
+			if loaded, bErr := a.wallets.GetBalancesByUserIDs(ids); bErr == nil && loaded != nil {
+				balances = loaded
+			}
+		}
+		if a.sessions != nil {
+			if loaded, sErr := a.sessions.BatchUserDeviceStats(ids); sErr == nil && loaded != nil {
+				devStats = loaded
+			}
 		}
 	}
 	currency := a.siteCurrency()
 	items := make([]opscontract.StorefrontUser, 0, len(users))
 	for _, u := range users {
-		items = append(items, a.mapUser(u, balances[u.ID], currency, a.loadOAuthProviders(u.ID)))
+		items = append(items, a.mapUser(u, balances[u.ID], currency, a.loadOAuthProviders(u.ID), devStats[u.ID]))
 	}
 	return &opscontract.UsersResult{
 		Source:      "needtoken-storefront",
@@ -180,7 +195,7 @@ func (a *userStoreAdapter) CreateUser(input opscontract.CreateUserInput) (*opsco
 	if err := a.users.Create(user); err != nil {
 		return nil, err
 	}
-	mapped := a.mapUser(*user, money.Amount{}, a.siteCurrency(), nil)
+	mapped := a.mapUser(*user, money.Amount{}, a.siteCurrency(), nil, usersessioncontract.UserDeviceStat{})
 	return &mapped, nil
 }
 
@@ -197,6 +212,32 @@ func (a *userStoreAdapter) UpdateUser(id uint, input opscontract.UpdateUserInput
 	}
 	updated := false
 	revokeToken := false
+
+	if input.Username != nil {
+		raw := strings.TrimSpace(*input.Username)
+		if raw == "" {
+			if user.Username != nil {
+				user.Username = nil
+				updated = true
+			}
+		} else {
+			normalizedUser, ok := userdomain.NormalizeUsername(raw)
+			if !ok {
+				return nil, opscontract.ErrInvalidInput
+			}
+			if userdomain.UsernameValue(user) != normalizedUser {
+				existing, uErr := a.users.GetByUsername(normalizedUser)
+				if uErr != nil {
+					return nil, uErr
+				}
+				if existing != nil && existing.ID != user.ID {
+					return nil, &opscontract.ConflictError{Code: "username_exists"}
+				}
+				user.Username = &normalizedUser
+				updated = true
+			}
+		}
+	}
 
 	if input.Email != nil {
 		normalized, err := userauthapp.NormalizeEmail(*input.Email)
@@ -280,6 +321,9 @@ func (a *userStoreAdapter) UpdateUser(id uint, input opscontract.UpdateUserInput
 		if err := a.users.Update(user); err != nil {
 			return nil, err
 		}
+		if revokeToken && a.sessions != nil {
+			_, _ = a.sessions.KickOtherDevices(context.Background(), user.ID, "", "ops_user_update")
+		}
 		_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(user))
 	}
 	balance := money.Amount{}
@@ -288,7 +332,13 @@ func (a *userStoreAdapter) UpdateUser(id uint, input opscontract.UpdateUserInput
 			balance = acc.Balance
 		}
 	}
-	mapped := a.mapUser(*user, balance, a.siteCurrency(), a.loadOAuthProviders(user.ID))
+	var devStat usersessioncontract.UserDeviceStat
+	if a.sessions != nil {
+		if m, sErr := a.sessions.BatchUserDeviceStats([]uint{user.ID}); sErr == nil {
+			devStat = m[user.ID]
+		}
+	}
+	mapped := a.mapUser(*user, balance, a.siteCurrency(), a.loadOAuthProviders(user.ID), devStat)
 	return &mapped, nil
 }
 
@@ -308,8 +358,83 @@ func (a *userStoreAdapter) DeleteUser(id uint) error {
 	if err := a.users.SoftDelete(user.ID, archivedEmail, now); err != nil {
 		return err
 	}
+	if a.sessions != nil {
+		_, _ = a.sessions.KickOtherDevices(context.Background(), user.ID, "", "ops_user_deleted")
+	}
 	_ = cache.DelUserAuthState(context.Background(), user.ID)
 	return nil
+}
+
+type userDeviceStoreAdapter struct {
+	users    usercontract.Store
+	sessions *usersessionapp.Service
+}
+
+func (a *userDeviceStoreAdapter) ensureUser(userID uint) (*userdomain.User, error) {
+	if a.users == nil || a.sessions == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	u, err := a.users.GetByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, opscontract.ErrNotFound
+	}
+	return u, nil
+}
+
+func (a *userDeviceStoreAdapter) ListUserDevices(userID uint) (*usersessioncontract.DevicesOverview, error) {
+	if _, err := a.ensureUser(userID); err != nil {
+		return nil, err
+	}
+	return a.sessions.GetOverview(context.Background(), userID, "", "", "")
+}
+
+func (a *userDeviceStoreAdapter) KickUserDevice(userID uint, deviceID, reason string) (int, error) {
+	if _, err := a.ensureUser(userID); err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "ops_kick_device"
+	}
+	return a.sessions.KickDevice(context.Background(), userID, deviceID, "", "", reason, true)
+}
+
+func (a *userDeviceStoreAdapter) KickAllUserDevices(userID uint, reason string) (int, error) {
+	u, err := a.ensureUser(userID)
+	if err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "ops_kick_all"
+	}
+	now := time.Now().UTC()
+	u.TokenVersion++
+	u.TokenInvalidBefore = &now
+	u.UpdatedAt = now
+	if uErr := a.users.Update(u); uErr != nil {
+		return 0, uErr
+	}
+	_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(u))
+	return a.sessions.KickOtherDevices(context.Background(), userID, "", reason)
+}
+
+func (a *userDeviceStoreAdapter) BlockUserDevice(userID uint, deviceID, reason string) error {
+	if _, err := a.ensureUser(userID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "OPS 管理员拉黑设备"
+	}
+	return a.sessions.BlockDevice(context.Background(), userID, deviceID, "", "", reason, true)
+}
+
+func (a *userDeviceStoreAdapter) UnblockUserDevice(userID uint, deviceID string) error {
+	if _, err := a.ensureUser(userID); err != nil {
+		return err
+	}
+	return a.sessions.UnblockDevice(context.Background(), userID, deviceID)
 }
 
 func (a *userStoreAdapter) AdjustUserWallet(id uint, input opscontract.AdjustUserWalletInput) (*opscontract.WalletAdjustmentResult, error) {

@@ -1,6 +1,7 @@
 export interface UserProfileData {
     id: number
     email: string
+    username?: string
     nickname: string
     email_verified_at?: string | null
     locale: string
@@ -514,4 +515,84 @@ export interface CaptchaPayload {
     captcha_id?: string
     captcha_code?: string
     turnstile_token?: string
+}
+
+export interface UpdateUsernamePayload {
+    username: string
+    current_password?: string
+    totp_code?: string
+}
+
+export interface UserDeviceItem {
+    device_id: string
+    device_name: string
+    online: boolean
+    is_current: boolean
+    is_blocked: boolean
+    blocked_at?: string | null
+    blocked_reason?: string
+    last_ip: string
+    last_location?: string
+    last_event: string
+    first_seen_at: string
+    last_seen_at: string
+    current_session_id?: string
+    session_started_at?: string | null
+    session_expires_at?: string | null
+    allowed_minutes?: number
+    current_online_seconds: number
+    total_online_seconds: number
+    active_session_count: number
+}
+
+export interface UserAccessEventItem {
+    session_id: string
+    device_id: string
+    device_name: string
+    client_ip: string
+    location?: string
+    login_source: string
+    status: string
+    last_event: string
+    online_seconds: number
+    created_at: string
+    last_seen_at: string
+    expires_at: string
+}
+
+export interface UserLoginNoticeItem {
+    notice_id: string
+    target_session_id: string
+    target_device_id: string
+    device_name: string
+    client_ip: string
+    location?: string
+    status: string
+    allowed_minutes?: number
+    created_at: string
+}
+
+export interface UserDevicesOverview {
+    current_ip: string
+    current_device_id?: string
+    online_count: number
+    total_count: number
+    blocked_count: number
+    devices: UserDeviceItem[]
+    recent_events: UserAccessEventItem[]
+    pending_notices: UserLoginNoticeItem[]
+}
+
+export interface DecideLoginNoticePayload {
+    action: 'allow' | 'reject' | 'block'
+    duration_minutes?: number
+}
+
+export interface UserSessionEvent {
+    type: 'login_notice' | 'session_revoked' | 'session_updated' | string
+    session_id?: string
+    device_id?: string
+    reason?: string
+    expires_at?: string | null
+    notice?: UserLoginNoticeItem | null
 }

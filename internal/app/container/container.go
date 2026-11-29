@@ -82,6 +82,8 @@ import (
 	broadcastapp "github.com/dujiao-next/internal/modules/telegram/broadcast/application"
 	broadcastcontract "github.com/dujiao-next/internal/modules/telegram/broadcast/contract"
 	uploadapp "github.com/dujiao-next/internal/modules/upload/application"
+	usersessionapp "github.com/dujiao-next/internal/modules/usersession/application"
+	usersessioncontract "github.com/dujiao-next/internal/modules/usersession/contract"
 	walletapp "github.com/dujiao-next/internal/modules/wallet/application"
 	walletgormstore "github.com/dujiao-next/internal/modules/wallet/infrastructure/gormstore"
 	"github.com/dujiao-next/internal/queue"
@@ -139,6 +141,7 @@ type Container struct {
 	MemberLevelUserRepo    memberlevelcontract.UserRepository
 	UserProductPriceRepo   *memberlevelgormstore.UserPriceStore
 	RadarSubscriptionRepo  radarsubscriptioncontract.Store
+	UserSessionRepo        usersessioncontract.Store
 
 	// Services
 	AuthzService                  *authz.Service
@@ -204,6 +207,7 @@ type Container struct {
 	ComplianceService             *complianceapp.Service
 	ResetFeed                     diagnosticscontract.ChannelResetFeedReader
 	RadarSubscriptionService      *radarsubscriptionapp.Service
+	UserSessionService            *usersessionapp.Service
 
 	PaymentProviderRegistry *paymentprovider.Registry
 }

@@ -380,7 +380,7 @@
                     </span>
                   </div>
                   <p class="mt-0.5 truncate text-[11px] text-muted-foreground">
-                    {{ userProfileStore.profile?.email || t('personalCenter.subtitle') }}
+                    <template v-if="userProfileStore.profile?.username">@{{ userProfileStore.profile.username }} · </template>{{ userProfileStore.profile?.email || t('personalCenter.subtitle') }}
                   </p>
                   <div class="mt-1 flex flex-wrap items-center gap-1">
                     <Badge :variant="emailVerifiedVariant" size="sm" class="h-4 px-1.5 text-[10px]">
@@ -412,6 +412,14 @@
                 >
                   <ShieldCheck class="h-4 w-4 shrink-0 text-primary" />
                   <span>{{ t('needtoken.memberConsole.nav.security') }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-foreground transition-colors hover:bg-accent hover:text-primary"
+                  @click="openSecurityDevicesTab"
+                >
+                  <MonitorSmartphone class="h-4 w-4 shrink-0 text-primary" />
+                  <span>{{ t('needtoken.securityTabs.tabs.devices') }}</span>
                 </button>
                 <button
                   type="button"
@@ -903,11 +911,8 @@
           <!-- 10. 分销系统（全面纳管重构，统一 NeedToken 视觉与路由） -->
           <ResellerWorkspacePanel v-else-if="activeSection === 'reseller' && canAccessResellerConsole" />
 
-          <!-- 11. 账号与安全（点击顶部头像菜单或侧栏菜单进入） -->
-          <template v-else-if="activeSection === 'security'">
-            <ProfilePanel />
-            <SecurityPanel />
-          </template>
+          <!-- 11. 账号与安全（点击顶部头像菜单或侧栏菜单进入，多 Tab 分栏含我的设备） -->
+          <MemberSecurityTabsPanel v-else-if="activeSection === 'security'" />
             </div>
           </Transition>
         </div>
@@ -946,6 +951,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MonitorSmartphone,
   PanelLeftClose,
   PanelLeftOpen,
   ShieldCheck,
@@ -966,8 +972,6 @@ import { pageAlertToneClass, pageAlertVariant } from '../../utils/alerts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import ProfilePanel from '../../views/personal/ProfilePanel.vue'
-import SecurityPanel from '../../views/personal/SecurityPanel.vue'
 import OrdersPanel from '../../views/personal/OrdersPanel.vue'
 import AffiliatePanel from '../../views/personal/AffiliatePanel.vue'
 import ApiAccountLinkBanner from './components/ApiAccountLinkBanner.vue'
@@ -979,6 +983,7 @@ import GatewayPlansPanel from './components/member/GatewayPlansPanel.vue'
 import GatewayPlaygroundPanel from './components/member/GatewayPlaygroundPanel.vue'
 import GatewayUsagePanel from './components/member/GatewayUsagePanel.vue'
 import MemberQuickUseDrawer from './components/member/MemberQuickUseDrawer.vue'
+import MemberSecurityTabsPanel from './components/member/MemberSecurityTabsPanel.vue'
 import MemberWalletPanel from './components/member/MemberWalletPanel.vue'
 import ResellerWorkspacePanel from './components/member/ResellerWorkspacePanel.vue'
 import { API_BASE_URL, NEEDTOKEN_BRAND_NAME } from './config'
@@ -1265,6 +1270,12 @@ const navigateToSection = (section: string) => {
   if (sectionRoutes[key]) {
     void router.push(sectionRoutes[key])
   }
+}
+
+const openSecurityDevicesTab = () => {
+  mobileDrawerOpen.value = false
+  profileMenuOpen.value = false
+  void router.push({ path: '/me/security', query: { tab: 'devices' } })
 }
 
 const openAssetsSubTab = (tab: 'giftCard' | 'wallet') => {

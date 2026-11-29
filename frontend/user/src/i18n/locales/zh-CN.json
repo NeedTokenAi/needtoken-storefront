@@ -110,7 +110,8 @@
       "weak": "弱",
       "medium": "中",
       "strong": "强"
-    }
+    },
+    "accountOrEmailInvalid": "请输入有效邮箱或 3~32 位字母开头的登录账号名"
   },
   "error": {
     "email_invalid": "邮箱格式不正确"
@@ -646,7 +647,7 @@
         "rechargeStateFailed": "充值支付未成功，请更换渠道后重试"
       }
     },
-      "affiliate": {
+    "affiliate": {
       "title": "推广返利",
       "subtitle": "查看推广数据与佣金，并提交提现申请",
       "systemDisabledNotice": "站点暂未开启推广返利活动，敬请期待。",
@@ -1148,7 +1149,10 @@
         "cancel": "返回登录",
         "deviceTrustHint": "验证通过后将记住当前设备 30 天，后续可直接输入密码登录。"
       },
-      "inviteOnlyHint": "本站仅限邀请注册，新用户（含第三方登录）需填写邀请码。"
+      "inviteOnlyHint": "本站仅限邀请注册，新用户（含第三方登录）需填写邀请码。",
+      "accountOrEmailLabel": "邮箱或登录账号名",
+      "accountOrEmailPlaceholder": "请输入邮箱或登录账号名",
+      "sessionRevokedTip": "当前登录会话已过期、被拒绝或已被其他设备踢下线，请重新登录"
     },
     "telegramCallback": {
       "processing": "正在处理 Telegram 登录…",
@@ -3329,7 +3333,7 @@
       "securityHint": "已有密码与两步验证继续保护你的账号。",
       "tabLogin": "登录",
       "tabRegister": "注册",
-      "loginSubtitle": "使用快捷方式或邮箱密码登录",
+      "loginSubtitle": "使用快捷方式、登录账号名或邮箱密码登录",
       "registerSubtitle": "验证邮箱后即可创建账号",
       "registerCodeSubtitle": "输入邮件验证码并设置密码",
       "codeSentHint": "验证码已发送至你的邮箱，请查收并设置登录密码。",
@@ -3337,7 +3341,7 @@
       "sendRegisterCode": "发送邮箱验证码",
       "submitRegister": "创建账号并登录",
       "deviceSecurityHint": "受信任设备 30 天免二次验证",
-      "orWithEmail": "或使用邮箱",
+      "orWithEmail": "或使用账号密码",
       "telegramShort": "使用 Telegram 账号登录"
     },
     "homeLibrary": {
@@ -4437,7 +4441,47 @@
         "modelVendorOther": "其他",
         "modelCustomInputPlaceholder": "可选：手动追加未列出的模型 ID，回车添加",
         "modelEmptyCatalog": "当前所选分组暂无可选模型",
-        "modelLockRequiredError": "锁定模式下请至少选择一个模型"
+        "modelLockRequiredError": "锁定模式下请至少选择一个模型",
+        "security": {
+          "anomalyBanner": "检测到 {n} 个 API 密钥存在请求 IP 不一致或白名单拦截记录，请及时核查调用环境",
+          "viewMismatchOnly": "仅看异常密钥",
+          "filterAll": "全部",
+          "filterMismatch": "请求 IP 不一致",
+          "filterLinked": "已关联设备",
+          "filterWhitelist": "白名单开启",
+          "deviceLinkedBadge": "关联设备：{name}",
+          "enforcedShort": "强制 IP",
+          "deviceUnlinkedBadge": "未关联设备",
+          "whitelistEnabledBadge": "请求白名单 ({n})",
+          "whitelistOffBadge": "未设请求白名单",
+          "ipMismatchBadge": "请求 IP 不一致",
+          "ipConsistentBadge": "请求 IP 一致 ({ip})",
+          "ipNoTrafficBadge": "暂无请求 IP",
+          "showAudit": "IP 详情",
+          "hideAudit": "收起详情",
+          "reasonMultiIp": "24h {n} 个 IP",
+          "reasonDeviceDrift": "偏离关联设备 IP",
+          "reasonWhitelistBlocked": "白名单拦截 {n} 次",
+          "reasonWhitelistDenied": "不在请求白名单",
+          "boundDeviceDetail": "关联使用设备",
+          "lastRequestDetail": "最近请求 IP",
+          "recentIps24hDetail": "24h 观测请求 IP",
+          "whitelistDetail": "已生效请求白名单",
+          "blockedSummary": "已拦截 {count} 次未授权请求（最近拦截 IP：{ip}，原因：{reason}）",
+          "trustLastIpBtn": "将 {ip} 加入白名单",
+          "resetAnomalyBtn": "重置 IP 异常记录",
+          "sectionTitle": "使用设备关联与请求 IP 白名单",
+          "currentIpTag": "当前 IP: {ip}",
+          "bindDeviceLabel": "关联使用设备（可选）",
+          "noDeviceOption": "不关联特定设备",
+          "boundDeviceIpLabel": "关联设备基准 IP",
+          "enforceDeviceIpToggle": "强制仅允许关联设备 IP 发起请求（不勾选则仅标记请求 IP 不一致告警）",
+          "allowIpsLabel": "请求 IP 白名单（IPv4 / IPv6 / CIDR）",
+          "fillCurrentIp": "填入当前 IP",
+          "fillDeviceIp": "填入设备 IP",
+          "allowIpsPlaceholder": "一行一个 IP 或 CIDR 网段，例如：\n203.0.113.10\n198.51.100.0/24",
+          "allowIpsHint": "留空表示不限制来源 IP；填写后仅白名单内的客户端 IP 可调用此密钥，其余请求将被网关拒绝并记录告警。"
+        }
       },
       "usage": {
         "title": "网关用量与调用日志",
@@ -4606,6 +4650,102 @@
         "gatewayEndpoint": "网关地址",
         "siteLogoLabel": "站点 Logo",
         "copyLogoUrl": "复制图标 URL"
+      }
+    },
+    "deviceGuard": {
+      "alertTitle": "发现其他地点/设备登录",
+      "alertSubtitle": "您的账号刚刚在另一台设备完成登录，请确认是否允许该设备在线",
+      "deviceLabel": "登录设备",
+      "unknownDevice": "未知设备",
+      "ipLocationLabel": "登录 IP / 地点",
+      "loginTimeLabel": "登录时间",
+      "allowDurationLabel": "允许在线时长",
+      "duration30m": "30 分钟",
+      "duration2h": "2 小时",
+      "duration12h": "12 小时",
+      "duration7d": "7 天",
+      "allowBtn": "允许登录（{duration}）",
+      "rejectBtn": "拒绝登录（踢出）",
+      "blockBtn": "拉黑该设备",
+      "dismissLater": "暂不更改，稍后在「我的设备」管理"
+    },
+    "securityTabs": {
+      "tabs": {
+        "profile": "资料与账号名",
+        "auth": "密码与两步验证",
+        "bindings": "快捷关联与邮箱",
+        "devices": "我的设备"
+      },
+      "username": {
+        "title": "登录账号名",
+        "subtitle": "设置独立唯一账号名后，可直接使用「账号名 + 密码」登录，无需每次输入完整邮箱",
+        "notSetBadge": "未设置",
+        "inputLabel": "登录账号名",
+        "placeholder": "例如 yule_ai",
+        "ruleHint": "3~32 位，以英文字母开头，仅限字母、数字、下划线（_）或连字符（-）",
+        "totpLabel": "两步验证动态码",
+        "loginTip": "修改登录账号名不影响已绑定的邮箱与 API 网关额度",
+        "saveBtn": "保存登录账号名",
+        "invalidRule": "登录账号名需为 3~32 位字母开头，仅含字母、数字、_ 或 -",
+        "passwordRequired": "请输入当前登录密码以确认身份",
+        "totpRequired": "已启用两步验证，请输入 6 位动态验证码",
+        "saveSuccess": "登录账号名已保存，下次可直接使用该账号名登录"
+      },
+      "devices": {
+        "onlineCountLabel": "当前在线设备",
+        "totalCountLabel": "已识别设备总数",
+        "blockedCountLabel": "已拉黑设备",
+        "currentIpLabel": "当前访问 IP",
+        "listTitle": "登录设备与在线管控",
+        "listSubtitle": "实时查看各终端在线状态、访问事件与登录时长，随时踢出异常在线设备或拉黑未知终端",
+        "kickOthersBtn": "踢出其他在线设备",
+        "emptyDevices": "暂无设备会话记录",
+        "currentBadge": "当前设备",
+        "statusOnline": "在线",
+        "statusOffline": "离线",
+        "statusBlocked": "已拉黑",
+        "currentDurationLabel": "本次在线",
+        "totalDurationLabel": "累计登录时长",
+        "expiresAtLabel": "允许至",
+        "lastActiveLabel": "最近活跃",
+        "kickBtn": "踢下线",
+        "blockBtn": "拉黑设备",
+        "unblockBtn": "解除拉黑",
+        "kickOthersSuccess": "已踢出其他 {count} 个在线会话",
+        "kickSuccess": "已将设备「{name}」踢下线",
+        "blockSuccess": "已拉黑设备「{name}」并强制下线",
+        "unblockSuccess": "已解除设备「{name}」的拉黑限制",
+        "eventsTitle": "访问事件与会话流水",
+        "eventsSubtitle": "记录每次设备会话的登录入口、最新事件与累计在线时长",
+        "emptyEvents": "暂无访问事件记录",
+        "colDevice": "设备",
+        "colEvent": "访问事件",
+        "colIp": "IP / 地点",
+        "colDuration": "登录时长",
+        "colTime": "最近时间",
+        "durationSeconds": "{s} 秒",
+        "durationMinutes": "{m} 分钟",
+        "durationHours": "{h} 小时",
+        "durationHoursMinutes": "{h} 小时 {m} 分",
+        "durationDaysHours": "{d} 天 {h} 小时",
+        "eventMap": {
+          "login": "账号登录",
+          "password": "密码登录",
+          "password_2fa": "密码 + 2FA 登录",
+          "password_email_verify": "新环境邮箱验证登录",
+          "google": "Google 快捷登录",
+          "telegram": "Telegram 快捷登录",
+          "online": "在线访问",
+          "heartbeat": "在线心跳",
+          "approved_by_peer": "已获在线设备允许",
+          "rejected_by_peer": "被在线设备拒绝踢出",
+          "blocked_by_peer": "被在线设备拉黑",
+          "blocked_by_user": "已被拉黑封禁",
+          "blocked_by_ops": "已被运营安全拉黑",
+          "kicked_by_user": "已被手动踢下线",
+          "kicked_other_devices": "踢出其他设备时下线",
+          "kicked_by_ops": "已被管理员踢下线"
+        }
       }
     }
   },

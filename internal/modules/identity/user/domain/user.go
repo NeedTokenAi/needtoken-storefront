@@ -11,6 +11,7 @@ import (
 // User 用户表
 type User struct {
 	ID                    uint         `gorm:"primarykey" json:"id"`                                         // 主键
+	Username              *string      `gorm:"size:64;uniqueIndex" json:"username,omitempty"`                // 独立登录账号名（可空，支持用户名或邮箱登录）
 	Email                 string       `gorm:"uniqueIndex;not null" json:"email"`                            // 邮箱
 	PasswordHash          string       `gorm:"not null" json:"-"`                                            // 密码哈希（不返回给前端）
 	PasswordSetupRequired bool         `gorm:"not null;default:false" json:"-"`                              // 是否需要首次设置密码（Telegram 自动建号场景）
@@ -65,4 +66,40 @@ func SanitizeDisplayName(raw string) string {
 // ValidDisplayName 校验手动填写的昵称（调用方先 TrimSpace）：非空、不超长、不含 HTML 敏感字符与控制字符。
 func ValidDisplayName(name string) bool {
 	return name != "" && SanitizeDisplayName(name) == name
+}
+
+var reservedUsernames = map[string]struct{}{
+	"admin": {}, "administrator": {}, "root": {}, "owner": {}, "system": {},
+	"support": {}, "security": {}, "api": {}, "ops": {}, "me": {}, "auth": {},
+	"guest": {}, "public": {}, "null": {}, "undefined": {}, "needtoken": {},
+}
+
+// NormalizeUsername 规范化并校验登录账号名：3-32 位，字母开头，仅允许小写字母、数字、下划线或连字符，不含 @。
+func NormalizeUsername(raw string) (string, bool) {
+	cleaned := strings.ToLower(strings.TrimSpace(raw))
+	if len(cleaned) < 3 || len(cleaned) > 32 || strings.Contains(cleaned, "@") {
+		return "", false
+	}
+	if _, reserved := reservedUsernames[cleaned]; reserved {
+		return "", false
+	}
+	for i := 0; i < len(cleaned); i++ {
+		ch := cleaned[i]
+		isAlpha := ch >= 'a' && ch <= 'z'
+		isDigit := ch >= '0' && ch <= '9'
+		if i == 0 && !isAlpha {
+			return "", false
+		}
+		if !isAlpha && !isDigit && ch != '_' && ch != '-' {
+			return "", false
+		}
+	}
+	return cleaned, true
+}
+
+func UsernameValue(u *User) string {
+	if u == nil || u.Username == nil {
+		return ""
+	}
+	return strings.TrimSpace(*u.Username)
 }
