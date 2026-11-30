@@ -190,7 +190,20 @@
               <span class="h-px flex-1 bg-border"></span>
             </div>
             <div class="space-y-3">
-              <div v-if="showTelegramWidget" class="space-y-2">
+              <div v-if="showTelegramWidgetCustomButton" class="space-y-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  class="h-11 w-full rounded-[11px] font-semibold"
+                  data-action="telegram-widget-login"
+                  :disabled="userAuthStore.loading"
+                  @click="startTelegramWidgetLogin"
+                >
+                  {{ t('auth.login.telegramOidcButton') }}
+                </Button>
+                <p class="text-center text-xs text-muted-foreground">{{ t('auth.login.telegramHint') }}</p>
+              </div>
+              <div v-else-if="showTelegramWidget" class="space-y-2">
                 <div ref="telegramWidgetRef" class="flex justify-center"></div>
                 <p class="text-center text-xs text-muted-foreground">{{ t('auth.login.telegramHint') }}</p>
               </div>
@@ -266,7 +279,8 @@ const {
   loginCaptchaEnabled, captchaProvider, captchaPayload, turnstileToken, turnstileSiteKey,
   imageCaptchaRef, turnstileRef, handleCaptchaConfigStale,
   registrationEnabled, emailVerificationEnabled, inviteOnlyEnabled, registerLink, continueAfterLogin,
-  showTelegramWidget, telegramWidgetRef, showTelegramOidc, startTelegramOidc,
+  showTelegramWidget, showTelegramWidgetCustomButton, startTelegramWidgetLogin,
+  telegramWidgetRef, showTelegramOidc, startTelegramOidc,
   showMiniAppLoginHint, attemptingMiniAppLogin, showTelegramMiniAppEntry, openTelegramMiniAppEntry,
   googleClientID, googleButtonLocale, googleIdentityUXMode, googleRedirectLoginURI,
   prepareGoogleRedirectLogin, showGoogleLogin, showThirdPartyLogin,

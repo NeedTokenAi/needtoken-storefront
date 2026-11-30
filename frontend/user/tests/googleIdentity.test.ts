@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { isPublicAuthEndpoint } from '../src/utils/authEndpoints.ts'
 import {
   GOOGLE_IDENTITY_SCRIPT_URL,
@@ -195,4 +198,25 @@ test('Google stays hidden in Telegram WebView while providers share one third-pa
   assert.equal(canShowGoogleIdentityButton(true, '   ', false), false)
   assert.equal(hasThirdPartyLoginOption(true, true), true)
   assert.equal(hasThirdPartyLoginOption(false, false), false)
+})
+
+test('Telegram login renders across all 4 storefront login templates and mounts widget after DOM flush', () => {
+  const here = dirname(fileURLToPath(import.meta.url))
+  const useLoginSrc = readFileSync(resolve(here, '../src/composables/useLogin.ts'), 'utf8')
+  assert.match(useLoginSrc, /watch\(\[showTelegramWidget,\s*showTelegramWidgetCustomButton,\s*telegramBotID,\s*telegramBotUsername,\s*telegramWidgetRef\],[\s\S]*?\{\s*flush:\s*'post'\s*\}/)
+  assert.match(useLoginSrc, /await nextTick\(\)\s*\n\s*renderTelegramWidget\(\)/)
+  assert.match(useLoginSrc, /dataset\.mountedBot/)
+
+  const templates = [
+    '../src/templates/needtoken/components/EmailAuthEntry.vue',
+    '../src/views/auth/Login.vue',
+    '../src/templates/atelier/auth/Login.vue',
+    '../src/templates/vault/auth/Login.vue',
+  ]
+  for (const rel of templates) {
+    const src = readFileSync(resolve(here, rel), 'utf8')
+    assert.match(src, /showTelegramWidgetCustomButton/, `${rel} must render custom Telegram button when bot_id is configured`)
+    assert.match(src, /startTelegramWidgetLogin/, `${rel} must wire startTelegramWidgetLogin click handler`)
+    assert.match(src, /telegramWidgetRef/, `${rel} must keep native Telegram widget container fallback`)
+  }
 })

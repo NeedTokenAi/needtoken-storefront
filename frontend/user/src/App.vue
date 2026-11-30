@@ -15,7 +15,7 @@
         </ErrorBoundary>
       </VaultLayout>
 
-      <!-- needtoken 模板（needtoken.io 官网）：自带深色外壳 -->
+      <!-- needtoken 模板（needtoken.ai 官网）：自带深色外壳 -->
       <NeedtokenLayout v-else-if="isNeedtoken && !isResellerConsole">
         <div v-if="navigationPending" class="nt-route-progress" role="status" :aria-label="t('needtoken.startup.routeLoading')"><span /><span class="sr-only">{{ t('needtoken.startup.routeLoading') }}</span></div>
         <div v-if="routeLoadFailed" class="nt-route-error" role="alert"><span>{{ t('needtoken.startup.routeFailed') }}</span><button type="button" @click="retryPage">{{ t('needtoken.startup.retry') }}</button></div>
