@@ -45,6 +45,7 @@ high_risk_cases=(
   "internal/app/httpserver/routes_storefront.go"
   "internal/app/httpserver/routes_channel.go"
   "frontend/user/src/templates/needtoken/layout/NeedtokenLayout.vue"
+  "frontend/user/src/templates/registry.ts"
   "frontend/user/src/templates/needtoken/Rankings.vue"
   "frontend/user/src/templates/needtoken/styles/needtoken.css"
   "frontend/user/src/templates/needtoken/AccountLinkCallback.vue"

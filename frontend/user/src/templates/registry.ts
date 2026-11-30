@@ -90,7 +90,7 @@ export const getActiveTemplate = (): StorefrontTemplate => {
 // 各独立模板页面（按需动态加载）。key 形如 './vault/Home.vue'、'./atelier/Home.vue'、'./needtoken/Home.vue'
 const vaultViews = import.meta.glob('./vault/**/*.vue')
 const atelierViews = import.meta.glob('./atelier/**/*.vue')
-// needtoken 模板页面（needtoken.io 官网）。缺页时回退 classic，结算 / 支付 / 查单沿用独角原页
+// needtoken 模板页面（needtoken.ai 官网）。缺页时回退 classic，结算 / 支付 / 查单沿用独角原页
 const needtokenViews = import.meta.glob(['./needtoken/*.vue', './needtoken/auth/*.vue'])
 
 type ViewLoader = () => Promise<unknown>

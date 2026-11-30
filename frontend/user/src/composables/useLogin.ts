@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { useI18n } from 'vue-i18n'
@@ -559,6 +559,7 @@ export function useLogin(options: { onAuthenticated?: () => unknown } = {}) {
 
   const clearTelegramWidget = () => {
     if (telegramWidgetRef.value) {
+      delete telegramWidgetRef.value.dataset.mountedBot
       telegramWidgetRef.value.innerHTML = ''
     }
   }
@@ -632,18 +633,31 @@ export function useLogin(options: { onAuthenticated?: () => unknown } = {}) {
       clearTelegramWidget()
       return
     }
+    const botUsername = telegramBotUsername.value
+    if (
+      telegramWidgetRef.value.dataset.mountedBot === botUsername
+      && telegramWidgetRef.value.childElementCount > 0
+    ) {
+      return
+    }
     clearTelegramWidget()
+    const win = window as Window & Record<string, any>
+    win[telegramCallbackName] = handleTelegramAuth
     const script = document.createElement('script')
     script.async = true
     script.src = TELEGRAM_WIDGET_SCRIPT_URL
-    script.setAttribute('data-telegram-login', telegramBotUsername.value)
+    script.setAttribute('data-telegram-login', botUsername)
     script.setAttribute('data-size', 'large')
     script.setAttribute('data-userpic', 'false')
     script.setAttribute('data-request-access', 'write')
     script.setAttribute('data-onauth', `${telegramCallbackName}(user)`)
     script.onerror = () => {
+      if (telegramWidgetRef.value) {
+        delete telegramWidgetRef.value.dataset.mountedBot
+      }
       error.value = t('auth.login.telegramWidgetLoadFailed')
     }
+    telegramWidgetRef.value.dataset.mountedBot = botUsername
     telegramWidgetRef.value.appendChild(script)
   }
 
@@ -651,6 +665,7 @@ export function useLogin(options: { onAuthenticated?: () => unknown } = {}) {
     await appStore.loadConfig(true)
     const win = window as Window & Record<string, any>
     win[telegramCallbackName] = handleTelegramAuth
+    await nextTick()
     renderTelegramWidget()
 
     const resumeTelegram2FA = route.query.tg2fa === '1' && userAuthStore.challengeToken
@@ -682,9 +697,9 @@ export function useLogin(options: { onAuthenticated?: () => unknown } = {}) {
     await tryTelegramMiniAppLogin()
   })
 
-  watch([showTelegramWidget, showTelegramWidgetCustomButton, telegramBotID, telegramBotUsername], () => {
+  watch([showTelegramWidget, showTelegramWidgetCustomButton, telegramBotID, telegramBotUsername, telegramWidgetRef], () => {
     renderTelegramWidget()
-  })
+  }, { flush: 'post' })
 
   watch([isTelegramMiniApp, miniAppInitData], () => {
     void tryTelegramMiniAppLogin()
