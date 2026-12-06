@@ -185,7 +185,7 @@ func (s *Store) UpsertDelivery(delivery *radarsubscriptiondomain.EventDelivery) 
 		DoUpdates: clause.Assignments(map[string]any{
 			"email":      delivery.Email,
 			"status":     delivery.Status,
-			"attempts":   gorm.Expr("attempts + 1"),
+			"attempts":   gorm.Expr("radar_event_deliveries.attempts + 1"),
 			"last_error": delivery.LastError,
 			"sent_at":    delivery.SentAt,
 			"updated_at": now,
