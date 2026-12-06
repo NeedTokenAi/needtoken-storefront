@@ -63,13 +63,39 @@ test("production worker builds the repo Dockerfile and publishes no vars", () =>
 
 test("start command, port, and instance size stay fixed", () => {
   assert.equal(APP_PORT, 8080);
-  assert.deepEqual(START_COMMAND, ["/app/dujiao-next", "-mode=api"]);
-  assert.equal(START_COMMAND.join(" "), "/app/dujiao-next -mode=api");
+  assert.deepEqual(START_COMMAND, [
+    "/usr/local/bin/cloudflare-entrypoint.sh",
+    "/app/dujiao-next",
+    "-mode=api",
+  ]);
+  assert.equal(
+    START_COMMAND.join(" "),
+    "/usr/local/bin/cloudflare-entrypoint.sh /app/dujiao-next -mode=api",
+  );
   assert.equal(INSTANCE_TYPE, "basic");
   assert.equal(MAX_INSTANCES, 2);
   assert.equal(RESIDENT_INSTANCE, "instance-0");
   assert.equal(INACTIVITY_TIMEOUT_MS, 6 * 60 * 60 * 1000);
   assert.equal(READY_DEADLINE_MS, 5 * 60 * 1000);
+
+  const entrypointPath = join(root, "container-entrypoint.sh");
+  assert.equal(existsSync(entrypointPath), true);
+  const script = readFileSync(entrypointPath, "utf8");
+  assert.match(script, /valkey-server/);
+  assert.match(script, /--bind 127\.0\.0\.1/);
+  assert.match(script, /--maxmemory 64mb/);
+  assert.match(script, /unset REDIS_PASSWORD QUEUE_PASSWORD/);
+  assert.match(script, /export REDIS_ENABLED="true"/);
+  assert.match(script, /export REDIS_HOST="127\.0\.0\.1"/);
+  assert.match(script, /export QUEUE_ENABLED="false"/);
+
+  const dockerfile = readFileSync(join(root, "../Dockerfile"), "utf8");
+  assert.match(dockerfile, /\bvalkey\b/);
+  assert.match(dockerfile, /\bvalkey-cli\b/);
+  assert.match(
+    dockerfile,
+    /COPY cloudflare\/container-entrypoint\.sh \/usr\/local\/bin\/cloudflare-entrypoint\.sh/,
+  );
 });
 
 test("string env and secrets pass through unchanged", () => {
