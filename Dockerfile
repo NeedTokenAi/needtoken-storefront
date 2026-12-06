@@ -62,11 +62,13 @@ FROM alpine:latest
 
 WORKDIR /app
 
-RUN apk --no-cache add ca-certificates tzdata \
+RUN apk --no-cache add ca-certificates tzdata valkey valkey-cli \
     && mkdir -p /app/db /app/uploads /app/logs
 
 COPY --from=builder /out/dujiao-next /app/dujiao-next
 COPY config.yml.example /app/config.yml.example
+COPY cloudflare/container-entrypoint.sh /usr/local/bin/cloudflare-entrypoint.sh
+RUN chmod +x /usr/local/bin/cloudflare-entrypoint.sh
 
 EXPOSE 8080
 

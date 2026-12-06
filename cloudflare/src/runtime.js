@@ -5,8 +5,12 @@ export const APP_PORT = 8080;
 // Cloud Run injects PORT. The production env copied into this Worker does not.
 export const CONTAINER_PORT = "8080";
 
-// argv, not a shell string. Joined, this is /app/dujiao-next -mode=api.
-export const START_COMMAND = ["/app/dujiao-next", "-mode=api"];
+// argv, not a shell string. 先拉起容器内本地 Valkey，再执行 /app/dujiao-next -mode=api。
+export const START_COMMAND = [
+  "/usr/local/bin/cloudflare-entrypoint.sh",
+  "/app/dujiao-next",
+  "-mode=api",
+];
 
 // Predefined basic is 1/4 vCPU and 1 GiB. Wrangler instance_type carries it.
 export const INSTANCE_TYPE = "basic";
