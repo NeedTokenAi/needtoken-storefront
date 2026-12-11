@@ -98,6 +98,8 @@ func setupOpsBridgeTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 	prodRepo := productgormstore.NewProductStore(db)
 	skuRepo := productgormstore.NewSKUStore(db)
 	cardSecretRepo := cardsecretgormstore.New(db)
+	mappingRepo := mappinggormstore.NewMappingStore(db)
+	skuMappingRepo := mappinggormstore.NewSKUMappingStore(db)
 	orderStore := ordergormstore.New(db, "test-guest-secret-at-least-32-bytes")
 
 	prodServices := catalogproductbootstrap.New(catalogproductbootstrap.Dependencies{
@@ -109,7 +111,7 @@ func setupOpsBridgeTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 		MemberLevelPrices: memberlevelgormstore.NewPriceStore(db),
 		UserPrices:        memberlevelgormstore.NewUserPriceStore(db),
 		Carts:             cartgormstore.New(db),
-		ProductMappings:   mappinggormstore.NewMappingStore(db),
+		ProductMappings:   mappingRepo,
 		Orders:            orderStore,
 		PaymentChannels:   paymentgormstore.NewChannelStore(db),
 	})
@@ -122,6 +124,8 @@ func setupOpsBridgeTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 		ProductSKURepo:      skuRepo,
 		ProductAdminService: prodServices.Admin,
 		CardSecretRepo:      cardSecretRepo,
+		ProductMappingRepo:  mappingRepo,
+		SKUMappingRepo:      skuMappingRepo,
 		WalletRepo:          walletgormstore.New(db),
 	}
 
@@ -886,5 +890,231 @@ func TestOpsBridgeGrowthSummaryAndMutations(t *testing.T) {
 	}
 	if d.Reseller.Stats.ActiveCount != 1 || d.Reseller.Stats.ProfitCostByCurrency["CNY"] != 2000 {
 		t.Fatalf("unexpected reseller summary: %+v", d.Reseller)
+	}
+}
+
+func TestOpsBridgeProductsHTTPExposesMappingsAndCardSecretsOnSQLite(t *testing.T) {
+	r, db := setupOpsBridgeTestRouter(t)
+	now := time.Now().UTC()
+	deletedAt := now.Add(-time.Hour)
+
+	cat := &categorydomain.Category{
+		Slug:      "finished-inventory",
+		NameJSON:  jsonmap.JSON{"zh-CN": "成品库存"},
+		IsActive:  true,
+		CreatedAt: now,
+	}
+	if err := db.Create(cat).Error; err != nil {
+		t.Fatalf("seed category: %v", err)
+	}
+
+	mappedProd := &productdomain.Product{
+		CategoryID:      cat.ID,
+		Slug:            "asset-chatgpt-plus",
+		TitleJSON:       jsonmap.JSON{"zh-CN": "ChatGPT Plus 成品"},
+		PriceAmount:     money.FromDecimal(decimal.NewFromInt(168)),
+		FulfillmentType: constants.FulfillmentTypeUpstream,
+		IsMapped:        true,
+		IsActive:        true,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	localProd := &productdomain.Product{
+		CategoryID:      cat.ID,
+		Slug:            "local-cdk-only",
+		TitleJSON:       jsonmap.JSON{"zh-CN": "本地卡密"},
+		PriceAmount:     money.FromDecimal(decimal.NewFromInt(30)),
+		FulfillmentType: constants.FulfillmentTypeAuto,
+		IsMapped:        false,
+		IsActive:        true,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := db.Create(mappedProd).Error; err != nil {
+		t.Fatalf("seed mapped product: %v", err)
+	}
+	if err := db.Create(localProd).Error; err != nil {
+		t.Fatalf("seed local product: %v", err)
+	}
+
+	mappedSKU := &productdomain.ProductSKU{
+		ProductID:   mappedProd.ID,
+		SKUCode:     "CHATGPT-PLUS-30D",
+		PriceAmount: money.FromDecimal(decimal.NewFromInt(168)),
+		IsActive:    true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	localDefaultSKU := &productdomain.ProductSKU{
+		ProductID:   localProd.ID,
+		SKUCode:     "DEFAULT",
+		PriceAmount: money.FromDecimal(decimal.NewFromInt(30)),
+		IsActive:    true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	localProSKU := &productdomain.ProductSKU{
+		ProductID:   localProd.ID,
+		SKUCode:     "PRO",
+		PriceAmount: money.FromDecimal(decimal.NewFromInt(60)),
+		IsActive:    true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	for _, s := range []*productdomain.ProductSKU{mappedSKU, localDefaultSKU, localProSKU} {
+		if err := db.Create(s).Error; err != nil {
+			t.Fatalf("seed sku %s: %v", s.SKUCode, err)
+		}
+	}
+
+	// Active product mapping + SKU mapping for mappedProd.
+	pm := &mappingdomain.Mapping{
+		ConnectionID:            5,
+		LocalProductID:          mappedProd.ID,
+		UpstreamProductID:       3000001,
+		UpstreamCategoryID:      4,
+		UpstreamFulfillmentType: constants.FulfillmentTypeManual,
+		UpstreamStatus:          mappingdomain.UpstreamStatusActive,
+		IsActive:                true,
+		CreatedAt:               now,
+		UpdatedAt:               now,
+	}
+	if err := db.Create(pm).Error; err != nil {
+		t.Fatalf("seed product mapping: %v", err)
+	}
+	if err := db.Create(&mappingdomain.SKUMapping{
+		ProductMappingID: pm.ID,
+		LocalSKUID:       mappedSKU.ID,
+		UpstreamSKUID:    3000101,
+		UpstreamStock:    7,
+		UpstreamIsActive: true,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}).Error; err != nil {
+		t.Fatalf("seed sku mapping: %v", err)
+	}
+	// Soft-deleted mapping on localProd must NOT appear.
+	if err := db.Create(&mappingdomain.Mapping{
+		ConnectionID:       5,
+		LocalProductID:     localProd.ID,
+		UpstreamProductID:  3999999,
+		UpstreamCategoryID: 4,
+		UpstreamStatus:     mappingdomain.UpstreamStatusDeleted,
+		IsActive:           false,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+		DeletedAt:          &deletedAt,
+	}).Error; err != nil {
+		t.Fatalf("seed deleted product mapping: %v", err)
+	}
+
+	// Seed card secrets for localProd: 2 available on DEFAULT, 1 legacy (sku_id=0) available,
+	// 1 available on PRO, plus reserved / used / soft-deleted secrets that must NOT be counted.
+	secrets := []cardsecretdomain.Secret{
+		{ProductID: localProd.ID, SKUID: localDefaultSKU.ID, Secret: "S-AVAIL-1", Status: cardsecretdomain.StatusAvailable},
+		{ProductID: localProd.ID, SKUID: localDefaultSKU.ID, Secret: "S-AVAIL-2", Status: cardsecretdomain.StatusAvailable},
+		{ProductID: localProd.ID, SKUID: 0, Secret: "S-LEGACY-1", Status: cardsecretdomain.StatusAvailable},
+		{ProductID: localProd.ID, SKUID: localProSKU.ID, Secret: "S-PRO-1", Status: cardsecretdomain.StatusAvailable},
+		{ProductID: localProd.ID, SKUID: localDefaultSKU.ID, Secret: "S-RESERVED", Status: cardsecretdomain.StatusReserved},
+		{ProductID: localProd.ID, SKUID: localDefaultSKU.ID, Secret: "S-USED", Status: cardsecretdomain.StatusUsed},
+		{ProductID: localProd.ID, SKUID: localDefaultSKU.ID, Secret: "S-DELETED", Status: cardsecretdomain.StatusAvailable, DeletedAt: &deletedAt},
+	}
+	for i := range secrets {
+		if err := db.Create(&secrets[i]).Error; err != nil {
+			t.Fatalf("seed secret %d: %v", i, err)
+		}
+	}
+
+	w := doOpsJSON(t, r, http.MethodGet, "/api/v1/channel/needtoken-ops/catalog/products?page=1&page_size=20", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET catalog/products status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env struct {
+		StatusCode int                        `json:"status_code"`
+		Data       opscontract.ProductsResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode products response: %v", err)
+	}
+	byID := map[uint]opscontract.Product{}
+	for _, p := range env.Data.Products {
+		byID[p.ID] = p
+	}
+
+	gotMapped, ok := byID[mappedProd.ID]
+	if !ok {
+		t.Fatalf("mapped product %d missing from response", mappedProd.ID)
+	}
+	if !gotMapped.IsMapped || gotMapped.UpstreamConnectionID != 5 || gotMapped.UpstreamProductID != 3000001 || gotMapped.UpstreamCategoryID != 4 || gotMapped.UpstreamStatus != "active" || gotMapped.CardSecretAvailable != 0 {
+		t.Fatalf("unexpected mapped product payload: %+v", gotMapped)
+	}
+	if len(gotMapped.SKUs) != 1 || gotMapped.SKUs[0].UpstreamSKUID != 3000101 || gotMapped.SKUs[0].UpstreamStock == nil || *gotMapped.SKUs[0].UpstreamStock != 7 || gotMapped.SKUs[0].UpstreamIsActive == nil || !*gotMapped.SKUs[0].UpstreamIsActive {
+		t.Fatalf("unexpected mapped sku payload: %+v", gotMapped.SKUs)
+	}
+
+	gotLocal, ok := byID[localProd.ID]
+	if !ok {
+		t.Fatalf("local product %d missing from response", localProd.ID)
+	}
+	if gotLocal.IsMapped || gotLocal.UpstreamConnectionID != 0 || gotLocal.UpstreamProductID != 0 || gotLocal.UpstreamCategoryID != 0 || gotLocal.CardSecretAvailable != 4 {
+		t.Fatalf("unexpected local product payload: %+v", gotLocal)
+	}
+	skuCounts := map[uint]int64{}
+	for _, s := range gotLocal.SKUs {
+		skuCounts[s.ID] = s.CardSecretAvailable
+	}
+	if skuCounts[localDefaultSKU.ID] != 3 || skuCounts[localProSKU.ID] != 1 {
+		t.Fatalf("expected DEFAULT=3 (2+1 legacy), PRO=1; got %+v", skuCounts)
+	}
+
+	// Never leak secret plaintext in catalog/products payload.
+	if bytes.Contains(w.Body.Bytes(), []byte("S-AVAIL-1")) || bytes.Contains(w.Body.Bytes(), []byte("S-LEGACY-1")) {
+		t.Fatalf("catalog/products must never expose card secret plaintext: %s", w.Body.String())
+	}
+
+	// PATCH product and PATCH sku preserve enriched mapping and card secret fields.
+	w = doOpsJSON(t, r, http.MethodPatch, fmt.Sprintf("/api/v1/channel/needtoken-ops/catalog/products/%d", mappedProd.ID), map[string]any{
+		"sort_order": 9,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("PATCH product status=%d body=%s", w.Code, w.Body.String())
+	}
+	var patchProdEnv struct {
+		Data opscontract.Product `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &patchProdEnv); err != nil {
+		t.Fatalf("decode patch product: %v", err)
+	}
+	if patchProdEnv.Data.UpstreamProductID != 3000001 || patchProdEnv.Data.UpstreamCategoryID != 4 || len(patchProdEnv.Data.SKUs) != 1 || patchProdEnv.Data.SKUs[0].UpstreamSKUID != 3000101 {
+		t.Fatalf("PATCH product lost mapping metadata: %+v", patchProdEnv.Data)
+	}
+
+	w = doOpsJSON(t, r, http.MethodPatch, fmt.Sprintf("/api/v1/channel/needtoken-ops/catalog/skus/%d", mappedSKU.ID), map[string]any{
+		"sort_order": 3,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("PATCH sku status=%d body=%s", w.Code, w.Body.String())
+	}
+	var patchSKUEnv struct {
+		Data opscontract.ProductSKU `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &patchSKUEnv); err != nil {
+		t.Fatalf("decode patch sku: %v", err)
+	}
+	if patchSKUEnv.Data.UpstreamSKUID != 3000101 || patchSKUEnv.Data.UpstreamStock == nil || *patchSKUEnv.Data.UpstreamStock != 7 {
+		t.Fatalf("PATCH sku lost upstream mapping metadata: %+v", patchSKUEnv.Data)
+	}
+
+	// Regression check: nil SKUMappingRepo with non-nil ProductMappingRepo must not panic (typed-nil guard).
+	partialHandler := NewHandler(&container.Container{
+		ProductRepo:        productgormstore.NewProductStore(db),
+		ProductSKURepo:     productgormstore.NewSKUStore(db),
+		ProductMappingRepo: mappinggormstore.NewMappingStore(db),
+	})
+	partialRouter := gin.New()
+	partialRouter.GET("/products", partialHandler.Products)
+	w = doOpsJSON(t, partialRouter, http.MethodGet, "/products?page=1&page_size=20", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET products without SKUMappingRepo status=%d body=%s", w.Code, w.Body.String())
 	}
 }

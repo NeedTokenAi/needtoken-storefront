@@ -40,6 +40,8 @@ type Service struct {
 	productDelete   opscontract.ProductDeleteStore
 	skus            productcontract.SKURepository
 	cardSecretStock opscontract.CardSecretStockCounter
+	cardSecretBatch opscontract.CardSecretBatchCounter
+	productMappings opscontract.ProductMappingReader
 	skuDeleteUoW    opscontract.SKUDeleteUnitOfWork
 	coupons         couponcontract.Repository
 	giftCards       giftcardcontract.Repository
@@ -139,6 +141,16 @@ func (s *Service) WithProductDeleteStore(store opscontract.ProductDeleteStore) *
 
 func (s *Service) WithCardSecretStock(counter opscontract.CardSecretStockCounter) *Service {
 	s.cardSecretStock = counter
+	return s
+}
+
+func (s *Service) WithCardSecretBatchCounter(counter opscontract.CardSecretBatchCounter) *Service {
+	s.cardSecretBatch = counter
+	return s
+}
+
+func (s *Service) WithProductMappings(reader opscontract.ProductMappingReader) *Service {
+	s.productMappings = reader
 	return s
 }
 
@@ -893,6 +905,9 @@ func (s *Service) Products(page, pageSize int, categoryID, search string) (*opsc
 		}
 		items = append(items, mapProduct(row, skus))
 	}
+	if err := s.enrichProducts(items); err != nil {
+		return nil, err
+	}
 	return &opscontract.ProductsResult{
 		Source:      "storefront",
 		CollectedAt: time.Now().UTC(),
@@ -902,6 +917,143 @@ func (s *Service) Products(page, pageSize int, categoryID, search string) (*opsc
 		Page:        page,
 		PageSize:    pageSize,
 	}, nil
+}
+
+func resolveLegacyCardSecretTargetSKUIndex(skus []opscontract.ProductSKU) int {
+	if len(skus) == 0 {
+		return -1
+	}
+	defaultCode := strings.ToUpper(strings.TrimSpace(productdomain.DefaultSKUCode))
+	firstActiveIdx := -1
+	for idx := range skus {
+		if !skus[idx].IsActive {
+			continue
+		}
+		if firstActiveIdx < 0 {
+			firstActiveIdx = idx
+		}
+		if strings.ToUpper(strings.TrimSpace(skus[idx].SKUCode)) == defaultCode {
+			return idx
+		}
+	}
+	if firstActiveIdx >= 0 {
+		return firstActiveIdx
+	}
+	for idx := range skus {
+		if strings.ToUpper(strings.TrimSpace(skus[idx].SKUCode)) == defaultCode {
+			return idx
+		}
+	}
+	return 0
+}
+
+func (s *Service) enrichProducts(items []opscontract.Product) error {
+	if len(items) == 0 || (s.productMappings == nil && s.cardSecretBatch == nil) {
+		return nil
+	}
+	productIDs := make([]uint, 0, len(items))
+	seen := make(map[uint]struct{}, len(items))
+	for _, item := range items {
+		if item.ID == 0 {
+			continue
+		}
+		if _, ok := seen[item.ID]; ok {
+			continue
+		}
+		seen[item.ID] = struct{}{}
+		productIDs = append(productIDs, item.ID)
+	}
+	if len(productIDs) == 0 {
+		return nil
+	}
+
+	var mappingByProduct map[uint]opscontract.ProductMappingSummary
+	if s.productMappings != nil {
+		loaded, err := s.productMappings.LookupByLocalProductIDs(productIDs)
+		if err != nil {
+			return err
+		}
+		mappingByProduct = loaded
+	}
+
+	var secretStockByProduct map[uint]opscontract.ProductCardSecretStock
+	if s.cardSecretBatch != nil {
+		loaded, err := s.cardSecretBatch.CountAvailableByProducts(productIDs)
+		if err != nil {
+			return err
+		}
+		secretStockByProduct = loaded
+	}
+
+	for i := range items {
+		p := &items[i]
+		if mp, ok := mappingByProduct[p.ID]; ok {
+			p.UpstreamConnectionID = mp.ConnectionID
+			p.UpstreamProductID = mp.UpstreamProductID
+			p.UpstreamCategoryID = mp.UpstreamCategoryID
+			p.UpstreamStatus = mp.UpstreamStatus
+			for j := range p.SKUs {
+				if sm, exists := mp.SKUs[p.SKUs[j].ID]; exists {
+					p.SKUs[j].UpstreamSKUID = sm.UpstreamSKUID
+					stock := sm.UpstreamStock
+					active := sm.UpstreamIsActive
+					p.SKUs[j].UpstreamStock = &stock
+					p.SKUs[j].UpstreamIsActive = &active
+				}
+			}
+		}
+		if stock, ok := secretStockByProduct[p.ID]; ok {
+			p.CardSecretAvailable = stock.TotalAvailable
+			legacyTargetIdx := resolveLegacyCardSecretTargetSKUIndex(p.SKUs)
+			for j := range p.SKUs {
+				avail := stock.BySKU[p.SKUs[j].ID]
+				if j == legacyTargetIdx {
+					avail += stock.BySKU[0]
+				}
+				p.SKUs[j].CardSecretAvailable = avail
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) enrichProductSKU(out *opscontract.ProductSKU) {
+	if out == nil || out.ProductID == 0 || (s.productMappings == nil && s.cardSecretBatch == nil) {
+		return
+	}
+	if s.productMappings != nil {
+		if loaded, err := s.productMappings.LookupByLocalProductIDs([]uint{out.ProductID}); err == nil {
+			if mp, ok := loaded[out.ProductID]; ok {
+				if sm, exists := mp.SKUs[out.ID]; exists {
+					out.UpstreamSKUID = sm.UpstreamSKUID
+					stock := sm.UpstreamStock
+					active := sm.UpstreamIsActive
+					out.UpstreamStock = &stock
+					out.UpstreamIsActive = &active
+				}
+			}
+		}
+	}
+	if s.cardSecretBatch != nil {
+		if loaded, err := s.cardSecretBatch.CountAvailableByProducts([]uint{out.ProductID}); err == nil {
+			if stock, ok := loaded[out.ProductID]; ok {
+				avail := stock.BySKU[out.ID]
+				if legacy := stock.BySKU[0]; legacy > 0 && s.skus != nil {
+					if allSKUs, listErr := s.skus.ListByProduct(out.ProductID, false); listErr == nil {
+						mapped := make([]opscontract.ProductSKU, 0, len(allSKUs))
+						for _, item := range allSKUs {
+							mapped = append(mapped, mapSKU(item))
+						}
+						targetIdx := resolveLegacyCardSecretTargetSKUIndex(mapped)
+						if targetIdx >= 0 && targetIdx < len(mapped) && mapped[targetIdx].ID == out.ID {
+							avail += legacy
+						}
+					}
+				}
+				out.CardSecretAvailable = avail
+			}
+		}
+	}
 }
 
 func (s *Service) CreateProduct(input opscontract.CreateProductInput) (*opscontract.Product, error) {
@@ -1171,6 +1323,10 @@ func (s *Service) UpdateProduct(id string, input opscontract.UpdateProductInput)
 		}
 	}
 	out := mapProduct(*prod, skus)
+	enriched := []opscontract.Product{out}
+	if err := s.enrichProducts(enriched); err == nil {
+		out = enriched[0]
+	}
 	return &out, nil
 }
 
@@ -1405,6 +1561,7 @@ func (s *Service) UpdateSKU(id uint, input opscontract.UpdateSKUInput) (*opscont
 		s.syncProductPricesFromActiveSKUs(sku.ProductID)
 	}
 	out := mapSKU(*sku)
+	s.enrichProductSKU(&out)
 	return &out, nil
 }
 
