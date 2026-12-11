@@ -13,6 +13,8 @@ import (
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
 	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
+	cardsecretcontract "github.com/dujiao-next/internal/modules/cardsecret/contract"
+	cardsecretdomain "github.com/dujiao-next/internal/modules/cardsecret/domain"
 	categoryapp "github.com/dujiao-next/internal/modules/catalog/category/application"
 	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
 	mappingapp "github.com/dujiao-next/internal/modules/catalog/mapping/application"
@@ -70,6 +72,17 @@ func NewHandler(c *container.Container) *opstransport.Handler {
 	}
 	if c.CardSecretRepo != nil {
 		svc.WithCardSecretStock(c.CardSecretRepo)
+		svc.WithCardSecretBatchCounter(&cardSecretBatchAdapter{repo: c.CardSecretRepo})
+	}
+	if c.ProductMappingRepo != nil {
+		var skuMappingRepo mappingcontract.SKUMappingRepository
+		if c.SKUMappingRepo != nil {
+			skuMappingRepo = c.SKUMappingRepo
+		}
+		svc.WithProductMappings(&productMappingReaderAdapter{
+			mappings:    c.ProductMappingRepo,
+			skuMappings: skuMappingRepo,
+		})
 	}
 	if c.ProductRepo != nil && c.ProductSKURepo != nil {
 		svc.WithSKUDeleteUoW(&skuDeleteUoWAdapter{
@@ -293,6 +306,87 @@ func (u *skuDeleteUoWAdapter) WithinTransaction(fn func(products productcontract
 	return u.products.Transaction(func(tx *gorm.DB) error {
 		return fn(u.products.BindTx(tx), u.skus.BindTx(tx))
 	})
+}
+
+type cardSecretBatchAdapter struct {
+	repo cardsecretcontract.Repository
+}
+
+func (a *cardSecretBatchAdapter) CountAvailableByProducts(productIDs []uint) (map[uint]opscontract.ProductCardSecretStock, error) {
+	if a.repo == nil || len(productIDs) == 0 {
+		return map[uint]opscontract.ProductCardSecretStock{}, nil
+	}
+	rows, err := a.repo.CountStockByProductIDs(productIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uint]opscontract.ProductCardSecretStock)
+	for _, row := range rows {
+		if row.Status != cardsecretdomain.StatusAvailable {
+			continue
+		}
+		stock := out[row.ProductID]
+		if stock.BySKU == nil {
+			stock.BySKU = map[uint]int64{}
+		}
+		stock.TotalAvailable += row.Total
+		stock.BySKU[row.SKUID] += row.Total
+		out[row.ProductID] = stock
+	}
+	return out, nil
+}
+
+type productMappingReaderAdapter struct {
+	mappings    mappingcontract.MappingRepository
+	skuMappings mappingcontract.SKUMappingRepository
+}
+
+func (a *productMappingReaderAdapter) LookupByLocalProductIDs(productIDs []uint) (map[uint]opscontract.ProductMappingSummary, error) {
+	if a.mappings == nil || len(productIDs) == 0 {
+		return map[uint]opscontract.ProductMappingSummary{}, nil
+	}
+	rows, err := a.mappings.ListByLocalProductIDs(productIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uint]opscontract.ProductMappingSummary, len(rows))
+	mappingIDs := make([]uint, 0, len(rows))
+	productIDByMappingID := make(map[uint]uint, len(rows))
+	for _, row := range rows {
+		out[row.LocalProductID] = opscontract.ProductMappingSummary{
+			ConnectionID:       row.ConnectionID,
+			LocalProductID:     row.LocalProductID,
+			UpstreamProductID:  row.UpstreamProductID,
+			UpstreamCategoryID: row.UpstreamCategoryID,
+			UpstreamStatus:     strings.TrimSpace(row.UpstreamStatus),
+			SKUs:               map[uint]opscontract.SKUMappingSummary{},
+		}
+		if row.ID > 0 {
+			mappingIDs = append(mappingIDs, row.ID)
+			productIDByMappingID[row.ID] = row.LocalProductID
+		}
+	}
+	if a.skuMappings != nil && len(mappingIDs) > 0 {
+		skuRows, err := a.skuMappings.ListByProductMappingIDs(mappingIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, sm := range skuRows {
+			localProductID, ok := productIDByMappingID[sm.ProductMappingID]
+			if !ok {
+				continue
+			}
+			summary := out[localProductID]
+			summary.SKUs[sm.LocalSKUID] = opscontract.SKUMappingSummary{
+				LocalSKUID:       sm.LocalSKUID,
+				UpstreamSKUID:    sm.UpstreamSKUID,
+				UpstreamStock:    sm.UpstreamStock,
+				UpstreamIsActive: sm.UpstreamIsActive,
+			}
+			out[localProductID] = summary
+		}
+	}
+	return out, nil
 }
 
 type pricingStoreAdapter struct {

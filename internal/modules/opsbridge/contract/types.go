@@ -262,6 +262,40 @@ type CardSecretStockCounter interface {
 	CountByProduct(productID, skuID uint) (total, available, used int64, err error)
 }
 
+// ProductCardSecretStock holds available card secret counts for a product and its SKUs.
+type ProductCardSecretStock struct {
+	TotalAvailable int64
+	BySKU          map[uint]int64
+}
+
+// CardSecretBatchCounter batch-loads available card secret counts for product listings.
+type CardSecretBatchCounter interface {
+	CountAvailableByProducts(productIDs []uint) (map[uint]ProductCardSecretStock, error)
+}
+
+// SKUMappingSummary holds read-only upstream mapping metadata for a single local SKU.
+type SKUMappingSummary struct {
+	LocalSKUID       uint
+	UpstreamSKUID    uint
+	UpstreamStock    int
+	UpstreamIsActive bool
+}
+
+// ProductMappingSummary holds read-only upstream mapping metadata for a local product and its SKUs.
+type ProductMappingSummary struct {
+	ConnectionID       uint
+	LocalProductID     uint
+	UpstreamProductID  uint
+	UpstreamCategoryID uint
+	UpstreamStatus     string
+	SKUs               map[uint]SKUMappingSummary
+}
+
+// ProductMappingReader batch-loads read-only product and SKU upstream mapping metadata.
+type ProductMappingReader interface {
+	LookupByLocalProductIDs(productIDs []uint) (map[uint]ProductMappingSummary, error)
+}
+
 // SKUDeleteUnitOfWork runs single-SKU hard delete and product wholesale/price sync
 // inside one transaction handle so SQLite MaxOpenConns=1 never self-deadlocks.
 type SKUDeleteUnitOfWork interface {
@@ -269,37 +303,46 @@ type SKUDeleteUnitOfWork interface {
 }
 
 type ProductSKU struct {
-	ID                uint      `json:"id"`
-	ProductID         uint      `json:"product_id"`
-	SKUCode           string    `json:"sku_code"`
-	PriceAmount       string    `json:"price_amount"`
-	CostPriceAmount   string    `json:"cost_price_amount"`
-	ManualStockTotal  int       `json:"manual_stock_total"`
-	ManualStockLocked int       `json:"manual_stock_locked"`
-	ManualStockSold   int       `json:"manual_stock_sold"`
-	IsActive          bool      `json:"is_active"`
-	SortOrder         int       `json:"sort_order"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                  uint      `json:"id"`
+	ProductID           uint      `json:"product_id"`
+	SKUCode             string    `json:"sku_code"`
+	PriceAmount         string    `json:"price_amount"`
+	CostPriceAmount     string    `json:"cost_price_amount"`
+	ManualStockTotal    int       `json:"manual_stock_total"`
+	ManualStockLocked   int       `json:"manual_stock_locked"`
+	ManualStockSold     int       `json:"manual_stock_sold"`
+	CardSecretAvailable int64     `json:"card_secret_available"`
+	UpstreamSKUID       uint      `json:"upstream_sku_id,omitempty"`
+	UpstreamStock       *int      `json:"upstream_stock,omitempty"`
+	UpstreamIsActive    *bool     `json:"upstream_is_active,omitempty"`
+	IsActive            bool      `json:"is_active"`
+	SortOrder           int       `json:"sort_order"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 type Product struct {
-	ID                uint              `json:"id"`
-	CategoryID        uint              `json:"category_id"`
-	Slug              string            `json:"slug"`
-	Title             map[string]string `json:"title"`
-	Description       map[string]string `json:"description,omitempty"`
-	PriceAmount       string            `json:"price_amount"`
-	CostPriceAmount   string            `json:"cost_price_amount"`
-	PurchaseType      string            `json:"purchase_type"`
-	FulfillmentType   string            `json:"fulfillment_type"`
-	ManualStockTotal  int               `json:"manual_stock_total"`
-	ManualStockLocked int               `json:"manual_stock_locked"`
-	ManualStockSold   int               `json:"manual_stock_sold"`
-	IsMapped          bool              `json:"is_mapped"`
-	IsActive          bool              `json:"is_active"`
-	SortOrder         int               `json:"sort_order"`
-	SKUs              []ProductSKU      `json:"skus"`
-	UpdatedAt         time.Time         `json:"updated_at"`
+	ID                   uint              `json:"id"`
+	CategoryID           uint              `json:"category_id"`
+	Slug                 string            `json:"slug"`
+	Title                map[string]string `json:"title"`
+	Description          map[string]string `json:"description,omitempty"`
+	PriceAmount          string            `json:"price_amount"`
+	CostPriceAmount      string            `json:"cost_price_amount"`
+	PurchaseType         string            `json:"purchase_type"`
+	FulfillmentType      string            `json:"fulfillment_type"`
+	ManualStockTotal     int               `json:"manual_stock_total"`
+	ManualStockLocked    int               `json:"manual_stock_locked"`
+	ManualStockSold      int               `json:"manual_stock_sold"`
+	CardSecretAvailable  int64             `json:"card_secret_available"`
+	IsMapped             bool              `json:"is_mapped"`
+	UpstreamConnectionID uint              `json:"upstream_connection_id,omitempty"`
+	UpstreamProductID    uint              `json:"upstream_product_id,omitempty"`
+	UpstreamCategoryID   uint              `json:"upstream_category_id,omitempty"`
+	UpstreamStatus       string            `json:"upstream_status,omitempty"`
+	IsActive             bool              `json:"is_active"`
+	SortOrder            int               `json:"sort_order"`
+	SKUs                 []ProductSKU      `json:"skus"`
+	UpdatedAt            time.Time         `json:"updated_at"`
 }
 
 type ProductsResult struct {

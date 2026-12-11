@@ -890,3 +890,245 @@ func TestRevokeUserSLO(t *testing.T) {
 		t.Fatalf("expected SLO revoke for user 77, res=%+v err=%v revoked=%v", res, err, revoker.revoked)
 	}
 }
+
+type multiProdRepo struct {
+	productcontract.Repository
+	items []productdomain.Product
+}
+
+func (m *multiProdRepo) List(productcontract.ListFilter) ([]productdomain.Product, int64, error) {
+	out := make([]productdomain.Product, len(m.items))
+	copy(out, m.items)
+	return out, int64(len(out)), nil
+}
+
+func (m *multiProdRepo) GetAdminByID(id string) (*productdomain.Product, error) {
+	for i := range m.items {
+		if strconv.FormatUint(uint64(m.items[i].ID), 10) == id {
+			cp := m.items[i]
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *multiProdRepo) QuickUpdate(string, map[string]interface{}) error { return nil }
+
+type fakeProductMappingReader struct {
+	data map[uint]opscontract.ProductMappingSummary
+	err  error
+}
+
+func (f *fakeProductMappingReader) LookupByLocalProductIDs(productIDs []uint) (map[uint]opscontract.ProductMappingSummary, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make(map[uint]opscontract.ProductMappingSummary)
+	for _, id := range productIDs {
+		if mp, ok := f.data[id]; ok {
+			out[id] = mp
+		}
+	}
+	return out, nil
+}
+
+type fakeCardSecretBatchCounter struct {
+	data map[uint]opscontract.ProductCardSecretStock
+	err  error
+}
+
+func (f *fakeCardSecretBatchCounter) CountAvailableByProducts(productIDs []uint) (map[uint]opscontract.ProductCardSecretStock, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make(map[uint]opscontract.ProductCardSecretStock)
+	for _, id := range productIDs {
+		if st, ok := f.data[id]; ok {
+			out[id] = st
+		}
+	}
+	return out, nil
+}
+
+func TestOpsBridgeProductsExposeMappingsAndCardSecretStock(t *testing.T) {
+	prods := &multiProdRepo{
+		items: []productdomain.Product{
+			{
+				ID:              10,
+				CategoryID:      30,
+				Slug:            "recharge-chatgpt-plus",
+				TitleJSON:       jsonmap.JSON{"zh-CN": "ChatGPT Plus 代充"},
+				PriceAmount:     money.FromDecimal(decimal.NewFromInt(144)),
+				FulfillmentType: constants.FulfillmentTypeUpstream,
+				IsMapped:        true,
+				IsActive:        true,
+			},
+			{
+				ID:              11,
+				CategoryID:      40,
+				Slug:            "finished-chatgpt-plus",
+				TitleJSON:       jsonmap.JSON{"zh-CN": "ChatGPT Plus 成品"},
+				PriceAmount:     money.FromDecimal(decimal.NewFromInt(168)),
+				FulfillmentType: constants.FulfillmentTypeUpstream,
+				IsMapped:        true,
+				IsActive:        true,
+			},
+			{
+				ID:              12,
+				CategoryID:      40,
+				Slug:            "local-cdk-pack",
+				TitleJSON:       jsonmap.JSON{"zh-CN": "本地卡密商品"},
+				PriceAmount:     money.FromDecimal(decimal.NewFromInt(29)),
+				FulfillmentType: constants.FulfillmentTypeAuto,
+				IsMapped:        false,
+				IsActive:        true,
+			},
+		},
+	}
+	skus := &multiSKURepo{
+		items: map[uint]*productdomain.ProductSKU{
+			101: {ID: 101, ProductID: 10, SKUCode: "RECHARGE-1", PriceAmount: money.FromDecimal(decimal.NewFromInt(144)), IsActive: true},
+			102: {ID: 102, ProductID: 10, SKUCode: "LOCAL-EXTRA", PriceAmount: money.FromDecimal(decimal.NewFromInt(150)), IsActive: true},
+			201: {ID: 201, ProductID: 11, SKUCode: "CHATGPT-PLUS-30D", PriceAmount: money.FromDecimal(decimal.NewFromInt(168)), IsActive: true},
+			301: {ID: 301, ProductID: 12, SKUCode: "DEFAULT", PriceAmount: money.FromDecimal(decimal.NewFromInt(29)), IsActive: true},
+			302: {ID: 302, ProductID: 12, SKUCode: "PRO", PriceAmount: money.FromDecimal(decimal.NewFromInt(59)), IsActive: true},
+		},
+	}
+	mappings := &fakeProductMappingReader{
+		data: map[uint]opscontract.ProductMappingSummary{
+			10: {
+				ConnectionID:       2,
+				LocalProductID:     10,
+				UpstreamProductID:  2000010,
+				UpstreamCategoryID: 3,
+				UpstreamStatus:     "active",
+				SKUs: map[uint]opscontract.SKUMappingSummary{
+					101: {LocalSKUID: 101, UpstreamSKUID: 2000010, UpstreamStock: -1, UpstreamIsActive: true},
+				},
+			},
+			11: {
+				ConnectionID:       2,
+				LocalProductID:     11,
+				UpstreamProductID:  3000005,
+				UpstreamCategoryID: 4,
+				UpstreamStatus:     "active",
+				SKUs: map[uint]opscontract.SKUMappingSummary{
+					201: {LocalSKUID: 201, UpstreamSKUID: 3000005, UpstreamStock: 0, UpstreamIsActive: true},
+				},
+			},
+		},
+	}
+	secretBatch := &fakeCardSecretBatchCounter{
+		data: map[uint]opscontract.ProductCardSecretStock{
+			12: {
+				TotalAvailable: 9,
+				BySKU:          map[uint]int64{0: 2, 301: 3, 302: 4},
+			},
+		},
+	}
+
+	svc := application.NewWithCatalog(orders{}, payments{}, procurements{}, nil, prods, skus, nil).
+		WithProductMappings(mappings).
+		WithCardSecretBatchCounter(secretBatch)
+
+	res, err := svc.Products(1, 20, "", "")
+	if err != nil {
+		t.Fatalf("Products failed: %v", err)
+	}
+	if len(res.Products) != 3 {
+		t.Fatalf("expected 3 products, got %d", len(res.Products))
+	}
+
+	// Product 10: mapped recharge product with one mapped SKU (-1 unlimited) and one unmapped SKU.
+	p10 := res.Products[0]
+	if !p10.IsMapped || p10.UpstreamConnectionID != 2 || p10.UpstreamProductID != 2000010 || p10.UpstreamCategoryID != 3 || p10.UpstreamStatus != "active" || p10.CardSecretAvailable != 0 {
+		t.Fatalf("unexpected product 10 mapping fields: %+v", p10)
+	}
+	var sku101, sku102 *opscontract.ProductSKU
+	for i := range p10.SKUs {
+		switch p10.SKUs[i].ID {
+		case 101:
+			sku101 = &p10.SKUs[i]
+		case 102:
+			sku102 = &p10.SKUs[i]
+		}
+	}
+	if sku101 == nil || sku101.UpstreamSKUID != 2000010 || sku101.UpstreamStock == nil || *sku101.UpstreamStock != -1 || sku101.UpstreamIsActive == nil || !*sku101.UpstreamIsActive {
+		t.Fatalf("unexpected sku 101 mapping fields: %+v", sku101)
+	}
+	if sku102 == nil || sku102.UpstreamSKUID != 0 || sku102.UpstreamStock != nil || sku102.UpstreamIsActive != nil {
+		t.Fatalf("unmapped sku 102 must have empty upstream fields: %+v", sku102)
+	}
+
+	// Product 11: mapped finished-inventory product with zero upstream stock (must serialize as 0, not omitted).
+	p11 := res.Products[1]
+	if !p11.IsMapped || p11.UpstreamConnectionID != 2 || p11.UpstreamProductID != 3000005 || p11.UpstreamCategoryID != 4 {
+		t.Fatalf("unexpected product 11 mapping fields: %+v", p11)
+	}
+	if len(p11.SKUs) != 1 || p11.SKUs[0].UpstreamSKUID != 3000005 || p11.SKUs[0].UpstreamStock == nil || *p11.SKUs[0].UpstreamStock != 0 {
+		t.Fatalf("unexpected product 11 sku mapping: %+v", p11.SKUs)
+	}
+
+	// Product 12: unmapped local auto product with card secrets (legacy sku_id=0 folded into DEFAULT sku 301).
+	p12 := res.Products[2]
+	if p12.IsMapped || p12.UpstreamConnectionID != 0 || p12.UpstreamProductID != 0 || p12.UpstreamCategoryID != 0 || p12.CardSecretAvailable != 9 {
+		t.Fatalf("unexpected product 12 fields: %+v", p12)
+	}
+	skuAvail := map[uint]int64{}
+	for _, s := range p12.SKUs {
+		skuAvail[s.ID] = s.CardSecretAvailable
+	}
+	if skuAvail[301] != 5 || skuAvail[302] != 4 {
+		t.Fatalf("expected legacy card secrets folded into DEFAULT sku 301=5, 302=4; got %+v", skuAvail)
+	}
+
+	// Verify JSON serialization omits upstream_* on unmapped product and keeps explicit 0 upstream_stock on mapped SKU.
+	rawJSON, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal ProductsResult: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
+		t.Fatalf("unmarshal ProductsResult: %v", err)
+	}
+	rawProds := decoded["products"].([]any)
+	rawP11SKU := rawProds[1].(map[string]any)["skus"].([]any)[0].(map[string]any)
+	if v, ok := rawP11SKU["upstream_stock"]; !ok || v.(float64) != 0 {
+		t.Fatalf("expected explicit upstream_stock=0 in JSON for mapped SKU, got %+v", rawP11SKU)
+	}
+	rawP12 := rawProds[2].(map[string]any)
+	for _, omitted := range []string{"upstream_connection_id", "upstream_product_id", "upstream_category_id", "upstream_status"} {
+		if _, exists := rawP12[omitted]; exists {
+			t.Fatalf("unmapped product JSON should omit %q, got %+v", omitted, rawP12)
+		}
+	}
+	if rawP12["card_secret_available"].(float64) != 9 {
+		t.Fatalf("expected card_secret_available=9 in JSON, got %+v", rawP12)
+	}
+
+	// UpdateProduct and UpdateSKU also preserve read-only mapping and card secret fields.
+	sortOrder := 7
+	updatedProd, err := svc.UpdateProduct("10", opscontract.UpdateProductInput{SortOrder: &sortOrder})
+	if err != nil || updatedProd.UpstreamConnectionID != 2 || updatedProd.UpstreamProductID != 2000010 || updatedProd.UpstreamCategoryID != 3 {
+		t.Fatalf("UpdateProduct should keep upstream mapping fields: %+v err=%v", updatedProd, err)
+	}
+	updatedSKU, err := svc.UpdateSKU(301, opscontract.UpdateSKUInput{SortOrder: &sortOrder})
+	if err != nil || updatedSKU.CardSecretAvailable != 5 {
+		t.Fatalf("UpdateSKU should include card_secret_available=5: %+v err=%v", updatedSKU, err)
+	}
+	updatedMappedSKU, err := svc.UpdateSKU(201, opscontract.UpdateSKUInput{SortOrder: &sortOrder})
+	if err != nil || updatedMappedSKU.UpstreamSKUID != 3000005 || updatedMappedSKU.UpstreamStock == nil || *updatedMappedSKU.UpstreamStock != 0 {
+		t.Fatalf("UpdateSKU should include upstream mapping fields: %+v err=%v", updatedMappedSKU, err)
+	}
+
+	// Fail closed if mapping reader or card secret counter returns a database error on Products().
+	mappings.err = errors.New("mapping db down")
+	if _, err := svc.Products(1, 20, "", ""); err == nil {
+		t.Fatal("Products must propagate mapping lookup errors")
+	}
+	mappings.err = nil
+	secretBatch.err = errors.New("card secret db down")
+	if _, err := svc.Products(1, 20, "", ""); err == nil {
+		t.Fatal("Products must propagate card secret stock errors")
+	}
+}
