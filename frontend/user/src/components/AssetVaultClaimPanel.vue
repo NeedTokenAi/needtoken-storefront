@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Copy, Eye, KeyRound, ShieldCheck } from 'lucide-vue-next'
+import { Check, Copy, Download, Eye, KeyRound, ShieldCheck } from 'lucide-vue-next'
 import { guestOrderAPI, userOrderAPI } from '../api/order'
 
 interface AssetClaimVerification {
@@ -34,6 +34,7 @@ interface RevealedCredential {
   account_identifier: string
   secret_payload: string
   delivery_notes?: string
+  extra?: Record<string, string>
 }
 
 const props = defineProps<{
@@ -46,9 +47,13 @@ const status = ref<AssetClaimStatus | null>(null)
 const revealed = ref<RevealedCredential | null>(null)
 const busy = ref(false)
 const copied = ref(false)
+const copiedProxy = ref(false)
+const copiedBundle = ref(false)
 const errorMsg = ref('')
 let generation = 0
 let copyTimer: ReturnType<typeof setTimeout> | undefined
+let proxyCopyTimer: ReturnType<typeof setTimeout> | undefined
+let bundleCopyTimer: ReturnType<typeof setTimeout> | undefined
 
 const reset = () => {
   generation++
@@ -56,7 +61,11 @@ const reset = () => {
   errorMsg.value = ''
   busy.value = false
   copied.value = false
+  copiedProxy.value = false
+  copiedBundle.value = false
   if (copyTimer) clearTimeout(copyTimer)
+  if (proxyCopyTimer) clearTimeout(proxyCopyTimer)
+  if (bundleCopyTimer) clearTimeout(bundleCopyTimer)
 }
 
 watch(
@@ -82,6 +91,24 @@ watch(
 
 const isRental = computed(() => status.value?.sale_mode === 'rental')
 const canReveal = computed(() => Boolean(status.value?.eligible && (status.value.remaining_reveals ?? 0) > 0 && !revealed.value))
+const revealedProxyURI = computed(() => String(revealed.value?.extra?.proxy_uri || '').trim())
+const revealedProxyRegion = computed(() => String(revealed.value?.extra?.proxy_region || '').trim())
+const revealedBundleJSON = computed(() => String(revealed.value?.extra?.delivery_package_json || '').trim())
+const revealedBundleFormat = computed(() => String(revealed.value?.extra?.delivery_format || '').trim())
+const revealedBundleFilename = computed(() => {
+  const explicit = String(revealed.value?.extra?.delivery_filename || '').trim()
+  if (explicit) return explicit
+  const fmt = revealedBundleFormat.value || 'profile'
+  return `needtoken-${fmt}-${props.order.order_no}.json`
+})
+const deliveryBundleLabel = computed(() => {
+  const tier = String(revealed.value?.extra?.delivery_tier || '').trim()
+  const fmt = revealedBundleFormat.value
+  if (tier === 'l3_claude_cage' || fmt === 'claude_cage') return t('assetVaultClaim.bundleClaudeCage')
+  if (fmt === 'adspower') return t('assetVaultClaim.bundleAdsPower')
+  if (fmt === 'bitbrowser') return t('assetVaultClaim.bundleBitBrowser')
+  return t('assetVaultClaim.bundleGeneric')
+})
 
 const reveal = async () => {
   if (!canReveal.value || busy.value) return
@@ -101,6 +128,7 @@ const reveal = async () => {
       account_identifier: data.account_identifier || '',
       secret_payload: data.secret_payload || '',
       delivery_notes: data.delivery_notes || '',
+      extra: data.extra && typeof data.extra === 'object' ? (data.extra as Record<string, string>) : undefined,
     }
     status.value = {
       ...(status.value || { eligible: true, max_reveals: 1, reveal_count: 1, remaining_reveals: 0 }),
@@ -122,6 +150,9 @@ const copyAll = async () => {
     `${t('assetVaultClaim.accountLabel')}: ${revealed.value.account_identifier}`,
     `${t('assetVaultClaim.secretLabel')}: ${revealed.value.secret_payload}`,
   ]
+  if (revealedProxyURI.value) {
+    lines.push(`${t('assetVaultClaim.proxyLabel')}: ${revealedProxyURI.value}`)
+  }
   if (revealed.value.delivery_notes) {
     lines.push(`${t('assetVaultClaim.notesLabel')}: ${revealed.value.delivery_notes}`)
   }
@@ -133,6 +164,43 @@ const copyAll = async () => {
   } catch {
     /* Clipboard unavailable */
   }
+}
+
+const copyProxyURI = async () => {
+  if (!revealedProxyURI.value) return
+  try {
+    await navigator.clipboard.writeText(revealedProxyURI.value)
+    copiedProxy.value = true
+    if (proxyCopyTimer) clearTimeout(proxyCopyTimer)
+    proxyCopyTimer = setTimeout(() => { copiedProxy.value = false }, 2200)
+  } catch {
+    /* Clipboard unavailable */
+  }
+}
+
+const copyBundleJSON = async () => {
+  if (!revealedBundleJSON.value) return
+  try {
+    await navigator.clipboard.writeText(revealedBundleJSON.value)
+    copiedBundle.value = true
+    if (bundleCopyTimer) clearTimeout(bundleCopyTimer)
+    bundleCopyTimer = setTimeout(() => { copiedBundle.value = false }, 2200)
+  } catch {
+    /* Clipboard unavailable */
+  }
+}
+
+const downloadBundleJSON = () => {
+  if (!revealedBundleJSON.value || typeof document === 'undefined' || typeof URL === 'undefined') return
+  const blob = new Blob([revealedBundleJSON.value], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = revealedBundleFilename.value
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 const formatTime = (iso?: string) => {
@@ -218,8 +286,54 @@ onBeforeUnmount(reset)
       <div class="space-y-2 rounded-lg border bg-background p-3 font-mono text-xs break-all">
         <div><span class="text-muted-foreground">{{ t('assetVaultClaim.accountLabel') }}：</span>{{ revealed.account_identifier }}</div>
         <div class="whitespace-pre-wrap"><span class="text-muted-foreground">{{ t('assetVaultClaim.secretLabel') }}：</span>{{ revealed.secret_payload }}</div>
+        <div v-if="revealedProxyURI" class="flex flex-wrap items-center justify-between gap-2 border-t pt-2" data-section="asset-claim-proxy">
+          <div>
+            <span class="text-muted-foreground">{{ t('assetVaultClaim.proxyLabel') }}<template v-if="revealedProxyRegion"> ({{ revealedProxyRegion }})</template>：</span>
+            <span>{{ revealedProxyURI }}</span>
+          </div>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-md border px-2 py-1 font-sans text-[11px] font-medium text-foreground transition hover:bg-muted"
+            data-action="copy-claim-proxy"
+            @click="copyProxyURI"
+          >
+            <Check v-if="copiedProxy" class="h-3 w-3" />
+            <Copy v-else class="h-3 w-3" />
+            <span>{{ copiedProxy ? t('assetVaultClaim.copied') : t('assetVaultClaim.copyProxy') }}</span>
+          </button>
+        </div>
         <div v-if="revealed.delivery_notes" class="pt-1 font-sans text-muted-foreground">
           {{ t('assetVaultClaim.notesLabel') }}：{{ revealed.delivery_notes }}
+        </div>
+      </div>
+
+      <div v-if="revealedBundleJSON" class="rounded-lg border border-emerald-500/30 bg-background p-3 text-xs" data-section="asset-claim-bundle">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="font-semibold text-foreground">{{ deliveryBundleLabel }}</div>
+            <div class="mt-0.5 text-[11px] text-muted-foreground">{{ t('assetVaultClaim.bundleHint') }}</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-muted"
+              data-action="copy-claim-bundle"
+              @click="copyBundleJSON"
+            >
+              <Check v-if="copiedBundle" class="h-3.5 w-3.5" />
+              <Copy v-else class="h-3.5 w-3.5" />
+              <span>{{ copiedBundle ? t('assetVaultClaim.copied') : t('assetVaultClaim.copyBundle') }}</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+              data-action="download-claim-bundle"
+              @click="downloadBundleJSON"
+            >
+              <Download class="h-3.5 w-3.5" />
+              <span>{{ t('assetVaultClaim.downloadBundle') }}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
