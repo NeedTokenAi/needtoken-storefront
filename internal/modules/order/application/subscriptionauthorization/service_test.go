@@ -10,6 +10,7 @@ import (
 
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
+	"github.com/dujiao-next/internal/shared/fulfillmentterms"
 )
 
 type memoryStore struct {
@@ -115,7 +116,7 @@ func (m *mailer) Send(_ context.Context, email, code, _ string) error {
 func fixture(t *testing.T, guest bool) (*Service, *directory, *bridge, *mailer, *memoryStore, *time.Time, Subject) {
 	t.Helper()
 	now := time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC)
-	terms := Terms{Version: 1, Platform: "openai", Route: "web_card", RouteVersion: 1, Plan: "plus-monthly", Period: "month", RenewalPolicy: "single_cycle", BudgetMinor: "2500", Currency: "USD"}
+	terms := fulfillmentterms.Terms{Version: 1, Platform: "openai", Route: "web_card", RouteVersion: 1, Plan: "plus-monthly", Period: "month", RenewalPolicy: "single_cycle", BudgetMinor: "2500", Currency: "USD"}
 	raw, _ := json.Marshal(map[string]any{"kind": "recharge", "subscription_contract": terms})
 	d := &directory{snapshot: OrderSnapshot{ID: 1, OrderNo: "ORDER-1", TenantRef: "main", BuyerRef: "needtoken-storefront:user:1", GuestEmail: "original@example.test", Paid: true, Leaf: true, ConnectionID: 3, UpstreamOrderID: 9, UpstreamOrderNo: "UP-9", SnapshotHash: strings.Repeat("a", 64), PaymentEnvironment: "unknown", Contract: raw}, member: 1}
 	subject := Subject{OrderNo: "ORDER-1", UserID: 1}
@@ -235,6 +236,11 @@ func TestConsentChecksCurrentOrderContractAndSignature(t *testing.T) {
 	input := SessionRequest{OperationID: "auth_consent_1", ConsentPurchase: true, ConsentCancelRenewal: true}
 	if _, err := s.Open(ctx, subject, input); err != nil {
 		t.Fatal(err)
+	}
+	d.snapshot.OrderStatus = "fulfilling"
+	b.remote.FulfillmentProgress = &FulfillmentProgress{Stage: "queued", AuthorizationSubmitted: true, NextAction: "wait"}
+	if _, err := s.Open(ctx, subject, input); err != ordercontract.ErrAuthorizationConflict {
+		t.Fatal("already submitted order opened another authorization")
 	}
 	v, err := s.Consent(ctx, input.OperationID, Signature{})
 	if err != nil || !v.Purchase || !v.CancelRenewal {
@@ -358,5 +364,36 @@ func TestEligibilityPreservesServerFulfillmentProgressAcrossRefreshAndTerminalSt
 	vDone, err := s.Eligibility(ctx, subject)
 	if err != nil || vDone.Eligible || vDone.FulfillmentProgress == nil || vDone.FulfillmentProgress.Stage != "completed" || !vDone.FulfillmentProgress.Terminal {
 		t.Fatalf("expected delivered order to expose completed terminal progress, got %+v err=%v", vDone, err)
+	}
+}
+
+func TestPolicyRoutedAuthorizationRequiresMatchingOpenAIContext(t *testing.T) {
+	s, d, b, _, _, _, subject := fixture(t, false)
+	ctx := context.Background()
+	d.snapshot.Contract = []byte(strings.Replace(string(d.snapshot.Contract), "web_card", "policy_routed", 1))
+	b.remote.Route = "policy_routed"
+	if result, err := s.Eligibility(ctx, subject); err != nil || !result.Eligible || result.Route != "policy_routed" {
+		t.Fatalf("valid policy denied: %+v %v", result, err)
+	}
+	d.snapshot.Contract = []byte(strings.Replace(string(d.snapshot.Contract), "openai", "claude", 1))
+	b.remote.Platform = "claude"
+	if result, err := s.Eligibility(ctx, subject); err != nil || result.Eligible {
+		t.Fatalf("unsupported platform allowed: %+v %v", result, err)
+	}
+	d.snapshot.Contract = []byte(strings.Replace(string(d.snapshot.Contract), "claude", "openai", 1))
+	b.remote.Platform, b.remote.Route, b.remote.Plan, b.remote.Period = "", "", "", ""
+	b.remote.FulfillmentProgress = &FulfillmentProgress{Stage: "queued", NextAction: "wait"}
+	for _, route := range []string{"policy_routed", "third_party_topup"} {
+		d.snapshot.Contract = []byte(strings.Replace(string(d.snapshot.Contract), "policy_routed", route, 1))
+		s.cfg.Enabled = route == "policy_routed"
+		got, err := s.Eligibility(ctx, subject)
+		if err != nil || got.Eligible || got.Platform != "" || got.FulfillmentProgress == nil || got.FulfillmentProgress.Stage != "queued" {
+			t.Fatalf("external route should only expose progress: %+v %v", got, err)
+		}
+	}
+	d.snapshot.Contract = []byte(`{"kind":"asset"}`)
+	d.snapshot.OrderStatus = "delivered"
+	if result, err := s.Eligibility(ctx, subject); err != nil || result.FulfillmentProgress != nil {
+		t.Fatal("asset delivery should not show subscription progress")
 	}
 }

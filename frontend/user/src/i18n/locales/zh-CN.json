@@ -5,7 +5,7 @@
     "emailCode": "订单邮箱验证码",
     "sendCode": "发送验证码",
     "codeSent": "验证码已发送",
-    "credential": "短期账号 Token 或 Session JSON",
+    "credential": "OpenAI 短期账号 Token 或 Session JSON",
     "consent": "我同意为此订单核验并办理一个订阅周期，并在购买后关闭自动续费。账号 Token 只在短期授权内使用",
     "nonRefundableNotice": "重要提示：虚拟订阅属于硬成本消耗品，一旦成功开通到账后不支持退款；系统将在单周期开通后自动关闭续费。",
     "nonRefundableConsent": "我已知晓虚拟订阅属于硬成本，开通后不支持退款",
@@ -13,7 +13,7 @@
     "steps": {
       "paid": "订单已付款",
       "authorize": "提交短期授权",
-      "checkout": "信用卡代订与关续费",
+      "checkout": "办理订阅",
       "verified": "独立回读到账完单"
     },
     "submit": "提交本次授权",
@@ -25,7 +25,7 @@
     "updatedAt": "更新于 {time}",
     "stages": {
       "awaiting_authorization": "待提交授权",
-      "queued": "已提交 · 排队办理",
+      "queued": "排队办理",
       "executing": "代充执行中",
       "credential_expired": "授权凭据已过期",
       "payment_unknown": "付款待确认",

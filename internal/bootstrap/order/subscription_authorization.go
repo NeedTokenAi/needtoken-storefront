@@ -3,7 +3,6 @@ package orderwiring
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"strconv"
 
 	"github.com/dujiao-next/internal/app/container"
@@ -17,11 +16,7 @@ import (
 )
 
 func NewSubscriptionAuthorizationHandler(c *container.Container) *authorizationhttp.Handler {
-	key := os.Getenv("STOREFRONT_ORDER_AUTH_KEY")
-	if key == "" {
-		key = c.Config.App.SecretKey
-	}
-	service := subscriptionauth.New(subscriptionauth.Config{Enabled: os.Getenv("STOREFRONT_ORDER_AUTH_ENABLED") == "1", Key: []byte(key)}, c.OrderAuthStore, authorizationDirectory{c}, authorizationBridge{c}, authorizationMailer{c})
+	service := subscriptionauth.New(c.OrderAuthorizationConfig(), c.OrderAuthStore, authorizationDirectory{c}, authorizationBridge{c}, authorizationMailer{c})
 	return authorizationhttp.New(service)
 }
 

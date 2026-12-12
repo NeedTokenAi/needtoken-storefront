@@ -123,3 +123,57 @@ func TestRecordUpstreamMediaPropagatesCallerContext(t *testing.T) {
 		t.Fatalf("recorded media = (%q, %q)", recorder.localPath, recorder.scene)
 	}
 }
+
+type fulfillmentAdapter struct {
+	upstream.Adapter
+	product *upstream.UpstreamProduct
+}
+
+func (a fulfillmentAdapter) GetProduct(context.Context, uint) (*upstream.UpstreamProduct, error) {
+	return a.product, nil
+}
+func (a fulfillmentAdapter) SubscriptionCredentialURL() (string, error) {
+	return "https://glue.example.test/api/authorization/v1/credential", nil
+}
+
+func TestFulfillmentCheckoutRequiresAvailableSKUAndExecutableRoute(t *testing.T) {
+	hash := strings.Repeat("b", 64)
+	terms := map[string]any{"version": 1, "platform": "openai", "route": "web_card", "route_version": 1, "plan": "plus-monthly", "period": "month", "renewal_policy": "single_cycle", "budget_minor": "2500", "currency": "USD"}
+	product := &upstream.UpstreamProduct{ID: 22, IsActive: true, EntitlementContractHash: hash, EntitlementContract: map[string]any{"kind": "recharge", "subscription_contract": terms}, SKUs: []upstream.UpstreamSKU{{ID: 901, IsActive: true, StockQuantity: -1}}}
+	svc := &Service{connections: planCheckoutConnections{fulfillmentAdapter{product: product}}, mappings: &reservationMappingRepo{row: &mappingdomain.Mapping{ID: 7, ConnectionID: 77, LocalProductID: 11, UpstreamProductID: 22, IsActive: true, UpstreamStatus: mappingdomain.UpstreamStatusActive}}, skuMappings: planCheckoutSKUMappings{row: &mappingdomain.SKUMapping{ProductMappingID: 7, LocalSKUID: 111, UpstreamSKUID: 901, UpstreamIsActive: true}}}
+	check := func(allowed, online bool) {
+		t.Helper()
+		got, err := svc.CheckFulfillmentCheckout(111, product.EntitlementContract["kind"].(string), hash)
+		if (err == nil) != allowed || got != online {
+			t.Fatalf("got online=%v err=%v, want allowed=%v online=%v", got, err, allowed, online)
+		}
+	}
+	check(false, false)
+	svc.SetOrderAuthorizationEnabled(true)
+	check(true, true)
+	terms["route"] = "policy_routed"
+	check(false, false)
+	requireAuth := true
+	product.OrderAuthorizationRequired = &requireAuth
+	check(true, true)
+	terms["platform"] = "claude"
+	check(false, false)
+	requireAuth = false
+	svc.SetOrderAuthorizationEnabled(false)
+	check(true, false)
+	terms["route"] = "third_party_topup"
+	check(true, false)
+	terms["route"] = "web_card"
+	check(false, false)
+	product.EntitlementContract = map[string]any{"kind": "asset"}
+	product.SKUs[0].StockQuantity = 1
+	check(true, false)
+	product.SKUs[0].StockQuantity = 0
+	check(false, false)
+	product.SKUs[0].StockQuantity = 1
+	product.SKUs[0].IsActive = false
+	check(false, false)
+	product.SKUs[0].IsActive = true
+	product.EntitlementContractHash = strings.Repeat("c", 64)
+	check(false, false)
+}

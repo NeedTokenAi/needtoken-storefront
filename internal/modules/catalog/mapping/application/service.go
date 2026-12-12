@@ -11,6 +11,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	mappingcontract "github.com/dujiao-next/internal/modules/catalog/mapping/contract"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
+	"github.com/dujiao-next/internal/shared/fulfillmentterms"
 	"github.com/dujiao-next/internal/upstream"
 )
 
@@ -45,6 +46,8 @@ type Service struct {
 	transactions    mappingcontract.UnitOfWork
 	categoryCreator mappingcontract.CategoryCreator
 	settings        mappingcontract.SettingsProvider
+
+	orderAuthorizationEnabled bool
 }
 
 func NewService(options Options) (*Service, error) {
@@ -242,3 +245,75 @@ func (s *Service) CheckPlanCheckout(request mappingcontract.PlanCheckoutRequest)
 
 var _ mappingcontract.PlanCheckoutPreparer = (*Service)(nil)
 var _ mappingcontract.PlanCheckoutChecker = (*Service)(nil)
+
+func (s *Service) SetOrderAuthorizationEnabled(enabled bool) {
+	s.orderAuthorizationEnabled = enabled
+}
+
+// CheckFulfillmentCheckout checks the current offer without writing a new mapping.
+// Cached unlimited stock alone does not prove an enabled route or available asset.
+func (s *Service) CheckFulfillmentCheckout(localSKUID uint, kind, hash string) (bool, error) {
+	unavailable := mappingcontract.ErrUpstreamProductNotFound
+	if s == nil || s.skuMappings == nil || s.mappings == nil || s.connections == nil || localSKUID == 0 || len(hash) != 64 {
+		return false, unavailable
+	}
+	sku, err := s.skuMappings.GetByLocalSKUID(localSKUID)
+	if err != nil || sku == nil || !sku.UpstreamIsActive || sku.DeletedAt != nil {
+		return false, unavailable
+	}
+	mapping, err := s.mappings.GetByID(sku.ProductMappingID)
+	if err != nil || mapping == nil || !mapping.IsActive || mapping.DeletedAt != nil || mapping.UpstreamStatus != mappingdomain.UpstreamStatusActive {
+		return false, unavailable
+	}
+	conn, err := s.connections.GetByID(mapping.ConnectionID)
+	if err != nil || conn == nil || conn.Status != constants.ConnectionStatusActive || conn.DeletedAt != nil {
+		return false, unavailable
+	}
+	adapter, err := s.connections.GetAdapter(conn)
+	if err != nil {
+		return false, unavailable
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	product, err := adapter.GetProduct(ctx, mapping.UpstreamProductID)
+	if err != nil || product == nil || !product.IsActive || product.ID != mapping.UpstreamProductID ||
+		product.EntitlementContractHash != hash || product.EntitlementContract["kind"] != kind {
+		return false, unavailable
+	}
+	for _, row := range product.SKUs {
+		if row.ID != sku.UpstreamSKUID || !row.IsActive || row.StockQuantity == 0 {
+			continue
+		}
+		if kind == "asset" {
+			return false, nil
+		}
+		var terms fulfillmentterms.Terms
+		raw, err := json.Marshal(product.EntitlementContract["subscription_contract"])
+		if err != nil || json.Unmarshal(raw, &terms) != nil {
+			return false, unavailable
+		}
+		switch terms.Route {
+		case "third_party_topup":
+			return false, nil
+		case "policy_routed":
+			if product.OrderAuthorizationRequired == nil {
+				return false, unavailable
+			}
+			if !*product.OrderAuthorizationRequired {
+				return false, nil
+			}
+		case "web_card":
+		default:
+			return false, unavailable
+		}
+		auth, ok := adapter.(interface{ SubscriptionCredentialURL() (string, error) })
+		if !ok || !s.orderAuthorizationEnabled || !terms.SupportsAuthorization() {
+			return false, unavailable
+		}
+		if _, err := auth.SubscriptionCredentialURL(); err != nil {
+			return false, unavailable
+		}
+		return true, nil
+	}
+	return false, mappingcontract.ErrUpstreamStockInsufficient
+}

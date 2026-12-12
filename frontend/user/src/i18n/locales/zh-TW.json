@@ -5,7 +5,7 @@
     "emailCode": "訂單信箱驗證碼",
     "sendCode": "傳送驗證碼",
     "codeSent": "驗證碼已傳送",
-    "credential": "短期帳號 Token 或 Session JSON",
+    "credential": "OpenAI 短期帳號 Token 或 Session JSON",
     "consent": "我同意為此訂單查驗並辦理一個訂閱週期，並在購買後關閉自動續訂。帳號 Token 僅在短期授權內使用",
     "nonRefundableNotice": "重要提示：虛擬訂閱屬於硬成本消耗品，一旦成功開通到帳後不支援退款；系統將在單週期開通後自動關閉續訂。",
     "nonRefundableConsent": "我已知曉虛擬訂閱屬於硬成本，開通後不支援退款",
@@ -13,7 +13,7 @@
     "steps": {
       "paid": "訂單已付款",
       "authorize": "提交短期授權",
-      "checkout": "信用卡代訂與關續訂",
+      "checkout": "辦理訂閱",
       "verified": "獨立回讀到帳完單"
     },
     "submit": "提交本次授權",
@@ -25,7 +25,7 @@
     "updatedAt": "更新於 {time}",
     "stages": {
       "awaiting_authorization": "待提交授權",
-      "queued": "已提交 · 排隊辦理",
+      "queued": "排隊辦理",
       "executing": "代充執行中",
       "credential_expired": "授權憑證已過期",
       "payment_unknown": "付款待確認",

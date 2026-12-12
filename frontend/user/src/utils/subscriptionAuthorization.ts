@@ -116,3 +116,17 @@ export function deriveSubscriptionProgressSteps(
     { key: 'verified', state: 'pending' },
   ]
 }
+
+interface OrderPaymentTerms {
+  items?: { sku_snapshot?: { requires_online_payment?: boolean } }[]
+  children?: OrderPaymentTerms[]
+}
+
+export function requiresOnlinePayment(order?: OrderPaymentTerms | null): boolean {
+  return order?.items?.some(item => item.sku_snapshot?.requires_online_payment === true) === true ||
+    order?.children?.some(requiresOnlinePayment) === true
+}
+
+export function supportsSubscriptionAuthorization(info?: { platform?: string; route?: string } | null): boolean {
+  return info?.platform === 'openai' && (info.route === 'web_card' || info.route === 'policy_routed')
+}

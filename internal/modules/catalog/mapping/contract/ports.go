@@ -34,6 +34,12 @@ type SettingsProvider interface {
 	GetUpstreamSyncInterval(fallbackInterval string) (time.Duration, error)
 }
 
+// FulfillmentCheckoutChecker re-reads a single-unit offer before payment.
+// The result says whether the order requires a verified online payment.
+type FulfillmentCheckoutChecker interface {
+	CheckFulfillmentCheckout(localSKUID uint, kind, hash string) (bool, error)
+}
+
 // PlanCheckoutRoute is resolved from the active merchant SKU mapping, then frozen
 // with the order. Payment rechecks this route rather than a mutable local mapping.
 type PlanCheckoutRoute struct {

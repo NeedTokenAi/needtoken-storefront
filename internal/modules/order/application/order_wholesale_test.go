@@ -922,3 +922,48 @@ func TestBuildOrderResultIgnoresUserPriceNotBelowBasePrice(t *testing.T) {
 		t.Fatalf("expected normal member price 80, got %s", result.TotalAmount.String())
 	}
 }
+
+type fulfillmentChecker struct{ available bool }
+
+func (fulfillmentChecker) EnsureUpstreamStockForOrder(uint, int) error { return nil }
+func (c fulfillmentChecker) CheckFulfillmentCheckout(_ uint, kind, _ string) (bool, error) {
+	if !c.available {
+		return false, ErrProductNotAvailable
+	}
+	return kind == "recharge", nil
+}
+
+func TestOrderPreflightForExistingSingleUnitSKU(t *testing.T) {
+	for _, kind := range []string{"asset", "recharge"} {
+		t.Run(kind, func(t *testing.T) {
+			f := setupWholesaleOrderFixture(t, "upstream_single_"+kind, nil, nil, nil)
+			f.product.FulfillmentType = constants.FulfillmentTypeUpstream
+			f.product.MaxPurchaseQuantity = 0
+			f.sku.EntitlementContractJSON = jsonmap.ExactJSON{"kind": kind}
+			f.sku.EntitlementContractHash = strings.Repeat("a", 64)
+			if err := f.db.Save(&f.product).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := f.db.Save(&f.sku).Error; err != nil {
+				t.Fatal(err)
+			}
+			input := orderCreateParams{Items: []CreateOrderItem{{ProductID: f.product.ID, SKUID: f.sku.ID, Quantity: 2}}}
+			if _, err := f.svc.buildOrderResult(input); !errors.Is(err, ErrProductMaxPurchaseExceeded) {
+				t.Fatalf("multiple units accepted: %v", err)
+			}
+			input.Items[0].Quantity = 1
+			f.svc.SetProductMappingService(fulfillmentChecker{})
+			if _, err := f.svc.buildOrderResult(input); !errors.Is(err, ErrProductNotAvailable) {
+				t.Fatalf("unavailable offer accepted: %v", err)
+			}
+			f.svc.SetProductMappingService(fulfillmentChecker{available: true})
+			got, err := f.svc.buildOrderResult(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.Plans[0].Item.SKUSnapshotJSON["requires_online_payment"] == true) != (kind == "recharge") {
+				t.Fatal("payment restriction missing from snapshot")
+			}
+		})
+	}
+}

@@ -1,3 +1,4 @@
+import { requiresOnlinePayment } from '../utils/subscriptionAuthorization'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -127,7 +128,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
   // 分销白标店内后端会清零优惠券/促销/会员/批发等所有折扣（reseller 定价为固定加价），
   // 据此在结算页隐藏优惠券输入与恒为 0 的折扣预览行，避免买家填了无效优惠码。
   const isResellerTenant = computed(() => appStore.isResellerTenant)
-  const showBalanceOption = computed(() => userAuthStore.isAuthenticated)
+  const showBalanceOption = computed(() => userAuthStore.isAuthenticated && !requiresOnlinePayment(preview.value))
   const expectedWalletPaidCents = computed(() => {
     if (!showBalanceOption.value || !useBalance.value) return 0
     const balance = amountToCents(walletBalance.value)
@@ -143,8 +144,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
   const expectedWalletPaidDisplay = computed(() => formatPrice(centsToAmount(expectedWalletPaidCents.value), previewCurrency.value))
   const expectedOnlinePayDisplay = computed(() => formatPrice(centsToAmount(expectedOnlinePayCents.value), previewCurrency.value))
   const requiresOnlineChannel = computed(() => {
-    if (!userAuthStore.isAuthenticated) return true
-    if (!useBalance.value) return true
+    if (!showBalanceOption.value || !useBalance.value) return true
     return expectedOnlinePayCents.value > 0
   })
 
@@ -859,6 +859,10 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
         return
       }
 
+      if (requiresOnlinePayment(preview.value) && !selectedChannelId.value) {
+        error.value = t('checkout.errors.selectPayment')
+        return
+      }
       if (invoiceEnabled.value && !invoiceStore.ready) {
         error.value = t('needtoken.invoice.blocked')
         return
@@ -867,7 +871,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
       const payload = {
         ...buildOrderPayload(),
         channel_id: requiresOnlineChannel.value ? (selectedChannelId.value || undefined) : undefined,
-        use_balance: useBalance.value,
+        use_balance: showBalanceOption.value && useBalance.value,
       }
 
       let responseData: any

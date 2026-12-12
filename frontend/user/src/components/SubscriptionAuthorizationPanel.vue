@@ -6,6 +6,7 @@ import {
   deriveSubscriptionProgressSteps,
   extractPlatformCredential,
   shouldPollFulfillmentOrder,
+  supportsSubscriptionAuthorization,
   validateSubscriptionSession,
   type FulfillmentProgress,
   type SubscriptionSession,
@@ -13,7 +14,7 @@ import {
 
 const props = defineProps<{ order: { order_no: string; status?: string; children?: any[] }; guestAuth?: { email: string; order_password: string } }>()
 const { t } = useI18n()
-const eligibility = ref<{ eligible: boolean; guest_proof_required: boolean; plan?: string; fulfillment_progress?: FulfillmentProgress | null } | null>(null)
+const eligibility = ref<{ eligible: boolean; platform?: string; route?: string; guest_proof_required: boolean; plan?: string; fulfillment_progress?: FulfillmentProgress | null } | null>(null)
 const consent = ref(false)
 const nonRefundableConsent = ref(false)
 const credential = ref('')
@@ -26,9 +27,14 @@ const submitted = ref(false)
 const failure = ref('')
 const fulfillmentProgress = computed(() => eligibility.value?.fulfillment_progress ?? null)
 const effectiveSubmitted = computed(() => submitted.value || fulfillmentProgress.value?.authorization_submitted === true)
-const progressSteps = computed(() => deriveSubscriptionProgressSteps(props.order.status, effectiveSubmitted.value, fulfillmentProgress.value))
+const usesAuthorization = computed(() => supportsSubscriptionAuthorization(eligibility.value))
+const panelTitle = computed(() => t(usesAuthorization.value ? 'subscriptionAuthorization.title' : 'subscriptionAuthorization.progressTitle'))
+const progressSteps = computed(() =>
+  deriveSubscriptionProgressSteps(props.order.status, effectiveSubmitted.value, fulfillmentProgress.value)
+    .filter(step => usesAuthorization.value || step.key !== 'authorize'),
+)
 const canSubmitForm = computed(() => {
-  if (!eligibility.value?.eligible || submitted.value) return false
+  if (!usesAuthorization.value || !eligibility.value?.eligible || submitted.value) return false
   const st = fulfillmentProgress.value?.stage
   return !st || st === 'awaiting_authorization' || st === 'credential_expired'
 })
@@ -61,15 +67,28 @@ const fetchEligibility = async (targetGen = generation) => {
       : await userOrderAPI.subscriptionAuthorization(props.order.order_no)
     if (targetGen !== generation) return
     eligibility.value = result.data.data
+    if (submitted.value && eligibility.value?.eligible && fulfillmentProgress.value?.stage === 'credential_expired') {
+      reset()
+      targetGen = generation
+    }
     clearPollTimer()
     if (shouldPollFulfillmentOrder(props.order.status, eligibility.value?.fulfillment_progress)) {
       pollTimer = setTimeout(() => {
         if (targetGen === generation) void fetchEligibility(targetGen)
       }, 5000)
     }
-  } catch { /* No customer action is offered while eligibility is unknown. */ }
+  } catch {
+    if (targetGen !== generation) return
+    eligibility.value = null
+    if (shouldPollFulfillmentOrder(props.order.status)) {
+      clearPollTimer()
+      pollTimer = setTimeout(() => void fetchEligibility(targetGen), 5000)
+    }
+  }
 }
-watch(() => [props.order.order_no, props.guestAuth?.email, props.guestAuth?.order_password], async () => {
+// Order polling replaces the object while a buyer is typing the email code.
+// Reset sensitive input only when the order or its access identity changes.
+watch([() => props.order.order_no, () => props.guestAuth?.email, () => props.guestAuth?.order_password], async () => {
   reset(); eligibility.value = null
   if (props.order.children?.length) return
   await fetchEligibility(generation)
@@ -80,7 +99,7 @@ const ensureOperation = () => {
   return operationID.value
 }
 const sendCode = async () => {
-  if (!props.guestAuth || busy.value || cooldown.value) return
+  if (!canSubmitForm.value || !props.guestAuth || busy.value || cooldown.value) return
   const current = generation
   busy.value = true; failure.value = ''
   try {
@@ -94,7 +113,7 @@ const sendCode = async () => {
   finally { if (current === generation) busy.value = false }
 }
 const submit = async () => {
-  if (busy.value || !consent.value || !nonRefundableConsent.value || !eligibility.value?.eligible || submitted.value) return
+  if (busy.value || !consent.value || !nonRefundableConsent.value || !canSubmitForm.value) return
   const platformCredential = extractPlatformCredential(credential.value)
   if (!platformCredential) { failure.value = t('subscriptionAuthorization.invalidCredential'); return }
   const current = generation
@@ -138,21 +157,21 @@ onBeforeUnmount(reset)
   <template v-if="order.children?.length">
     <SubscriptionAuthorizationPanel v-for="child in order.children" :key="child.order_no" :order="child" :guest-auth="guestAuth" />
   </template>
-  <section v-else-if="eligibility?.eligible || fulfillmentProgress" class="my-4 rounded-xl border bg-card p-5" :aria-label="t('subscriptionAuthorization.title')">
+  <section v-else-if="canSubmitForm || fulfillmentProgress || submitted" class="my-4 rounded-xl border bg-card p-5" :aria-label="panelTitle">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-base font-semibold">{{ t('subscriptionAuthorization.title') }}</h2>
+      <h2 class="text-base font-semibold">{{ panelTitle }}</h2>
       <span v-if="fulfillmentProgress" class="rounded-full border px-2.5 py-0.5 text-xs font-medium">
         {{ t(`subscriptionAuthorization.stages.${fulfillmentProgress.stage}`, fulfillmentProgress.stage) }}
       </span>
     </div>
-    <p class="mt-2 text-sm text-muted-foreground">{{ t('subscriptionAuthorization.description', { order: order.order_no }) }}</p>
+    <p v-if="usesAuthorization" class="mt-2 text-sm text-muted-foreground">{{ t('subscriptionAuthorization.description', { order: order.order_no }) }}</p>
     <p v-if="fulfillmentProgress" class="mt-1 text-xs text-muted-foreground">
       {{ t(`subscriptionAuthorization.actions.${fulfillmentProgress.next_action}`, '') }}
       <span v-if="fulfillmentProgress.updated_at" class="ml-2 font-mono">
         {{ t('subscriptionAuthorization.updatedAt', { time: new Date(fulfillmentProgress.updated_at).toLocaleString() }) }}
       </span>
     </p>
-    <ol class="mt-4 grid gap-2 sm:grid-cols-4" :aria-label="t('subscriptionAuthorization.progressTitle')">
+    <ol class="mt-4 grid gap-2" :class="usesAuthorization ? 'sm:grid-cols-4' : 'sm:grid-cols-3'" :aria-label="t('subscriptionAuthorization.progressTitle')">
       <li
         v-for="(step, idx) in progressSteps"
         :key="step.key"

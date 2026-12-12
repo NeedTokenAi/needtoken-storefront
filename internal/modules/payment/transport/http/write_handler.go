@@ -339,6 +339,8 @@ var paymentProviderGatewayErrorRules = []mappedError{
 
 var paymentCreateErrorRules = concatMappedErrors(
 	[]mappedError{
+		{target: mappingcontract.ErrUpstreamProductNotFound, code: response.CodeBadRequest, key: "error.product_not_available"},
+		{target: mappingcontract.ErrUpstreamStockInsufficient, code: response.CodeBadRequest, key: "error.product_not_available"},
 		{target: mappingcontract.ErrPlanAccountLinkRequired, code: response.CodeBadRequest, key: "error.plan_account_link_required"},
 		{target: mappingcontract.ErrPlanAccountUnavailable, code: response.CodeBadRequest, key: "error.plan_account_unavailable"},
 		{target: mappingcontract.ErrPlanUnavailable, code: response.CodeBadRequest, key: "error.plan_unavailable"},

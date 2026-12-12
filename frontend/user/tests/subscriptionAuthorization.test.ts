@@ -4,6 +4,8 @@ import {
   deriveSubscriptionProgressSteps,
   extractPlatformCredential,
   shouldPollFulfillmentOrder,
+  requiresOnlinePayment,
+  supportsSubscriptionAuthorization,
   validateSubscriptionSession,
 } from '../src/utils/subscriptionAuthorization.ts'
 
@@ -77,4 +79,21 @@ test('R16: server-side fulfillment progress prevents refresh regression and stop
   assert.equal(shouldPollFulfillmentOrder('delivered', null), false)
   assert.equal(shouldPollFulfillmentOrder('canceled', null), false)
   assert.equal(shouldPollFulfillmentOrder('processing', { stage: 'completed', authorization_submitted: true, next_action: 'none', terminal: true }), false)
+})
+
+test('only supported OpenAI offers have a credential form', () => {
+  for (const route of ['web_card', 'policy_routed']) {
+    assert.equal(supportsSubscriptionAuthorization({ platform: 'openai', route }), true)
+    assert.equal(supportsSubscriptionAuthorization({ platform: 'claude', route }), false)
+  }
+  assert.equal(supportsSubscriptionAuthorization({ platform: 'openai', route: 'third_party_topup' }), false)
+  assert.equal(supportsSubscriptionAuthorization({}), false)
+})
+
+test('online-only items disable the wallet on preview and split-order retry', () => {
+  const preview = { items: [{ sku_snapshot: { requires_online_payment: true } }] }
+  assert.equal(requiresOnlinePayment(preview), true)
+  assert.equal(requiresOnlinePayment({ children: [{ items: [] }, preview] }), true)
+  assert.equal(requiresOnlinePayment({ items: [{ sku_snapshot: {} }] }), false)
+  assert.equal(requiresOnlinePayment(null), false)
 })

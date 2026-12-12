@@ -15,6 +15,7 @@ import (
 	categorypresenter "github.com/dujiao-next/internal/modules/catalog/category/transport/presenter"
 	promotioncontract "github.com/dujiao-next/internal/modules/promotion/contract"
 	reseller "github.com/dujiao-next/internal/modules/reseller/contract"
+	"github.com/dujiao-next/internal/shared/fulfillmentterms"
 	"github.com/dujiao-next/internal/shared/money"
 )
 
@@ -47,8 +48,12 @@ func (v *publicProductView) toProductResp() productpresenter.Product {
 	productQuantity := v.productStockQuantity()
 	productDisplay := domaincatalog.StorefrontStockPolicy().Display(mode, v.StockStatus, productQuantity)
 
+	maxQuantity := v.Product.MaxPurchaseQuantity
 	skus := make([]productpresenter.SKU, 0, len(v.PublicSKUs))
 	for _, sv := range v.PublicSKUs {
+		if v.Product.FulfillmentType == constants.FulfillmentTypeUpstream && fulfillmentterms.SingleUnitKind(sv.EntitlementContractJSON) != "" {
+			maxQuantity = 1
+		}
 		skuStatus, skuQuantity := v.skuStockState(sv)
 		skuDisplay := domaincatalog.StorefrontStockPolicy().Display(mode, skuStatus, skuQuantity)
 		skus = append(skus, productpresenter.SKU{
@@ -88,7 +93,7 @@ func (v *publicProductView) toProductResp() productpresenter.Product {
 		Tags:                 v.Product.Tags,
 		PurchaseType:         productdomain.EffectivePurchaseType(&v.Product),
 		MinPurchaseQuantity:  v.Product.MinPurchaseQuantity,
-		MaxPurchaseQuantity:  v.Product.MaxPurchaseQuantity,
+		MaxPurchaseQuantity:  maxQuantity,
 		StockDisplayMode:     productDisplay.Mode,
 		StockDisplay:         productDisplay.Display,
 		StockRangeMin:        productDisplay.RangeMin,
