@@ -20,6 +20,7 @@ import (
 
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
+	"github.com/dujiao-next/internal/shared/fulfillmentterms"
 )
 
 type Subject struct {
@@ -116,17 +117,6 @@ func New(cfg Config, store ordercontract.SubscriptionAuthorizationStore, directo
 	return &Service{cfg: cfg, store: store, directory: directory, bridge: bridge, mail: mail}
 }
 
-type Terms struct {
-	Version       int    `json:"version"`
-	Platform      string `json:"platform"`
-	Route         string `json:"route"`
-	RouteVersion  int    `json:"route_version"`
-	Plan          string `json:"plan"`
-	Period        string `json:"period"`
-	RenewalPolicy string `json:"renewal_policy"`
-	BudgetMinor   string `json:"budget_minor"`
-	Currency      string `json:"currency"`
-}
 type Eligibility struct {
 	Eligible            bool                 `json:"eligible"`
 	Reason              string               `json:"reason"`
@@ -176,20 +166,9 @@ type Consent struct {
 
 var opaque = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{7,100}$`)
 var hash64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
-var positiveMinor = regexp.MustCompile(`^[1-9][0-9]{0,11}$`)
-var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
-func isAllowedSubscriptionPlan(plan string) bool {
-	switch plan {
-	case "plus-monthly", "pro-monthly", "pro-5x-monthly", "pro-20x-monthly":
-		return true
-	default:
-		return false
-	}
-}
-
-func (s *Service) load(ctx context.Context, subject Subject) (OrderSnapshot, Context, Terms, error) {
-	var terms Terms
+func (s *Service) load(ctx context.Context, subject Subject) (OrderSnapshot, Context, fulfillmentterms.Terms, error) {
+	var terms fulfillmentterms.Terms
 	if s.directory == nil {
 		return OrderSnapshot{}, Context{}, terms, ordercontract.ErrAuthorizationUnavailable
 	}
@@ -204,14 +183,14 @@ func (s *Service) load(ctx context.Context, subject Subject) (OrderSnapshot, Con
 		return local, Context{}, terms, ordercontract.ErrAuthorizationConflict
 	}
 	var contract struct {
-		Kind         string `json:"kind"`
-		Subscription Terms  `json:"subscription_contract"`
+		Kind         string                 `json:"kind"`
+		Subscription fulfillmentterms.Terms `json:"subscription_contract"`
 	}
 	if json.Unmarshal(local.Contract, &contract) != nil {
 		return local, Context{}, terms, ordercontract.ErrAuthorizationConflict
 	}
 	terms = contract.Subscription
-	if contract.Kind != "recharge" || terms.Version != 1 || terms.Platform != "openai" || terms.Route != "web_card" || terms.RouteVersion != 1 || !isAllowedSubscriptionPlan(terms.Plan) || terms.Period != "month" || terms.RenewalPolicy != "single_cycle" || !positiveMinor.MatchString(terms.BudgetMinor) || !currencyCode.MatchString(terms.Currency) {
+	if contract.Kind != "recharge" || !terms.SupportsAuthorization() {
 		return local, Context{}, terms, ordercontract.ErrAuthorizationConflict
 	}
 	remote, err := s.bridge.Context(ctx, local.ConnectionID, local.UpstreamOrderID)
@@ -256,22 +235,25 @@ func (s *Service) Eligibility(ctx context.Context, subject Subject) (Eligibility
 	}
 	v := Eligibility{Reason: "unavailable", GuestProofRequired: subject.UserID == 0}
 	if err != nil {
-		if s.directory != nil {
-			if snap, rErr := s.directory.Resolve(ctx, subject); rErr == nil && snap.Leaf && snap.OrderNo != "" {
-				var progress *FulfillmentProgress
-				if s.cfg.Enabled && s.bridge != nil && snap.ConnectionID > 0 && snap.UpstreamOrderID > 0 {
-					if rem, cErr := s.bridge.Context(ctx, snap.ConnectionID, snap.UpstreamOrderID); cErr == nil && rem.FulfillmentProgress != nil {
-						progress = rem.FulfillmentProgress
-					}
-				}
-				if progress == nil {
-					progress = fallbackProgressFromOrderStatus(snap.OrderStatus)
-				}
-				if progress != nil {
-					v.FulfillmentProgress = progress
-					v.Reason = progress.Stage
-				}
+		var contract struct {
+			Kind string `json:"kind"`
+		}
+		if !local.Leaf || json.Unmarshal(local.Contract, &contract) != nil || contract.Kind != "recharge" {
+			return v, nil
+		}
+		// External top-ups expose progress but must never open the credential form.
+		progress := fallbackProgressFromOrderStatus(local.OrderStatus)
+		if progress == nil && local.Paid && s.bridge != nil && local.ConnectionID > 0 && local.UpstreamOrderID > 0 {
+			if remote.OrderID == 0 {
+				remote, _ = s.bridge.Context(ctx, local.ConnectionID, local.UpstreamOrderID)
 			}
+			if remote.OrderID == local.UpstreamOrderID && remote.OrderNo == local.UpstreamOrderNo {
+				progress = remote.FulfillmentProgress
+			}
+		}
+		if progress != nil {
+			v.FulfillmentProgress = progress
+			v.Reason = progress.Stage
 		}
 		return v, nil
 	}
@@ -296,11 +278,15 @@ func (s *Service) Eligibility(ctx context.Context, subject Subject) (Eligibility
 	}, nil
 }
 
-func contextDigest(local OrderSnapshot, remote Context, terms Terms) string {
+func contextDigest(local OrderSnapshot, remote Context, terms fulfillmentterms.Terms) string {
+	// Payment eligibility, buyer and frozen order terms remain bound. Dispatch
+	// updates and their timestamps must not invalidate an already opened consent.
+	local.OrderStatus = ""
+	remote.FulfillmentProgress = nil
 	raw, _ := json.Marshal(struct {
 		Local  OrderSnapshot
 		Remote Context
-		Terms  Terms
+		Terms  fulfillmentterms.Terms
 	}{local, remote, terms})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
@@ -319,7 +305,7 @@ func digestToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
-func (s *Service) record(id string, local OrderSnapshot, remote Context, terms Terms) *orderdomain.SubscriptionAuthorization {
+func (s *Service) record(id string, local OrderSnapshot, remote Context, terms fulfillmentterms.Terms) *orderdomain.SubscriptionAuthorization {
 	now := s.cfg.Clock().UTC()
 	return &orderdomain.SubscriptionAuthorization{ID: id, OrderID: local.ID, OrderNo: local.OrderNo, TenantRef: local.TenantRef, BuyerRef: local.BuyerRef, ConnectionID: local.ConnectionID, UpstreamOrderID: local.UpstreamOrderID, SnapshotHash: local.SnapshotHash, GlueSnapshotHash: remote.SnapshotHash, ContextHash: contextDigest(local, remote, terms), Platform: terms.Platform, Route: terms.Route, Plan: terms.Plan, Period: terms.Period, PaymentEnvironment: local.PaymentEnvironment, Status: "awaiting_email_proof", CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute)}
 }
@@ -331,6 +317,9 @@ func (s *Service) Challenge(ctx context.Context, subject Subject, id, locale str
 	local, remote, terms, err := s.load(ctx, subject)
 	if err != nil {
 		return Challenge{}, err
+	}
+	if !isResubmittableStage(remote.FulfillmentProgress) {
+		return Challenge{}, ordercontract.ErrAuthorizationConflict
 	}
 	if local.GuestEmail == "" || s.mail == nil {
 		return Challenge{}, ordercontract.ErrAuthorizationUnavailable
@@ -371,6 +360,9 @@ func (s *Service) Open(ctx context.Context, subject Subject, input SessionReques
 	local, remote, terms, err := s.load(ctx, subject)
 	if err != nil {
 		return Session{}, err
+	}
+	if !isResubmittableStage(remote.FulfillmentProgress) {
+		return Session{}, ordercontract.ErrAuthorizationConflict
 	}
 	wanted := s.record(input.OperationID, local, remote, terms)
 	var row *orderdomain.SubscriptionAuthorization
@@ -459,7 +451,7 @@ func (s *Service) Consent(ctx context.Context, id string, signature Signature) (
 	}
 	remote, err := s.bridge.Context(ctx, row.ConnectionID, row.UpstreamOrderID)
 	var contract struct {
-		Subscription Terms `json:"subscription_contract"`
+		Subscription fulfillmentterms.Terms `json:"subscription_contract"`
 	}
 	if err != nil || json.Unmarshal(current.Contract, &contract) != nil || contextDigest(current, remote, contract.Subscription) != row.ContextHash {
 		return Consent{}, ordercontract.ErrAuthorizationConflict

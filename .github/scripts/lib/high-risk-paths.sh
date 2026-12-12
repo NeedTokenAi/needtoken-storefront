@@ -27,6 +27,19 @@ is_high_risk_path() {
       ;;
     # NeedToken 二开保护区
     internal/constants/constants.go | internal/app/bootstrap.go | internal/app/paid_fulfillment_service.go | internal/app/radar_notify_service.go | \
+      internal/shared/fulfillmentterms/terms.go | \
+      frontend/user/src/composables/usePayment.ts | \
+      frontend/user/src/i18n/locales/en-US.json | \
+      frontend/user/src/i18n/locales/zh-CN.json | \
+      frontend/user/src/i18n/locales/zh-TW.json | \
+      frontend/user/tests/subscriptionAuthorization.test.ts | \
+      internal/app/container/services_integration.go | \
+      internal/modules/catalog/mapping/application/import.go | \
+      internal/modules/catalog/mapping/application/service.go | \
+      internal/modules/catalog/mapping/application/service_test.go | \
+      internal/modules/catalog/mapping/contract/ports.go | \
+      internal/modules/catalog/mapping/integrationtest/admin_http_test.go | \
+      internal/modules/catalog/product/transport/http/public_view.go | \
       internal/app/container/bootstrap.go | internal/app/container/bootstrap_test.go | \
       internal/app/container/container.go | internal/app/container/repositories.go | internal/app/container/services_application.go | \
       internal/modules/diagnostics/* | internal/modules/radarsubscription/* | \

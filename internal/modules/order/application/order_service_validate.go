@@ -20,6 +20,7 @@ import (
 	memberlevelapp "github.com/dujiao-next/internal/modules/memberlevel/application"
 	promotionapp "github.com/dujiao-next/internal/modules/promotion/application"
 	promotiondomain "github.com/dujiao-next/internal/modules/promotion/domain"
+	"github.com/dujiao-next/internal/shared/fulfillmentterms"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/jsonslice"
 	"github.com/dujiao-next/internal/shared/money"
@@ -235,7 +236,20 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 			productdomain.ManualSKUAvailable(sku) < item.Quantity {
 			return nil, ErrManualStockInsufficient
 		}
-		if fulfillmentType == constants.FulfillmentTypeUpstream && s.productMappingService != nil {
+		requiresOnlinePayment := false
+		if kind := fulfillmentterms.SingleUnitKind(sku.EntitlementContractJSON); fulfillmentType == constants.FulfillmentTypeUpstream && kind != "" {
+			if productQuantityTotals[item.ProductID] != 1 {
+				return nil, ErrProductMaxPurchaseExceeded
+			}
+			checker, ok := s.productMappingService.(mappingcontract.FulfillmentCheckoutChecker)
+			if !ok {
+				return nil, ErrProductNotAvailable
+			}
+			requiresOnlinePayment, err = checker.CheckFulfillmentCheckout(sku.ID, kind, sku.EntitlementContractHash)
+			if err != nil || requiresOnlinePayment && s.settingService != nil && s.settingService.GetWalletOnlyPayment() {
+				return nil, ErrProductNotAvailable
+			}
+		} else if fulfillmentType == constants.FulfillmentTypeUpstream && s.productMappingService != nil {
 			if err := s.productMappingService.EnsureUpstreamStockForOrder(sku.ID, item.Quantity); err != nil {
 				return nil, err
 			}
@@ -315,6 +329,9 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 			InstructionsJSON:             product.InstructionsJSON,
 			CreatedAt:                    now,
 			UpdatedAt:                    now,
+		}
+		if requiresOnlinePayment {
+			orderItem.SKUSnapshotJSON["requires_online_payment"] = true
 		}
 		if planCheckout != nil {
 			orderItem.SKUSnapshotJSON["api_plan"] = true

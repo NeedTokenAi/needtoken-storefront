@@ -1,3 +1,4 @@
+import { requiresOnlinePayment } from '../utils/subscriptionAuthorization'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { NavigationFailureType, isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -127,7 +128,7 @@ export function usePayment() {
   const hasGuestAuth = computed(() => Boolean(guestAuth.value.email && guestAuth.value.order_password))
   const showGuestAuthForm = computed(() => isGuest.value && (!hasGuestAuth.value || guestAuthError.value))
   const walletOnlyPayment = computed(() => !!appStore.config?.wallet_only_payment)
-  const showBalanceOption = computed(() => !isGuest.value)
+  const showBalanceOption = computed(() => !isGuest.value && !requiresOnlinePayment(order.value))
 
   const filterChannelsByOrder = (list: any[]) => {
     if (!Array.isArray(list)) return []
@@ -436,8 +437,7 @@ export function usePayment() {
   const expectedWalletPaidDisplay = computed(() => formatMoney(centsToAmount(expectedWalletPaidCents.value), order.value?.currency))
   const expectedOnlinePayDisplay = computed(() => formatMoney(centsToAmount(expectedOnlinePayCents.value), order.value?.currency))
   const requiresOnlineChannel = computed(() => {
-    if (isGuest.value) return true
-    if (!useBalance.value) return true
+    if (!showBalanceOption.value || !useBalance.value) return true
     return expectedOnlinePayCents.value > 0
   })
   const channelLimitMeta = (channel?: any) => {
@@ -1004,7 +1004,7 @@ export function usePayment() {
       } else {
         const payload: any = {
           order_no: orderNoResolved.value,
-          use_balance: useBalance.value,
+          use_balance: showBalanceOption.value && useBalance.value,
         }
         if (requiresOnlineChannel.value && selectedChannelId.value) {
           payload.channel_id = selectedChannelId.value

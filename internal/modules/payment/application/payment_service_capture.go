@@ -352,7 +352,7 @@ func (s *PaymentService) ReconcileUnifiedDebitOrder(op *walletdomain.UnifiedOp) 
 			shouldRollback = true
 			return nil
 		}
-		if planErr != nil || guardErr != nil {
+		if planErr != nil || guardErr != nil || (planEvidence != nil && planEvidence.RequiresOnlinePayment) {
 			shouldRollback = true
 			return nil
 		}

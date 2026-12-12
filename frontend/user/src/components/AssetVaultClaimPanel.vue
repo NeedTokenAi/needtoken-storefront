@@ -38,7 +38,7 @@ interface RevealedCredential {
 }
 
 const props = defineProps<{
-  order: { order_no: string; children?: any[] }
+  order: { order_no: string; status?: string; children?: any[] }
   guestAuth?: { email: string; order_password: string }
 }>()
 
@@ -69,7 +69,7 @@ const reset = () => {
 }
 
 watch(
-  () => [props.order.order_no, props.guestAuth?.email, props.guestAuth?.order_password],
+  [() => props.order.order_no, () => props.order.status, () => props.guestAuth?.email, () => props.guestAuth?.order_password],
   async () => {
     reset()
     status.value = null

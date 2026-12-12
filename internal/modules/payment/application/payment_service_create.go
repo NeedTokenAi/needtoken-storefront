@@ -66,6 +66,13 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 	if err != nil {
 		return nil, err
 	}
+	walletOnly := s.settingService != nil && s.settingService.GetWalletOnlyPayment()
+	// A browser authorization needs a successful online payment with a frozen
+	// environment. A unified wallet debit may cover the entire amount.
+	onlineOnly := planEvidence != nil && planEvidence.RequiresOnlinePayment
+	if onlineOnly && (walletOnly || input.UseBalance || input.ChannelID == 0) {
+		return nil, ErrPaymentChannelNotAllowedForProduct
+	}
 	// Scarce capacity must be durably reserved before entering the transaction
 	// that may debit a wallet or create a payment. No HTTP runs under DB locks.
 	if err := s.Guard.Ensure(input.Context, input.OrderID); err != nil {
@@ -89,8 +96,6 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 		feeConfig = s.settingService.GetPaymentFeeConfig()
 	}
 
-	// 在事务外查询设置，避免 SQLite 单连接池下自锁
-	walletOnly := s.settingService != nil && s.settingService.GetWalletOnlyPayment()
 	if walletOnly {
 		input.UseBalance = true
 		if input.ChannelID != 0 {
@@ -243,6 +248,9 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 				channel = resolvedChannel
 				feeRate = resolvedFeeRate
 			}
+			if onlineOnly && channel.ResolvePaymentEnvironment() == "unknown" {
+				return ErrPaymentChannelNotAllowedForProduct
+			}
 			if err := validateOrderChannelEligibility(*channel, &lockedOrder); err != nil {
 				return err
 			}
@@ -327,6 +335,9 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 
 		onlineAmount := normalizeOrderAmount(lockedOrder.TotalAmount.Decimal.Sub(lockedOrder.WalletPaidAmount.Decimal))
 		if onlineAmount.LessThanOrEqual(decimal.Zero) {
+			if onlineOnly {
+				return ErrPaymentChannelNotAllowedForProduct
+			}
 			walletPaidAmount := normalizeOrderAmount(lockedOrder.WalletPaidAmount.Decimal)
 			paidAt := time.Now()
 			payment = &paymentdomain.Payment{

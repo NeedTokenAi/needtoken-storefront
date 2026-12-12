@@ -17,6 +17,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/logger"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	"github.com/dujiao-next/internal/shared/fulfillmentterms"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/jsonslice"
 	"github.com/dujiao-next/internal/shared/money"
@@ -234,6 +235,10 @@ func (s *Service) importUpstreamProductData(connectionID uint, conn *siteconnect
 		IsActive:             false, // 默认下架，管理员手动上架
 		AffiliateRatePercent: &zeroAffiliateRate,
 		SortOrder:            0,
+	}
+
+	if fulfillmentterms.SingleUnitKind(upProduct.EntitlementContract) != "" {
+		product.MaxPurchaseQuantity = 1
 	}
 
 	var mapping *mappingdomain.Mapping

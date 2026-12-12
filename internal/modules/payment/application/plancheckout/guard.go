@@ -1,4 +1,4 @@
-// Package plancheckout revalidates member API subscriptions before any payment
+// Package plancheckout revalidates member API subscriptions and Glue offers before any payment
 // transaction. A plan's frozen entitlement and route are independent of scarce
 // inventory reservations.
 package plancheckout
@@ -10,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dujiao-next/internal/constants"
 	mappingcontract "github.com/dujiao-next/internal/modules/catalog/mapping/contract"
 	productcontract "github.com/dujiao-next/internal/modules/catalog/product/contract"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
+	"github.com/dujiao-next/internal/shared/fulfillmentterms"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 )
 
@@ -31,8 +33,9 @@ func New(orders ordercontract.Store, products productcontract.Repository, skus p
 // Evidence binds the remote observation to the order tree read before payment.
 // CheckLocked only compares persisted data; it never performs I/O under a lock.
 type Evidence struct {
-	digest [sha256.Size]byte
-	active bool
+	RequiresOnlinePayment bool
+	digest                [sha256.Size]byte
+	active                bool
 }
 
 func (e *Evidence) CheckLocked(root *orderdomain.Order) error {
@@ -62,9 +65,23 @@ func (g *Guard) Ensure(orderID uint) (*Evidence, error) {
 	productPlans := make(map[uint]bool)
 	skuPlans := make(map[uint]bool)
 	var requests []mappingcontract.PlanCheckoutRequest
+	var hasOffer, requiresOnlinePayment bool
 	var visit func(*orderdomain.Order) error
 	visit = func(order *orderdomain.Order) error {
 		for _, item := range order.Items {
+			if kind := fulfillmentterms.SingleUnitKind(item.SKUSnapshotJSON["entitlement_contract"]); item.FulfillmentType == constants.FulfillmentTypeUpstream && kind != "" {
+				checker, ok := g.checker.(mappingcontract.FulfillmentCheckoutChecker)
+				if !ok || item.Quantity != 1 {
+					return mappingcontract.ErrUpstreamProductNotFound
+				}
+				hash, _ := item.SKUSnapshotJSON["entitlement_contract_hash"].(string)
+				online, err := checker.CheckFulfillmentCheckout(item.SKUID, kind, hash)
+				if err != nil {
+					return err
+				}
+				hasOffer = true
+				requiresOnlinePayment = requiresOnlinePayment || online
+			}
 			isPlan := frozenPlan(item.SKUSnapshotJSON)
 			if !isPlan && g.products != nil && item.ProductID != 0 {
 				value, known := productPlans[item.ProductID]
@@ -112,7 +129,7 @@ func (g *Guard) Ensure(orderID uint) (*Evidence, error) {
 	if err := visit(root); err != nil {
 		return nil, err
 	}
-	if len(requests) == 0 {
+	if len(requests) == 0 && !hasOffer {
 		return nil, nil
 	}
 	if g.checker == nil {
@@ -127,7 +144,7 @@ func (g *Guard) Ensure(orderID uint) (*Evidence, error) {
 			return nil, err
 		}
 	}
-	return &Evidence{digest: digest, active: true}, nil
+	return &Evidence{digest: digest, active: true, RequiresOnlinePayment: requiresOnlinePayment}, nil
 }
 
 func frozenPlan(snapshot jsonmap.JSON) bool {

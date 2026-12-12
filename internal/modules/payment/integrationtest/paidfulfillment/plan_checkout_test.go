@@ -119,3 +119,30 @@ func TestPlanEligibilityCannotPaySnapshotChangedDuringPreflight(t *testing.T) {
 		t.Fatal("changed plan debited the wallet")
 	}
 }
+
+type onlineOfferChecker struct{ planCheckFunc }
+
+func (onlineOfferChecker) CheckFulfillmentCheckout(uint, string, string) (bool, error) {
+	return true, nil
+}
+
+func TestWebAuthorizationRequiresOnlinePaymentBeforeWalletOrReservation(t *testing.T) {
+	f := checkout(t, 1)
+	service := planPaymentService(t, f, onlineOfferChecker{}, false)
+	snapshot := jsonmap.JSON{"entitlement_contract": jsonmap.JSON{"kind": "recharge"}, "requires_reservation": false, "reservation_policy_known": true}
+	if err := f.db.Model(&orderdomain.OrderItem{}).Where("order_id = ?", f.order.ID).Update("sku_snapshot_json", snapshot).Error; err != nil {
+		t.Fatal(err)
+	}
+	var before, after int64
+	f.db.Model(&paymentdomain.Payment{}).Count(&before)
+	for _, input := range []paymentapp.CreatePaymentInput{{}, {UseBalance: true}, {ChannelID: 1, UseBalance: true}} {
+		input.OrderID = f.order.ID
+		if _, err := service.CreatePayment(input); !errors.Is(err, paymentapp.ErrPaymentChannelNotAllowedForProduct) {
+			t.Fatalf("expected channel rejection: %v", err)
+		}
+	}
+	f.db.Model(&paymentdomain.Payment{}).Count(&after)
+	if before != after || f.balance(t) != "500.00" || len(f.rows(t)) != 0 || f.remote.posts != 0 {
+		t.Fatal("blocked order changed wallet, payment or inventory")
+	}
+}

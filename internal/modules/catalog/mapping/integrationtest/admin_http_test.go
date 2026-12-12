@@ -161,17 +161,19 @@ func TestBatchImportUpstreamProductsAutoCreatesCategory(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok": true,
 				"product": upstream.UpstreamProduct{
-					ID:              101,
-					CategoryID:      9,
-					Title:           jsonmap.JSON{"zh-CN": "上游商品"},
-					Description:     jsonmap.JSON{"zh-CN": "描述"},
-					Content:         jsonmap.JSON{"zh-CN": "内容"},
-					Images:          []string{},
-					Tags:            []string{},
-					PriceAmount:     "10.00",
-					Currency:        "CNY",
-					FulfillmentType: constants.FulfillmentTypeAuto,
-					IsActive:        true,
+					ID:                      101,
+					EntitlementContract:     jsonmap.ExactJSON{"kind": "asset"},
+					EntitlementContractHash: strings.Repeat("a", 64),
+					CategoryID:              9,
+					Title:                   jsonmap.JSON{"zh-CN": "上游商品"},
+					Description:             jsonmap.JSON{"zh-CN": "描述"},
+					Content:                 jsonmap.JSON{"zh-CN": "内容"},
+					Images:                  []string{},
+					Tags:                    []string{},
+					PriceAmount:             "10.00",
+					Currency:                "CNY",
+					FulfillmentType:         constants.FulfillmentTypeAuto,
+					IsActive:                true,
 					SKUs: []upstream.UpstreamSKU{
 						{ID: 201, SKUCode: "SKU-A", SpecValues: jsonmap.JSON{"name": "A"}, PriceAmount: "10.00", IsActive: true},
 					},
@@ -199,6 +201,9 @@ func TestBatchImportUpstreamProductsAutoCreatesCategory(t *testing.T) {
 	var imported productdomain.Product
 	if err := db.First(&imported).Error; err != nil {
 		t.Fatalf("load imported product failed: %v", err)
+	}
+	if imported.MaxPurchaseQuantity != 1 {
+		t.Fatalf("asset import should limit quantity to one, got %d", imported.MaxPurchaseQuantity)
 	}
 	if imported.CategoryID == 0 {
 		t.Fatalf("expected imported product to be assigned to auto-created category")

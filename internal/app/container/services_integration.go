@@ -1,6 +1,8 @@
 package container
 
 import (
+	"os"
+
 	catalogmappingbootstrap "github.com/dujiao-next/internal/bootstrap/catalogmapping"
 	telegrambroadcast "github.com/dujiao-next/internal/bootstrap/telegrambroadcast"
 	"github.com/dujiao-next/internal/logger"
@@ -21,6 +23,7 @@ import (
 	notificationapp "github.com/dujiao-next/internal/modules/notification/application"
 	notificationasyncqueue "github.com/dujiao-next/internal/modules/notification/infrastructure/asyncqueue"
 	notificationfeishu "github.com/dujiao-next/internal/modules/notification/infrastructure/feishu"
+	subscriptionauth "github.com/dujiao-next/internal/modules/order/application/subscriptionauthorization"
 	paymentapp "github.com/dujiao-next/internal/modules/payment/application"
 	paymentqueue "github.com/dujiao-next/internal/modules/payment/infrastructure/queueadapter"
 	paymentreservations "github.com/dujiao-next/internal/modules/payment/infrastructure/reservationgateway"
@@ -85,6 +88,7 @@ func (c *Container) initIntegrationServices() {
 	c.ProductMappingService = productMappingService
 	c.ProductMappingService.SetCategoryCreator(c.CategoryService)
 	c.ProductMappingService.SetSettings(c.SettingService)
+	c.ProductMappingService.SetOrderAuthorizationEnabled(c.OrderAuthorizationConfig().Enabled)
 	c.SiteConnectionService.SetMarkupReapplier(c.ProductMappingService)
 	c.OrderService.SetProductMappingService(c.ProductMappingService)
 	var downstreamQueue downstreamcallbackcontract.CallbackQueue
@@ -146,4 +150,13 @@ func (c *Container) initIntegrationServices() {
 		telegrambroadcast.NewDispatcher(c.QueueClient),
 		telegramNotifyService,
 	)
+}
+
+// OrderAuthorizationConfig keeps the pre-payment gate and the paid-order handler in sync.
+func (c *Container) OrderAuthorizationConfig() subscriptionauth.Config {
+	key := os.Getenv("STOREFRONT_ORDER_AUTH_KEY")
+	if key == "" {
+		key = c.Config.App.SecretKey
+	}
+	return subscriptionauth.Config{Enabled: os.Getenv("STOREFRONT_ORDER_AUTH_ENABLED") == "1" && len(key) >= 32 && c.OrderAuthStore != nil, Key: []byte(key)}
 }

@@ -62,6 +62,7 @@ type ProductListResult struct {
 
 // UpstreamProduct 上游商品信息
 type UpstreamProduct struct {
+	OrderAuthorizationRequired *bool `json:"order_authorization_required,omitempty"`
 	// Set only by decoding the actual policy field on the upstream wire. An
 	// omitted legacy field must not become a known non-scarce declaration.
 	ReservationPolicyDeclared bool                              `json:"-"`
