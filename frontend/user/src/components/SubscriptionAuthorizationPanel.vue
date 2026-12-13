@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { userOrderAPI, guestOrderAPI } from '../api/order'
 import {
+  MAX_CREDENTIAL_BYTES,
   deriveSubscriptionProgressSteps,
-  extractPlatformCredential,
+  isGrokAuthorizationPlatform,
+  resolveFulfillmentStageNotice,
   shouldPollFulfillmentOrder,
   supportsSubscriptionAuthorization,
+  validatePlatformCredential,
   validateSubscriptionSession,
   type FulfillmentProgress,
   type SubscriptionSession,
@@ -14,6 +17,11 @@ import {
 
 const props = defineProps<{ order: { order_no: string; status?: string; children?: any[] }; guestAuth?: { email: string; order_password: string } }>()
 const { t } = useI18n()
+const fieldPrefix = useId()
+const emailCodeInputId = `${fieldPrefix}-email-code`
+const credentialInputId = `${fieldPrefix}-credential`
+const credentialGuideId = `${fieldPrefix}-guide`
+const credentialErrorId = `${fieldPrefix}-error`
 const eligibility = ref<{ eligible: boolean; platform?: string; route?: string; guest_proof_required: boolean; plan?: string; fulfillment_progress?: FulfillmentProgress | null } | null>(null)
 const consent = ref(false)
 const nonRefundableConsent = ref(false)
@@ -28,7 +36,21 @@ const failure = ref('')
 const fulfillmentProgress = computed(() => eligibility.value?.fulfillment_progress ?? null)
 const effectiveSubmitted = computed(() => submitted.value || fulfillmentProgress.value?.authorization_submitted === true)
 const usesAuthorization = computed(() => supportsSubscriptionAuthorization(eligibility.value))
-const panelTitle = computed(() => t(usesAuthorization.value ? 'subscriptionAuthorization.title' : 'subscriptionAuthorization.progressTitle'))
+const isGrok = computed(() => isGrokAuthorizationPlatform(eligibility.value?.platform))
+const stageNotice = computed(() => resolveFulfillmentStageNotice(fulfillmentProgress.value?.stage))
+const panelTitle = computed(() => {
+  if (!usesAuthorization.value) return t('subscriptionAuthorization.progressTitle')
+  return t(isGrok.value ? 'subscriptionAuthorization.grok.title' : 'subscriptionAuthorization.title')
+})
+const credentialLabel = computed(() =>
+  t(isGrok.value ? 'subscriptionAuthorization.grok.credential' : 'subscriptionAuthorization.credential'),
+)
+const credentialPlaceholder = computed(() =>
+  t(isGrok.value ? 'subscriptionAuthorization.grok.credentialPlaceholder' : 'subscriptionAuthorization.openai.credentialPlaceholder'),
+)
+const consentLabel = computed(() =>
+  t(isGrok.value ? 'subscriptionAuthorization.grok.consent' : 'subscriptionAuthorization.consent'),
+)
 const progressSteps = computed(() =>
   deriveSubscriptionProgressSteps(props.order.status, effectiveSubmitted.value, fulfillmentProgress.value)
     .filter(step => usesAuthorization.value || step.key !== 'authorize'),
@@ -114,8 +136,9 @@ const sendCode = async () => {
 }
 const submit = async () => {
   if (busy.value || !consent.value || !nonRefundableConsent.value || !canSubmitForm.value) return
-  const platformCredential = extractPlatformCredential(credential.value)
-  if (!platformCredential) { failure.value = t('subscriptionAuthorization.invalidCredential'); return }
+  const validation = validatePlatformCredential(credential.value, eligibility.value?.platform || '')
+  if (!validation.ok) { failure.value = t(validation.errorKey); return }
+  const platformCredential = validation.credential
   const current = generation
   busy.value = true; failure.value = ''
   try {
@@ -175,6 +198,7 @@ onBeforeUnmount(reset)
       <li
         v-for="(step, idx) in progressSteps"
         :key="step.key"
+        :aria-current="step.state === 'active' ? 'step' : undefined"
         class="rounded-lg border px-3 py-2 text-xs"
         :class="step.state === 'done' ? 'border-emerald-500/40 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300' : step.state === 'active' ? 'border-primary/50 bg-primary/5 font-medium text-foreground' : 'border-border text-muted-foreground'"
       >
@@ -184,30 +208,72 @@ onBeforeUnmount(reset)
     <div v-if="canSubmitForm" class="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
       {{ t('subscriptionAuthorization.nonRefundableNotice') }}
     </div>
-    <p v-if="fulfillmentProgress?.stage === 'payment_unknown' || fulfillmentProgress?.stage === 'manual_review' || fulfillmentProgress?.stage === 'credential_expired'" role="status" class="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3.5 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-      {{ t(`subscriptionAuthorization.stageNotices.${fulfillmentProgress.stage}`) }}
+    <p
+      v-if="stageNotice"
+      role="status"
+      aria-live="polite"
+      class="mt-4 rounded-lg border px-3.5 py-2.5 text-sm"
+      :class="stageNotice.tone === 'info'
+        ? 'border-sky-500/40 bg-sky-500/5 text-sky-900 dark:text-sky-200'
+        : 'border-amber-500/40 bg-amber-500/5 text-amber-800 dark:text-amber-300'"
+    >
+      {{ t(stageNotice.messageKey) }}
     </p>
     <form v-if="canSubmitForm" class="mt-4 space-y-4" @submit.prevent="submit">
+      <div :id="credentialGuideId" class="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
+        <p class="font-medium text-foreground">
+          {{ t(isGrok ? 'subscriptionAuthorization.grok.guideTitle' : 'subscriptionAuthorization.openai.guideTitle') }}
+        </p>
+        <p class="mt-1">
+          {{ t(isGrok ? 'subscriptionAuthorization.grok.guideBody' : 'subscriptionAuthorization.openai.guideBody') }}
+        </p>
+        <a
+          v-if="!isGrok"
+          href="https://chatgpt.com/api/auth/session"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="mt-1.5 inline-flex items-center font-medium text-primary underline underline-offset-2"
+        >
+          {{ t('subscriptionAuthorization.openai.guideLinkLabel') }}
+        </a>
+      </div>
       <div v-if="eligibility?.guest_proof_required" class="flex flex-wrap items-end gap-3">
-        <label class="text-sm">{{ t('subscriptionAuthorization.emailCode') }}
-          <input v-model="code" class="mt-1 block h-10 rounded-md border bg-background px-3" inputmode="numeric" autocomplete="one-time-code" maxlength="6" :disabled="busy" />
-        </label>
+        <div class="text-sm">
+          <label :for="emailCodeInputId" class="block">{{ t('subscriptionAuthorization.emailCode') }}</label>
+          <input :id="emailCodeInputId" v-model="code" class="mt-1 block h-10 rounded-md border bg-background px-3" inputmode="numeric" autocomplete="one-time-code" maxlength="6" :disabled="busy" />
+        </div>
         <button type="button" class="h-10 rounded-md border px-3 text-sm" :disabled="busy || cooldown" @click="sendCode">{{ t(cooldown ? 'subscriptionAuthorization.codeSent' : 'subscriptionAuthorization.sendCode') }}</button>
       </div>
-      <label class="block text-sm">{{ t('subscriptionAuthorization.credential') }}
-        <textarea v-model="credential" rows="3" maxlength="32768" class="mt-1 block w-full rounded-md border bg-background p-3 font-mono text-sm" autocomplete="off" autocapitalize="off" spellcheck="false" :disabled="busy" />
-      </label>
+      <div class="text-sm">
+        <label :for="credentialInputId" class="block">{{ credentialLabel }}</label>
+        <textarea
+          :id="credentialInputId"
+          v-model="credential"
+          rows="4"
+          :maxlength="MAX_CREDENTIAL_BYTES"
+          :placeholder="credentialPlaceholder"
+          :aria-describedby="failure ? `${credentialGuideId} ${credentialErrorId}` : credentialGuideId"
+          :aria-invalid="failure ? 'true' : undefined"
+          class="mt-1 block w-full rounded-md border bg-background p-3 font-mono text-sm"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          :disabled="busy"
+          @input="failure = ''"
+        />
+      </div>
       <label class="flex items-start gap-2 text-sm">
         <input v-model="consent" type="checkbox" class="mt-1" :disabled="busy" />
-        <span>{{ t('subscriptionAuthorization.consent') }}</span>
+        <span>{{ consentLabel }}</span>
       </label>
       <label class="flex items-start gap-2 text-sm">
         <input v-model="nonRefundableConsent" type="checkbox" class="mt-1" :disabled="busy" />
         <span>{{ t('subscriptionAuthorization.nonRefundableConsent') }}</span>
       </label>
-      <p v-if="failure" role="alert" class="text-sm text-destructive">{{ failure }}</p>
+      <p v-if="failure" :id="credentialErrorId" role="alert" class="text-sm text-destructive">{{ failure }}</p>
       <button type="submit" class="h-10 rounded-md bg-primary px-4 text-sm text-primary-foreground disabled:opacity-50" :disabled="busy || !consent || !nonRefundableConsent || !credential || (eligibility?.guest_proof_required && (!challengeSent || code.length !== 6))">{{ t(busy ? 'subscriptionAuthorization.submitting' : 'subscriptionAuthorization.submit') }}</button>
     </form>
-    <p v-else-if="effectiveSubmitted && fulfillmentProgress?.stage !== 'payment_unknown' && fulfillmentProgress?.stage !== 'manual_review'" role="status" class="mt-4 text-sm">{{ t('subscriptionAuthorization.submitted') }}</p>
+    <p v-else-if="effectiveSubmitted && !stageNotice && !fulfillmentProgress?.terminal" role="status" class="mt-4 text-sm">{{ t('subscriptionAuthorization.submitted') }}</p>
   </section>
 </template>

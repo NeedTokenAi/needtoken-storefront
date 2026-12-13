@@ -3,6 +3,7 @@ package fulfillmentterms
 
 import (
 	"regexp"
+	"strings"
 
 	"github.com/dujiao-next/internal/shared/jsonmap"
 )
@@ -41,18 +42,72 @@ type Terms struct {
 var positiveMinor = regexp.MustCompile(`^[1-9][0-9]{0,11}$`)
 var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
-func isAllowedSubscriptionPlan(plan string) bool {
+func isAllowedOpenAIPlan(plan, period string) bool {
+	if period != "month" {
+		return false
+	}
 	switch plan {
-	case "plus-monthly", "pro-monthly", "pro-5x-monthly", "pro-20x-monthly":
+	case "plus-monthly", "pro-monthly", "pro-5x-monthly", "pro-20x-monthly",
+		"go-monthly", "pro-25x-monthly", "team-monthly":
 		return true
 	default:
 		return false
 	}
 }
 
-// SupportsAuthorization is deliberately narrower than the external top-up catalog.
+func isAllowedGrokPlan(plan, period string) bool {
+	var tier string
+	switch {
+	case strings.HasSuffix(plan, "-monthly"):
+		if period != "month" {
+			return false
+		}
+		tier = strings.TrimSuffix(plan, "-monthly")
+	case strings.HasSuffix(plan, "-yearly"):
+		if period != "year" && period != "month" {
+			return false
+		}
+		tier = strings.TrimSuffix(plan, "-yearly")
+	case strings.HasSuffix(plan, "-annual"):
+		if period != "year" && period != "month" {
+			return false
+		}
+		tier = strings.TrimSuffix(plan, "-annual")
+	default:
+		return false
+	}
+	switch tier {
+	case "plus", "premium", "supergrok", "supergrok-heavy", "ultra":
+		return true
+	default:
+		return false
+	}
+}
+
+// SupportsAuthorization lists the subscription offers that may open the
+// buyer-credential authorization flow when Glue declares an authoritative
+// matching authorization platform.
 func (t Terms) SupportsAuthorization() bool {
-	return t.Version == 1 && t.Platform == "openai" && (t.Route == "web_card" || t.Route == "policy_routed") &&
-		t.RouteVersion == 1 && isAllowedSubscriptionPlan(t.Plan) && t.Period == "month" &&
-		t.RenewalPolicy == "single_cycle" && positiveMinor.MatchString(t.BudgetMinor) && currencyCode.MatchString(t.Currency)
+	if t.Version != 1 || t.RouteVersion != 1 || t.RenewalPolicy != "single_cycle" ||
+		!positiveMinor.MatchString(t.BudgetMinor) || !currencyCode.MatchString(t.Currency) {
+		return false
+	}
+	switch t.Platform {
+	case "openai":
+		switch t.Route {
+		case "web_card", "policy_routed", "third_party_topup":
+			return isAllowedOpenAIPlan(t.Plan, t.Period)
+		default:
+			return false
+		}
+	case "xai":
+		switch t.Route {
+		case "policy_routed", "third_party_topup", "xai_web":
+			return isAllowedGrokPlan(t.Plan, t.Period)
+		default:
+			return false
+		}
+	default:
+		return false
+	}
 }

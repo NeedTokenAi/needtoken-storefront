@@ -325,9 +325,13 @@ func (s *Service) CheckFulfillmentCheckout(localSKUID uint, kind, hash string) (
 		}
 		switch terms.Route {
 		case "third_party_topup":
-			return false, nil
+			// 外部三方代充默认按需免授权；若上游 Glue 显式声明需要买家凭据授权，
+			// 则进入下方授权门禁校验并强制走在线支付保护。
+			if product.OrderAuthorizationRequired == nil || !*product.OrderAuthorizationRequired {
+				return false, nil
+			}
 		case "gemini_web", "xai_web", "claude_web", "cursor_web":
-			// 非 OpenAI 平台自研网页通道默认通过下单表单收集目标账号，无需 OpenAI 专属授权会话；
+			// 非 OpenAI 平台自研网页通道默认通过下单表单收集目标账号，无需专属授权会话；
 			// 若上游显式声明需要授权，再进入下方授权门禁校验。
 			if product.OrderAuthorizationRequired == nil || !*product.OrderAuthorizationRequired {
 				return false, nil

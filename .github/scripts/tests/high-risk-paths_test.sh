@@ -94,6 +94,7 @@ high_risk_cases=(
   "frontend/user/src/style.css"
   "frontend/user/src/components/ui/select/SelectContent.vue"
   "internal/shared/fulfillmentterms/terms.go"
+  "internal/shared/fulfillmentterms/terms_test.go"
   "frontend/user/src/composables/usePayment.ts"
   "frontend/user/src/i18n/locales/en-US.json"
   "frontend/user/src/i18n/locales/zh-CN.json"

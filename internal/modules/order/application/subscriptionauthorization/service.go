@@ -197,10 +197,24 @@ func (s *Service) load(ctx context.Context, subject Subject) (OrderSnapshot, Con
 	if err != nil {
 		return local, remote, terms, ordercontract.ErrAuthorizationUnavailable
 	}
-	if remote.OrderID != local.UpstreamOrderID || remote.OrderNo != local.UpstreamOrderNo || !hash64.MatchString(remote.SnapshotHash) || remote.Platform != terms.Platform || remote.Route != terms.Route || remote.Plan != terms.Plan || remote.Period != terms.Period {
+	if !matchesAuthoritativeContext(local, remote, terms) {
 		return local, remote, terms, ordercontract.ErrAuthorizationConflict
 	}
 	return local, remote, terms, nil
+}
+
+// matchesAuthoritativeContext trusts Glue's authorization_platform as the
+// authoritative gate: external top-up orders open the buyer credential form
+// when Glue returns a matching supported platform (e.g. openai/xai) and stay
+// progress-only when Glue returns an empty platform.
+func matchesAuthoritativeContext(local OrderSnapshot, remote Context, terms fulfillmentterms.Terms) bool {
+	if remote.OrderID != local.UpstreamOrderID || remote.OrderNo != local.UpstreamOrderNo || !hash64.MatchString(remote.SnapshotHash) {
+		return false
+	}
+	if remote.Platform == "" || remote.Platform != terms.Platform {
+		return false
+	}
+	return remote.Route == terms.Route && remote.Plan == terms.Plan && remote.Period == terms.Period
 }
 
 func isResubmittableStage(progress *FulfillmentProgress) bool {
@@ -229,7 +243,7 @@ func fallbackProgressFromOrderStatus(status string) *FulfillmentProgress {
 }
 
 func (s *Service) Eligibility(ctx context.Context, subject Subject) (Eligibility, error) {
-	local, remote, terms, err := s.load(ctx, subject)
+	local, remote, _, err := s.load(ctx, subject)
 	if err == ordercontract.ErrAuthorizationNotFound {
 		return Eligibility{}, err
 	}
@@ -241,7 +255,9 @@ func (s *Service) Eligibility(ctx context.Context, subject Subject) (Eligibility
 		if !local.Leaf || json.Unmarshal(local.Contract, &contract) != nil || contract.Kind != "recharge" {
 			return v, nil
 		}
-		// External top-ups expose progress but must never open the credential form.
+		// Orders that do not require buyer credentials (including external channels
+		// where Glue returns an empty authorization_platform, or terminal orders)
+		// still expose fulfillment progress without opening the credential form.
 		progress := fallbackProgressFromOrderStatus(local.OrderStatus)
 		if progress == nil && local.Paid && s.bridge != nil && local.ConnectionID > 0 && local.UpstreamOrderID > 0 {
 			if remote.OrderID == 0 {
@@ -269,10 +285,10 @@ func (s *Service) Eligibility(ctx context.Context, subject Subject) (Eligibility
 	return Eligibility{
 		Eligible:            eligible,
 		Reason:              reason,
-		Platform:            terms.Platform,
-		Route:               terms.Route,
-		Plan:                terms.Plan,
-		Period:              terms.Period,
+		Platform:            remote.Platform,
+		Route:               remote.Route,
+		Plan:                remote.Plan,
+		Period:              remote.Period,
 		GuestProofRequired:  subject.UserID == 0,
 		FulfillmentProgress: progress,
 	}, nil

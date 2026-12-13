@@ -21,12 +21,30 @@
     "submitted": "Authorization submitted; awaiting target account verification. The subscription has not yet been confirmed",
     "failed": "Completion was not confirmed. Check this order and its authorization before retrying",
     "invalidCredential": "Enter a valid short-lived token or session JSON containing accessToken",
+    "credentialTooLarge": "Credential exceeds the 64 KiB size limit. Please trim it and try again",
+    "openai": {
+      "guideTitle": "Get your ChatGPT session credential",
+      "guideBody": "Sign in to the target ChatGPT account, open chatgpt.com/api/auth/session, and paste the full session JSON below (a raw short-lived accessToken is also supported). Credentials are sent directly from your browser to the encrypted fulfillment authorization service and are never stored in storefront databases, logs, or browser storage.",
+      "guideLinkLabel": "Open chatgpt.com/api/auth/session",
+      "credentialPlaceholder": "Paste full ChatGPT session JSON (containing accessToken) or short-lived accessToken"
+    },
+    "grok": {
+      "title": "Grok Subscription Authorization",
+      "guideTitle": "Submit Grok (xAI) account credentials",
+      "guideBody": "Paste the raw SSO string for the target Grok account, or a credential JSON containing sso, sso-rw, or cookieHeader (max 64 KiB). Credentials stay in memory, are submitted directly to the encrypted fulfillment authorization service, and are never logged or persisted in storefront databases or browser storage.",
+      "credential": "Grok raw SSO string or credential JSON (sso / sso-rw / cookieHeader)",
+      "credentialPlaceholder": "Paste raw SSO string or JSON containing sso / sso-rw / cookieHeader",
+      "consent": "I authorize verification and purchase of one subscription period for this order, followed by cancellation of automatic renewal. My Grok account credential is used only within this short-lived authorization",
+      "invalidCredential": "Enter a valid Grok raw SSO string or JSON containing sso, sso-rw, or cookieHeader"
+    },
     "expired": "This authorization expired. Verify again",
     "updatedAt": "Updated {time}",
     "stages": {
       "awaiting_authorization": "Awaiting Authorization",
       "queued": "Queued for Fulfillment",
       "executing": "Fulfillment In Progress",
+      "awaiting_captcha": "Security Verification",
+      "captcha_submitted": "Verification Submitted",
       "credential_expired": "Credential Expired",
       "payment_unknown": "Payment Confirmation Pending",
       "manual_review": "Manual Review Required",
@@ -38,11 +56,15 @@
       "submit_authorization": "Submit a short-lived account credential to start fulfillment",
       "resubmit_authorization": "Your previous short-lived token expired. Submit a fresh one",
       "wait": "Fulfillment is in progress and updates automatically",
+      "awaiting_captcha": "Security verification is in progress. Please wait and do not reorder",
+      "captcha_submitted": "Security verification submitted. Fulfillment is continuing",
       "contact_support": "Manual review is required. Open an order support ticket below",
       "none": ""
     },
     "stageNotices": {
-      "credential_expired": "The previous short-lived authorization token expired. Please submit a new token.",
+      "credential_expired": "The previous short-lived authorization credential expired. Please submit a new one.",
+      "awaiting_captcha": "Security verification is in progress. Please wait and do not place a duplicate order.",
+      "captcha_submitted": "Security verification has been submitted and your subscription is still processing. Please wait and do not place a duplicate order.",
       "payment_unknown": "Payment outcome is awaiting authoritative verification. Do not treat this order as completed yet.",
       "manual_review": "This order requires manual verification. You can submit details in the after-sales section below."
     }

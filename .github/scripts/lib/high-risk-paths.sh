@@ -27,7 +27,7 @@ is_high_risk_path() {
       ;;
     # NeedToken 二开保护区
     internal/constants/constants.go | internal/app/bootstrap.go | internal/app/paid_fulfillment_service.go | internal/app/radar_notify_service.go | \
-      internal/shared/fulfillmentterms/terms.go | \
+      internal/shared/fulfillmentterms/* | \
       frontend/user/src/composables/usePayment.ts | \
       frontend/user/src/i18n/locales/en-US.json | \
       frontend/user/src/i18n/locales/zh-CN.json | \
