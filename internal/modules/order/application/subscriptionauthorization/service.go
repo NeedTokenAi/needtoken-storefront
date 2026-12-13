@@ -61,6 +61,7 @@ type Context struct {
 	OrderNo             string               `json:"order_no"`
 	SnapshotHash        string               `json:"snapshot_hash"`
 	Platform            string               `json:"authorization_platform"`
+	AuthorizationMode   string               `json:"authorization_mode,omitempty"`
 	Route               string               `json:"route"`
 	Plan                string               `json:"plan"`
 	Period              string               `json:"period"`
@@ -121,6 +122,7 @@ type Eligibility struct {
 	Eligible            bool                 `json:"eligible"`
 	Reason              string               `json:"reason"`
 	Platform            string               `json:"platform,omitempty"`
+	AuthorizationMode   string               `json:"authorization_mode,omitempty"`
 	Route               string               `json:"route,omitempty"`
 	Plan                string               `json:"plan,omitempty"`
 	Period              string               `json:"period,omitempty"`
@@ -204,14 +206,20 @@ func (s *Service) load(ctx context.Context, subject Subject) (OrderSnapshot, Con
 }
 
 // matchesAuthoritativeContext trusts Glue's authorization_platform as the
-// authoritative gate: external top-up orders open the buyer credential form
-// when Glue returns a matching supported platform (e.g. openai/xai) and stay
+// authoritative gate: external top-up orders open the buyer authorization flow
+// when Glue returns a matching supported platform (openai/xai/gemini) and stay
 // progress-only when Glue returns an empty platform.
 func matchesAuthoritativeContext(local OrderSnapshot, remote Context, terms fulfillmentterms.Terms) bool {
 	if remote.OrderID != local.UpstreamOrderID || remote.OrderNo != local.UpstreamOrderNo || !hash64.MatchString(remote.SnapshotHash) {
 		return false
 	}
 	if remote.Platform == "" || remote.Platform != terms.Platform {
+		return false
+	}
+	if remote.AuthorizationMode == "google_session_slot" && remote.Platform != "gemini" {
+		return false
+	}
+	if remote.Platform == "gemini" && remote.AuthorizationMode != "" && remote.AuthorizationMode != "google_session_slot" {
 		return false
 	}
 	return remote.Route == terms.Route && remote.Plan == terms.Plan && remote.Period == terms.Period
@@ -222,7 +230,7 @@ func isResubmittableStage(progress *FulfillmentProgress) bool {
 		return true
 	}
 	switch progress.Stage {
-	case "", "awaiting_authorization", "credential_expired":
+	case "", "awaiting_authorization", "awaiting_google_session", "credential_expired", "google_session_expired":
 		return !progress.AuthorizationSubmitted
 	default:
 		return false
@@ -286,6 +294,7 @@ func (s *Service) Eligibility(ctx context.Context, subject Subject) (Eligibility
 		Eligible:            eligible,
 		Reason:              reason,
 		Platform:            remote.Platform,
+		AuthorizationMode:   remote.AuthorizationMode,
 		Route:               remote.Route,
 		Plan:                remote.Plan,
 		Period:              remote.Period,

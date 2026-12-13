@@ -25,6 +25,8 @@ high_risk_cases=(
   "internal/modules/payment/service.go"
   "internal/modules/wallet/service.go"
   "internal/modules/order/service.go"
+  "internal/modules/order/application/subscriptionauthorization/service.go"
+  "internal/modules/order/application/subscriptionauthorization/service_test.go"
   "internal/modules/upstreamapi/handler.go"
   "internal/upstream/client.go"
   "internal/bootstrap/app.go"

@@ -261,6 +261,15 @@ func TestFulfillmentCheckoutAllowsOpenAIExtendedAndGrokPlansWithOnlinePaymentPro
 		{name: "xai xai_web auth required", platform: "xai", route: "xai_web", plan: "supergrok-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
 		{name: "third_party_topup auth required blocked when service disabled", platform: "xai", route: "third_party_topup", plan: "supergrok-monthly", period: "month", authReq: &requireTrue, authEnabled: false, wantAllow: false, wantOnline: false},
 		{name: "third_party_topup auth not required stays compatible", platform: "xai", route: "third_party_topup", plan: "supergrok-monthly", period: "month", authReq: &requireFalse, authEnabled: false, wantAllow: true, wantOnline: false},
+		{name: "gemini plus-monthly policy_routed auth required", platform: "gemini", route: "policy_routed", plan: "plus-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "gemini pro-monthly policy_routed auth required", platform: "gemini", route: "policy_routed", plan: "pro-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "gemini ultra-monthly third_party_topup auth required", platform: "gemini", route: "third_party_topup", plan: "ultra-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "gemini ultra-5x-yearly policy_routed auth required", platform: "gemini", route: "policy_routed", plan: "ultra-5x-yearly", period: "year", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "gemini ultra-20x-annual gemini_web auth required", platform: "gemini", route: "gemini_web", plan: "ultra-20x-annual", period: "year", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "gemini upgrade-annual policy_routed auth required", platform: "gemini", route: "policy_routed", plan: "upgrade-annual", period: "year", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "gemini upgrade-ultra third_party_topup auth required", platform: "gemini", route: "third_party_topup", plan: "upgrade-ultra", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "gemini auth required blocked when service disabled", platform: "gemini", route: "policy_routed", plan: "pro-monthly", period: "month", authReq: &requireTrue, authEnabled: false, wantAllow: false, wantOnline: false},
+		{name: "gemini auth not required stays compatible", platform: "gemini", route: "third_party_topup", plan: "pro-monthly", period: "month", authReq: &requireFalse, authEnabled: false, wantAllow: true, wantOnline: false},
 		{name: "unsupported claude auth required remains blocked", platform: "claude", route: "policy_routed", plan: "pro-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: false, wantOnline: false},
 	}
 
