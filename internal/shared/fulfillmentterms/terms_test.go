@@ -68,11 +68,53 @@ func TestSupportsAuthorizationGrokPlansAndAnnualVariants(t *testing.T) {
 		baseTerms("xai", "policy_routed", "supergrok-yearly", "day"),
 		baseTerms("xai", "policy_routed", "unknown-monthly", "month"),
 		baseTerms("claude", "policy_routed", "pro-monthly", "month"),
-		baseTerms("gemini", "policy_routed", "plus-monthly", "month"),
 		baseTerms("cursor", "policy_routed", "pro-monthly", "month"),
 	} {
 		if bad.SupportsAuthorization() {
 			t.Fatalf("expected unsupported terms to be rejected: %+v", bad)
+		}
+	}
+}
+
+func TestSupportsAuthorizationGeminiPlansAndVariants(t *testing.T) {
+	tiers := []string{"plus", "pro", "ultra", "ultra-5x", "ultra-20x"}
+	routes := []string{"policy_routed", "third_party_topup", "gemini_web"}
+
+	for _, route := range routes {
+		for _, tier := range tiers {
+			if !baseTerms("gemini", route, tier+"-monthly", "month").SupportsAuthorization() {
+				t.Fatalf("expected gemini %s %s-monthly to support authorization", route, tier)
+			}
+			for _, suffix := range []string{"-yearly", "-annual"} {
+				for _, period := range []string{"year", "month"} {
+					if !baseTerms("gemini", route, tier+suffix, period).SupportsAuthorization() {
+						t.Fatalf("expected gemini %s %s%s (period=%s) to support authorization", route, tier, suffix, period)
+					}
+				}
+			}
+		}
+		for _, upgradePlan := range []string{"upgrade-annual", "upgrade-ultra"} {
+			for _, period := range []string{"month", "year"} {
+				if !baseTerms("gemini", route, upgradePlan, period).SupportsAuthorization() {
+					t.Fatalf("expected gemini %s %s (period=%s) to support authorization", route, upgradePlan, period)
+				}
+			}
+		}
+	}
+
+	for _, bad := range []Terms{
+		baseTerms("gemini", "web_card", "pro-monthly", "month"),
+		baseTerms("gemini", "xai_web", "pro-monthly", "month"),
+		baseTerms("gemini", "apple_iap", "pro-monthly", "month"),
+		baseTerms("gemini", "policy_routed", "pro-monthly", "year"),
+		baseTerms("gemini", "policy_routed", "pro-yearly", "day"),
+		baseTerms("gemini", "policy_routed", "upgrade-annual", "day"),
+		baseTerms("gemini", "policy_routed", "upgrade-ultra", "week"),
+		baseTerms("gemini", "policy_routed", "upgrade-monthly", "month"),
+		baseTerms("gemini", "policy_routed", "business-monthly", "month"),
+	} {
+		if bad.SupportsAuthorization() {
+			t.Fatalf("expected invalid gemini terms to be rejected: %+v", bad)
 		}
 	}
 }

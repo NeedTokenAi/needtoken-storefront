@@ -519,3 +519,144 @@ func TestExternalChannelEmptyPlatformStaysProgressOnlyAndCaptchaStagesBlockReope
 		}
 	}
 }
+
+func TestGeminiGoogleSessionSlotEligibilityAndStageGuards(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name   string
+		route  string
+		plan   string
+		period string
+	}{
+		{name: "plus-monthly policy_routed", route: "policy_routed", plan: "plus-monthly", period: "month"},
+		{name: "pro-monthly policy_routed", route: "policy_routed", plan: "pro-monthly", period: "month"},
+		{name: "ultra-monthly third_party_topup", route: "third_party_topup", plan: "ultra-monthly", period: "month"},
+		{name: "ultra-5x-yearly gemini_web", route: "gemini_web", plan: "ultra-5x-yearly", period: "year"},
+		{name: "ultra-20x-annual policy_routed", route: "policy_routed", plan: "ultra-20x-annual", period: "year"},
+		{name: "upgrade-annual policy_routed", route: "policy_routed", plan: "upgrade-annual", period: "year"},
+		{name: "upgrade-ultra third_party_topup", route: "third_party_topup", plan: "upgrade-ultra", period: "month"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, d, b, _, _, _, subject := fixture(t, false)
+			terms := fulfillmentterms.Terms{
+				Version: 1, Platform: "gemini", Route: tc.route, RouteVersion: 1,
+				Plan: tc.plan, Period: tc.period, RenewalPolicy: "single_cycle", BudgetMinor: "2500", Currency: "USD",
+			}
+			raw, _ := json.Marshal(map[string]any{"kind": "recharge", "subscription_contract": terms})
+			d.snapshot.Contract = raw
+			b.remote = Context{
+				OrderID:           9,
+				OrderNo:           "UP-9",
+				SnapshotHash:      strings.Repeat("b", 64),
+				Platform:          "gemini",
+				AuthorizationMode: "google_session_slot",
+				Route:             tc.route,
+				Plan:              tc.plan,
+				Period:            tc.period,
+				FulfillmentProgress: &FulfillmentProgress{
+					Stage:                  "awaiting_google_session",
+					AuthorizationSubmitted: false,
+					NextAction:             "submit_google_session",
+				},
+			}
+
+			got, err := s.Eligibility(ctx, subject)
+			if err != nil || !got.Eligible || got.Platform != "gemini" || got.AuthorizationMode != "google_session_slot" ||
+				got.FulfillmentProgress == nil || got.FulfillmentProgress.Stage != "awaiting_google_session" {
+				t.Fatalf("expected gemini eligible in awaiting_google_session, got %+v err=%v", got, err)
+			}
+
+			opID := "auth_gemini_" + strings.ReplaceAll(tc.plan, "-", "_")
+			sess, err := s.Open(ctx, subject, SessionRequest{
+				OperationID:          opID,
+				ConsentPurchase:      true,
+				ConsentCancelRenewal: true,
+			})
+			if err != nil || sess.AuthorizationID != opID || len(b.assertions) != 1 || b.assertions[0].Platform != "gemini" {
+				t.Fatalf("expected gemini Open succeeded, got sess=%+v assertions=%+v err=%v", sess, b.assertions, err)
+			}
+
+			consent, err := s.Consent(ctx, opID, Signature{})
+			if err != nil || consent.Platform != "gemini" || consent.Plan != tc.plan {
+				t.Fatalf("expected gemini Consent succeeded, got %+v err=%v", consent, err)
+			}
+		})
+	}
+
+	// Stage guards: resubmittable vs blocked stages & mismatched authorization_mode
+	s, d, b, _, _, _, subject := fixture(t, false)
+	terms := fulfillmentterms.Terms{
+		Version: 1, Platform: "gemini", Route: "policy_routed", RouteVersion: 1,
+		Plan: "pro-monthly", Period: "month", RenewalPolicy: "single_cycle", BudgetMinor: "2500", Currency: "USD",
+	}
+	raw, _ := json.Marshal(map[string]any{"kind": "recharge", "subscription_contract": terms})
+	d.snapshot.Contract = raw
+
+	for _, stage := range []string{"awaiting_google_session", "awaiting_authorization", "credential_expired", "google_session_expired"} {
+		b.remote = Context{
+			OrderID:           9,
+			OrderNo:           "UP-9",
+			SnapshotHash:      strings.Repeat("b", 64),
+			Platform:          "gemini",
+			AuthorizationMode: "google_session_slot",
+			Route:             "policy_routed",
+			Plan:              "pro-monthly",
+			Period:            "month",
+			FulfillmentProgress: &FulfillmentProgress{
+				Stage:                  stage,
+				AuthorizationSubmitted: false,
+				NextAction:             "submit_google_session",
+			},
+		}
+		got, err := s.Eligibility(ctx, subject)
+		if err != nil || !got.Eligible || got.FulfillmentProgress == nil || got.FulfillmentProgress.Stage != stage {
+			t.Fatalf("expected %s to remain eligible for slot application, got %+v err=%v", stage, got, err)
+		}
+	}
+
+	for _, stage := range []string{"processing", "awaiting_3ds", "awaiting_region_confirm", "delivered"} {
+		b.remote = Context{
+			OrderID:           9,
+			OrderNo:           "UP-9",
+			SnapshotHash:      strings.Repeat("b", 64),
+			Platform:          "gemini",
+			AuthorizationMode: "google_session_slot",
+			Route:             "policy_routed",
+			Plan:              "pro-monthly",
+			Period:            "month",
+			FulfillmentProgress: &FulfillmentProgress{
+				Stage:                  stage,
+				AuthorizationSubmitted: true,
+				NextAction:             "wait",
+				Terminal:               stage == "delivered",
+			},
+		}
+		got, err := s.Eligibility(ctx, subject)
+		if err != nil || got.Eligible || got.Reason != stage || got.Platform != "gemini" ||
+			got.AuthorizationMode != "google_session_slot" || got.FulfillmentProgress == nil || got.FulfillmentProgress.Stage != stage {
+			t.Fatalf("expected %s non-eligible with progress preserved, got %+v err=%v", stage, got, err)
+		}
+		if _, err := s.Open(ctx, subject, SessionRequest{OperationID: "auth_block_" + stage, ConsentPurchase: true, ConsentCancelRenewal: true}); err != ordercontract.ErrAuthorizationConflict {
+			t.Fatalf("expected Open blocked during %s, got %v", stage, err)
+		}
+	}
+
+	// Mismatched authorization_mode must fail closed
+	b.remote.FulfillmentProgress = &FulfillmentProgress{Stage: "awaiting_google_session", AuthorizationSubmitted: false}
+	b.remote.AuthorizationMode = "unsupported_mode"
+	gotBadMode, err := s.Eligibility(ctx, subject)
+	if err != nil || gotBadMode.Eligible {
+		t.Fatalf("expected unsupported gemini authorization_mode rejected, got %+v err=%v", gotBadMode, err)
+	}
+
+	// Non-gemini order declaring google_session_slot must fail closed
+	sOpenAI, _, bOpenAI, _, _, _, subjectOpenAI := fixture(t, false)
+	bOpenAI.remote.AuthorizationMode = "google_session_slot"
+	gotCrossMode, err := sOpenAI.Eligibility(ctx, subjectOpenAI)
+	if err != nil || gotCrossMode.Eligible {
+		t.Fatalf("expected openai order with google_session_slot rejected, got %+v err=%v", gotCrossMode, err)
+	}
+}

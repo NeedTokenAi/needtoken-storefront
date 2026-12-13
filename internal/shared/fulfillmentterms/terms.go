@@ -84,6 +84,39 @@ func isAllowedGrokPlan(plan, period string) bool {
 	}
 }
 
+func isAllowedGeminiPlan(plan, period string) bool {
+	switch plan {
+	case "upgrade-annual", "upgrade-ultra":
+		return period == "month" || period == "year"
+	}
+	var tier string
+	switch {
+	case strings.HasSuffix(plan, "-monthly"):
+		if period != "month" {
+			return false
+		}
+		tier = strings.TrimSuffix(plan, "-monthly")
+	case strings.HasSuffix(plan, "-yearly"):
+		if period != "year" && period != "month" {
+			return false
+		}
+		tier = strings.TrimSuffix(plan, "-yearly")
+	case strings.HasSuffix(plan, "-annual"):
+		if period != "year" && period != "month" {
+			return false
+		}
+		tier = strings.TrimSuffix(plan, "-annual")
+	default:
+		return false
+	}
+	switch tier {
+	case "plus", "pro", "ultra", "ultra-5x", "ultra-20x":
+		return true
+	default:
+		return false
+	}
+}
+
 // SupportsAuthorization lists the subscription offers that may open the
 // buyer-credential authorization flow when Glue declares an authoritative
 // matching authorization platform.
@@ -104,6 +137,13 @@ func (t Terms) SupportsAuthorization() bool {
 		switch t.Route {
 		case "policy_routed", "third_party_topup", "xai_web":
 			return isAllowedGrokPlan(t.Plan, t.Period)
+		default:
+			return false
+		}
+	case "gemini":
+		switch t.Route {
+		case "policy_routed", "third_party_topup", "gemini_web":
+			return isAllowedGeminiPlan(t.Plan, t.Period)
 		default:
 			return false
 		}

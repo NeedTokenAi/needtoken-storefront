@@ -3,14 +3,30 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
+  GOOGLE_EXTENSION_PING_TYPE,
+  GOOGLE_EXTENSION_READY_TYPE,
   MAX_CREDENTIAL_BYTES,
+  MAX_GOOGLE_COOKIE_JSON_BYTES,
+  canSubmitAuthorizationStage,
+  createGoogleExtensionDetector,
   deriveSubscriptionProgressSteps,
   extractPlatformCredential,
+  fetchGoogleSessionStatus,
+  formatRemainingCountdown,
+  isAllowedGeminiPlan,
+  isGeminiAuthorizationPlatform,
   isGrokAuthorizationPlatform,
+  requestGoogleSessionSlot,
   requiresOnlinePayment,
   resolveFulfillmentStageNotice,
+  resolveGoogleExtensionPanelMode,
+  resolveGoogleSessionEndpoints,
+  sanitizeExtensionDownloadUrl,
   shouldPollFulfillmentOrder,
+  submitGoogleSessionCookies,
   supportsSubscriptionAuthorization,
+  syncGoogleSessionUrlParams,
+  validateGoogleCookieJson,
   validatePlatformCredential,
   validateSubscriptionSession,
 } from '../src/utils/subscriptionAuthorization.ts'
@@ -225,20 +241,447 @@ test('awaiting_captcha and captcha_submitted resolve gentle status notices acros
   }
 })
 
-test('supported OpenAI and Grok offers open the credential form while unsupported platforms and empty contexts stay closed', () => {
+test('supported OpenAI, Grok, and Gemini offers open authorization while unsupported platforms and empty contexts stay closed', () => {
   for (const route of ['web_card', 'policy_routed', 'third_party_topup']) {
     assert.equal(supportsSubscriptionAuthorization({ platform: 'openai', route }), true)
     assert.equal(supportsSubscriptionAuthorization({ platform: 'claude', route }), false)
-    assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route }), false)
+    assert.equal(supportsSubscriptionAuthorization({ platform: 'cursor', route }), false)
   }
   for (const route of ['policy_routed', 'third_party_topup', 'xai_web']) {
     assert.equal(supportsSubscriptionAuthorization({ platform: 'xai', route }), true)
   }
+  for (const route of ['policy_routed', 'third_party_topup', 'gemini_web']) {
+    assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route }), true)
+    assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route, authorization_mode: 'google_session_slot' }), true)
+    for (const tier of ['plus', 'pro', 'ultra', 'ultra-5x', 'ultra-20x']) {
+      assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route, plan: `${tier}-monthly`, period: 'month' }), true)
+      assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route, plan: `${tier}-yearly`, period: 'year' }), true)
+      assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route, plan: `${tier}-annual`, period: 'year' }), true)
+      assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route, plan: `${tier}-annual`, period: 'month' }), true)
+    }
+    assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route, plan: 'upgrade-annual', period: 'year' }), true)
+    assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route, plan: 'upgrade-ultra', period: 'month' }), true)
+  }
+  assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route: 'web_card', plan: 'pro-monthly', period: 'month' }), false)
+  assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route: 'xai_web', plan: 'pro-monthly', period: 'month' }), false)
+  assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route: 'policy_routed', plan: 'pro-monthly', period: 'year' }), false)
+  assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route: 'policy_routed', plan: 'unknown-monthly', period: 'month' }), false)
+  assert.equal(supportsSubscriptionAuthorization({ platform: 'gemini', route: 'policy_routed', authorization_mode: 'unsupported_mode' }), false)
+  assert.equal(isAllowedGeminiPlan('upgrade-annual', 'day'), false)
+  assert.equal(isGeminiAuthorizationPlatform('gemini'), true)
+  assert.equal(isGeminiAuthorizationPlatform({ platform: 'gemini' }), true)
+  assert.equal(isGeminiAuthorizationPlatform({ authorization_mode: 'google_session_slot' }), true)
+  assert.equal(isGeminiAuthorizationPlatform('openai'), false)
+
   assert.equal(supportsSubscriptionAuthorization({ platform: 'xai', route: 'web_card' }), false)
   assert.equal(supportsSubscriptionAuthorization({ platform: 'openai', route: 'xai_web' }), false)
   assert.equal(supportsSubscriptionAuthorization({ platform: 'openai', route: 'apple_iap' }), false)
   assert.equal(supportsSubscriptionAuthorization({ platform: '', route: 'policy_routed' }), false)
   assert.equal(supportsSubscriptionAuthorization({}), false)
+})
+
+test('Gemini session slot client calls white-label Glue endpoints and syncs/cleans URL ?s=&t= params', async () => {
+  const session = {
+    authorization_id: 'auth_gemini_1',
+    consent_ref: 'auth_gemini_1',
+    session_token: 'g'.repeat(43),
+    credential_url: 'https://glue.example.test/api/authorization/v1/credential',
+    expires_at: '2026-12-13T16:00:00Z',
+    execution_scope: 'inspection_only' as const,
+  }
+  const endpoints = resolveGoogleSessionEndpoints(session.credential_url)
+  assert.deepEqual(endpoints, {
+    origin: 'https://glue.example.test',
+    slotUrl: 'https://glue.example.test/api/authorization/v1/google-session/slot',
+    statusUrl: 'https://glue.example.test/api/authorization/v1/google-session/status',
+    cookiesUrl: 'https://glue.example.test/api/authorization/v1/google-session/cookies',
+  })
+  assert.equal(resolveGoogleSessionEndpoints('http://glue.example.test/api/authorization/v1/credential'), null)
+  assert.equal(resolveGoogleSessionEndpoints('https://glue.example.test/other'), null)
+
+  const calls: Array<{ url: string; init: RequestInit }> = []
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({ url, init: init ?? {} })
+    if (url.endsWith('/google-session/slot')) {
+      return new Response(JSON.stringify({
+        ok: true,
+        session_id: 'sess_12345',
+        session_token: 'st_abcdef',
+        expires_at: '2026-12-13T16:30:00Z',
+        has_session: false,
+        extension_download_url: 'https://downloads.example.test/ext.zip',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.endsWith('/google-session/status')) {
+      return new Response(JSON.stringify({
+        ok: true,
+        session_id: 'sess_12345',
+        has_session: true,
+        expired: false,
+        expires_at: '2026-12-13T16:30:00Z',
+        email_masked: 'u***@gmail.com',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.endsWith('/google-session/cookies')) {
+      return new Response(JSON.stringify({
+        ok: true,
+        has_session: true,
+        session_id: 'sess_12345',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response('{}', { status: 404 })
+  }) as typeof fetch
+
+  const slot = await requestGoogleSessionSlot(session, { forceNew: false, fetchImpl: mockFetch })
+  assert.deepEqual(slot, {
+    session_id: 'sess_12345',
+    session_token: 'st_abcdef',
+    expires_at: '2026-12-13T16:30:00Z',
+    has_session: false,
+    extension_download_url: 'https://downloads.example.test/ext.zip',
+  })
+  assert.equal(calls[0].url, 'https://glue.example.test/api/authorization/v1/google-session/slot')
+  assert.equal(calls[0].init.method, 'POST')
+  assert.equal(calls[0].init.credentials, 'omit')
+  assert.equal(calls[0].init.referrerPolicy, 'no-referrer')
+  assert.equal((calls[0].init.headers as Record<string, string>).Authorization, `Bearer ${session.session_token}`)
+  assert.equal(calls[0].init.body, JSON.stringify({ force_new: false }))
+
+  await requestGoogleSessionSlot(session, { forceNew: true, fetchImpl: mockFetch })
+  assert.equal(calls[1].init.body, JSON.stringify({ force_new: true }))
+
+  const status = await fetchGoogleSessionStatus(session, { fetchImpl: mockFetch })
+  assert.deepEqual(status, {
+    session_id: 'sess_12345',
+    has_session: true,
+    expired: false,
+    expires_at: '2026-12-13T16:30:00Z',
+    email_masked: 'u***@gmail.com',
+  })
+  assert.equal(calls[2].url, 'https://glue.example.test/api/authorization/v1/google-session/status')
+  assert.equal(calls[2].init.method, 'GET')
+  assert.equal(calls[2].init.credentials, 'omit')
+  assert.equal(calls[2].init.referrerPolicy, 'no-referrer')
+
+  const submitRes = await submitGoogleSessionCookies(session, 'sess_12345', [{ name: 'SID', value: 'v1' }], { fetchImpl: mockFetch })
+  assert.deepEqual(submitRes, { ok: true, has_session: true, session_id: 'sess_12345' })
+  assert.equal(calls[3].url, 'https://glue.example.test/api/authorization/v1/google-session/cookies')
+  assert.equal(calls[3].init.body, JSON.stringify({ session_id: 'sess_12345', cookies: [{ name: 'SID', value: 'v1' }] }))
+
+  // URL ?s=&t= silent sync via history.replaceState and cleanup on completion/leave
+  const replaced: Array<{ state: unknown; url: string }> = []
+  const fakeWin = {
+    location: { href: 'https://shop.example.test/orders/ORD-1?tab=detail#auth' },
+    history: {
+      state: { routerKey: 'k1' },
+      replaceState(data: unknown, _unused: string, url?: string | URL | null) {
+        const nextRel = String(url ?? '')
+        replaced.push({ state: data, url: nextRel })
+        fakeWin.location.href = `https://shop.example.test${nextRel}`
+      },
+    },
+  }
+  const written = syncGoogleSessionUrlParams({ session_id: slot.session_id, session_token: slot.session_token }, fakeWin)
+  assert.equal(written, '/orders/ORD-1?tab=detail&s=sess_12345&t=st_abcdef#auth')
+  assert.deepEqual(replaced[0], { state: { routerKey: 'k1' }, url: '/orders/ORD-1?tab=detail&s=sess_12345&t=st_abcdef#auth' })
+
+  const cleaned = syncGoogleSessionUrlParams(null, fakeWin)
+  assert.equal(cleaned, '/orders/ORD-1?tab=detail#auth')
+  assert.deepEqual(replaced[1], { state: { routerKey: 'k1' }, url: '/orders/ORD-1?tab=detail#auth' })
+
+  // Countdown formatting
+  assert.deepEqual(formatRemainingCountdown('2026-12-13T16:30:00Z', Date.parse('2026-12-13T16:00:00Z')), {
+    remainingMs: 30 * 60 * 1000,
+    expired: false,
+    formatted: '30:00',
+  })
+  assert.deepEqual(formatRemainingCountdown('2026-12-13T16:30:00Z', Date.parse('2026-12-13T16:30:01Z')), {
+    remainingMs: 0,
+    expired: true,
+    formatted: '00:00',
+  })
+})
+
+test('Gemini extension postMessage GP_EXT_PING/GP_EXT_READY detection and unconfigured download URL fallback', () => {
+  const listeners = new Set<(event: MessageEvent) => void>()
+  const posted: Array<{ message: unknown; targetOrigin: string }> = []
+  const fakeWin = {
+    addEventListener(_type: 'message', listener: (event: MessageEvent) => void) {
+      listeners.add(listener)
+    },
+    removeEventListener(_type: 'message', listener: (event: MessageEvent) => void) {
+      listeners.delete(listener)
+    },
+    postMessage(message: unknown, targetOrigin: string) {
+      posted.push({ message, targetOrigin })
+    },
+  }
+
+  let readyCount = 0
+  const detector = createGoogleExtensionDetector(() => { readyCount++ }, fakeWin)
+  detector.ping()
+  assert.deepEqual(posted, [{ message: { type: GOOGLE_EXTENSION_PING_TYPE }, targetOrigin: '*' }])
+
+  // Ignore cross-frame spoofed source or unrelated message types
+  for (const l of listeners) {
+    l({ source: {}, data: { type: GOOGLE_EXTENSION_READY_TYPE } } as unknown as MessageEvent)
+    l({ source: fakeWin, data: { type: 'OTHER_EVENT' } } as unknown as MessageEvent)
+  }
+  assert.equal(readyCount, 0)
+
+  // Accept same-window GP_EXT_READY receipt
+  for (const l of listeners) {
+    l({ source: fakeWin, data: { type: GOOGLE_EXTENSION_READY_TYPE } } as unknown as MessageEvent)
+  }
+  assert.equal(readyCount, 1)
+
+  detector.stop()
+  assert.equal(listeners.size, 0)
+
+  // Mode transitions & graceful degradation when extension_download_url is empty or unsafe
+  assert.deepEqual(resolveGoogleExtensionPanelMode('https://downloads.example.test/ext.zip', false), {
+    mode: 'extension_install',
+    defaultManualExpanded: false,
+  })
+  assert.deepEqual(resolveGoogleExtensionPanelMode('https://downloads.example.test/ext.zip', true), {
+    mode: 'extension_ready',
+    defaultManualExpanded: false,
+  })
+  assert.deepEqual(resolveGoogleExtensionPanelMode('', false), {
+    mode: 'manual_fallback',
+    defaultManualExpanded: true,
+  })
+  assert.deepEqual(resolveGoogleExtensionPanelMode('javascript:alert(1)', false), {
+    mode: 'manual_fallback',
+    defaultManualExpanded: true,
+  })
+  assert.equal(sanitizeExtensionDownloadUrl('http://insecure.example.test/ext.zip'), '')
+  assert.equal(sanitizeExtensionDownloadUrl('https://user:pass@downloads.example.test/ext.zip'), '')
+})
+
+test('Gemini Cookie JSON validation accepts valid non-empty arrays and enforces 256 KiB UTF-8 limit', () => {
+  const validPayload = JSON.stringify([
+    { name: 'SID', value: 'cookie_val_1', domain: '.google.com', path: '/', secure: true, httpOnly: true },
+    { name: 'HSID', value: 'cookie_val_2', domain: '.google.com' },
+  ])
+  const ok = validateGoogleCookieJson(`  ${validPayload}  `)
+  assert.equal(ok.ok, true)
+  if (ok.ok) {
+    assert.equal(ok.cookies.length, 2)
+    assert.equal(ok.cookies[0].name, 'SID')
+  }
+
+  for (const bad of [
+    '',
+    '   ',
+    '[]',
+    '{}',
+    '{"name":"SID","value":"123"}',
+    'not-json',
+    '[1, 2, 3]',
+    '[{}]',
+    '[{"name":"","value":"abc"}]',
+    '[{"name":"SID","value":123}]',
+    '[{"name":"SID","value":"bad\x00value"}]',
+  ]) {
+    const res = validateGoogleCookieJson(bad)
+    assert.deepEqual(res, {
+      ok: false,
+      reason: 'invalid',
+      errorKey: 'subscriptionAuthorization.gemini.invalidCookieJson',
+    }, `expected invalid cookie JSON rejected: ${bad}`)
+  }
+
+  // Exact 256 KiB boundary passes
+  const prefix = '[{"name":"SID","value":"'
+  const suffix = '"}]'
+  const exactValueLen = MAX_GOOGLE_COOKIE_JSON_BYTES - prefix.length - suffix.length
+  const exactJson = `${prefix}${'a'.repeat(exactValueLen)}${suffix}`
+  assert.equal(Buffer.byteLength(exactJson, 'utf8'), MAX_GOOGLE_COOKIE_JSON_BYTES)
+  assert.equal(validateGoogleCookieJson(exactJson).ok, true)
+
+  // Over 256 KiB ASCII rejected
+  const overAscii = `${prefix}${'a'.repeat(exactValueLen + 1)}${suffix}`
+  assert.deepEqual(validateGoogleCookieJson(overAscii), {
+    ok: false,
+    reason: 'too_large',
+    errorKey: 'subscriptionAuthorization.gemini.cookieTooLarge',
+  })
+
+  // UTF-8 multi-byte characters: char length < 256 KiB, byte length > 256 KiB
+  const multiByteValue = '测'.repeat(90000) // 90,000 chars, 270,000 bytes > 262,144
+  const overUtf8 = JSON.stringify([{ name: 'SID', value: multiByteValue }])
+  assert.ok(overUtf8.length < MAX_GOOGLE_COOKIE_JSON_BYTES)
+  assert.deepEqual(validateGoogleCookieJson(overUtf8), {
+    ok: false,
+    reason: 'too_large',
+    errorKey: 'subscriptionAuthorization.gemini.cookieTooLarge',
+  })
+})
+
+test('Gemini lifecycle stages, submit guards, tri-lingual copy, and strict domain/storage isolation', () => {
+  // Submit guards
+  assert.equal(canSubmitAuthorizationStage('awaiting_google_session'), true)
+  assert.equal(canSubmitAuthorizationStage('awaiting_authorization'), true)
+  assert.equal(canSubmitAuthorizationStage('credential_expired'), true)
+  assert.equal(canSubmitAuthorizationStage('google_session_expired'), true)
+  for (const blocked of ['processing', 'awaiting_3ds', 'awaiting_region_confirm', 'delivered', 'completed']) {
+    assert.equal(canSubmitAuthorizationStage(blocked), false, `stage ${blocked} must block reopening form`)
+  }
+
+  // Progress steps & polling
+  assert.deepEqual(
+    deriveSubscriptionProgressSteps('paid', false, {
+      stage: 'awaiting_google_session',
+      authorization_submitted: false,
+      next_action: 'submit_google_session',
+      terminal: false,
+    }).map(s => `${s.key}:${s.state}`),
+    ['paid:done', 'authorize:active', 'checkout:pending', 'verified:pending'],
+  )
+  for (const activeStage of ['processing', 'awaiting_3ds', 'awaiting_region_confirm'] as const) {
+    assert.deepEqual(
+      deriveSubscriptionProgressSteps('processing', false, {
+        stage: activeStage,
+        authorization_submitted: true,
+        next_action: 'wait',
+        terminal: false,
+      }).map(s => `${s.key}:${s.state}`),
+      ['paid:done', 'authorize:done', 'checkout:active', 'verified:pending'],
+    )
+    assert.equal(
+      shouldPollFulfillmentOrder('processing', {
+        stage: activeStage,
+        authorization_submitted: true,
+        next_action: 'wait',
+        terminal: false,
+      }),
+      true,
+    )
+  }
+  assert.deepEqual(
+    deriveSubscriptionProgressSteps('processing', true, {
+      stage: 'delivered',
+      authorization_submitted: true,
+      next_action: 'none',
+      terminal: true,
+    }).map(s => `${s.key}:${s.state}`),
+    ['paid:done', 'authorize:done', 'checkout:done', 'verified:done'],
+  )
+  assert.equal(
+    shouldPollFulfillmentOrder('processing', {
+      stage: 'delivered',
+      authorization_submitted: true,
+      next_action: 'none',
+      terminal: false,
+    }),
+    false,
+  )
+
+  // Stage notices across all Gemini stages
+  assert.deepEqual(resolveFulfillmentStageNotice('awaiting_google_session'), {
+    stage: 'awaiting_google_session',
+    tone: 'info',
+    messageKey: 'subscriptionAuthorization.stageNotices.awaiting_google_session',
+  })
+  assert.deepEqual(resolveFulfillmentStageNotice('processing'), {
+    stage: 'processing',
+    tone: 'info',
+    messageKey: 'subscriptionAuthorization.stageNotices.processing',
+  })
+  assert.deepEqual(resolveFulfillmentStageNotice('awaiting_3ds'), {
+    stage: 'awaiting_3ds',
+    tone: 'info',
+    messageKey: 'subscriptionAuthorization.stageNotices.awaiting_3ds',
+  })
+  assert.deepEqual(resolveFulfillmentStageNotice('awaiting_region_confirm'), {
+    stage: 'awaiting_region_confirm',
+    tone: 'warning',
+    messageKey: 'subscriptionAuthorization.stageNotices.awaiting_region_confirm',
+  })
+  assert.deepEqual(resolveFulfillmentStageNotice('delivered'), {
+    stage: 'delivered',
+    tone: 'success',
+    messageKey: 'subscriptionAuthorization.stageNotices.delivered',
+  })
+
+  // Tri-lingual locale completeness & zero upstream URL exposure
+  const requiredGeminiKeys = [
+    'title',
+    'guideTitle',
+    'guideBody',
+    'consent',
+    'startSlot',
+    'startingSlot',
+    'reapplySlot',
+    'reapplyingSlot',
+    'slotActiveLabel',
+    'slotCountdown',
+    'slotPollingHint',
+    'slotExpiredNotice',
+    'slotFailed',
+    'extensionConnectedBadge',
+    'extensionConnectedHint',
+    'extensionGuideTitle',
+    'extensionGuideSteps',
+    'extensionDownloadButton',
+    'extensionRecheckButton',
+    'manualFallbackTitle',
+    'manualFallbackIntro',
+    'manualFallbackDefaultNotice',
+    'cookieLabel',
+    'cookiePlaceholder',
+    'submitCookies',
+    'submittingCookies',
+    'invalidCookieJson',
+    'cookieTooLarge',
+    'cookieSubmitFailed',
+    'sessionReceivedWithEmail',
+    'sessionReceived',
+  ]
+  const requiredStages = ['awaiting_google_session', 'processing', 'awaiting_3ds', 'awaiting_region_confirm', 'delivered']
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US']) {
+    const raw = readFileSync(resolve(import.meta.dirname, `../src/i18n/locales/${locale}.json`), 'utf8')
+    const data = JSON.parse(raw).subscriptionAuthorization
+    for (const key of requiredGeminiKeys) {
+      const value: string = data.gemini?.[key]
+      assert.ok(value && value.length > 0, `${locale} missing gemini.${key}`)
+      assert.equal(/https?:\/\//i.test(value), false, `${locale} gemini.${key} must not expose URLs`)
+    }
+    for (const stage of requiredStages) {
+      const stageLabel: string = data.stages?.[stage]
+      const notice: string = data.stageNotices?.[stage]
+      assert.ok(stageLabel && stageLabel.length > 0, `${locale} missing stages.${stage}`)
+      assert.ok(notice && notice.length > 0, `${locale} missing stageNotices.${stage}`)
+      assert.equal(/https?:\/\//i.test(notice), false, `${locale} stageNotices.${stage} must not expose URLs`)
+    }
+  }
+
+  const zhCN = JSON.parse(readFileSync(resolve(import.meta.dirname, '../src/i18n/locales/zh-CN.json'), 'utf8')).subscriptionAuthorization
+  assert.match(zhCN.stageNotices.awaiting_google_session, /Google 会话推送/)
+  assert.match(zhCN.stageNotices.processing, /绑卡与开通订阅/)
+  assert.match(zhCN.stageNotices.awaiting_3ds, /3DS 验证/)
+  assert.match(zhCN.stageNotices.awaiting_3ds, /无需重复下单/)
+  assert.match(zhCN.stageNotices.awaiting_region_confirm, /地区校验/)
+  assert.match(zhCN.stageNotices.delivered, /关闭自动续费/)
+
+  // Source-level security & white-label guardrails
+  const panelSource = readFileSync(resolve(import.meta.dirname, '../src/components/SubscriptionAuthorizationPanel.vue'), 'utf8')
+  const utilSource = readFileSync(resolve(import.meta.dirname, '../src/utils/subscriptionAuthorization.ts'), 'utf8')
+  for (const [name, src] of [
+    ['SubscriptionAuthorizationPanel.vue', panelSource],
+    ['subscriptionAuthorization.ts', utilSource],
+  ] as const) {
+    for (const forbidden of ['localStorage', 'sessionStorage', 'document.cookie', 'console.log', 'console.error', 'console.warn']) {
+      assert.equal(src.includes(forbidden), false, `${name} must not contain ${forbidden}`)
+    }
+    // Only chatgpt.com/api/auth/session is permitted as a hardcoded https:// URL in these files
+    const urls = src.match(/https?:\/\/[^\s'"`<>]+/gi) ?? []
+    for (const u of urls) {
+      assert.equal(u, 'https://chatgpt.com/api/auth/session', `${name} must not hardcode unexpected URL: ${u}`)
+    }
+  }
 })
 
 test('online-only items disable the wallet on preview and split-order retry', () => {
