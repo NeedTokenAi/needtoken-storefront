@@ -8,12 +8,15 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
+	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	orderstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
+	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
@@ -553,18 +556,62 @@ func (legacyProductMappingModel) TableName() string {
 	return "product_mappings"
 }
 
+func seedProductMappingMigrationParentRows(t *testing.T, db *gorm.DB, slug string) (connID uint, prodID uint) {
+	t.Helper()
+	if err := db.AutoMigrate(
+		&categorydomain.Category{},
+		&productdomain.Product{},
+		&siteconnectiondomain.Connection{},
+	); err != nil {
+		t.Fatalf("migrate parent tables: %v", err)
+	}
+	cat := &categorydomain.Category{
+		Slug:     slug + "-cat",
+		NameJSON: jsonmap.JSON{"zh-CN": "测试分类"},
+		IsActive: true,
+	}
+	if err := db.Create(cat).Error; err != nil {
+		t.Fatalf("seed category: %v", err)
+	}
+	prod := &productdomain.Product{
+		CategoryID:      cat.ID,
+		Slug:            slug + "-prod",
+		TitleJSON:       jsonmap.JSON{"zh-CN": "测试商品"},
+		PriceAmount:     money.FromDecimal(decimal.NewFromInt(10)),
+		PurchaseType:    constants.ProductPurchaseMember,
+		FulfillmentType: constants.FulfillmentTypeManual,
+		IsActive:        true,
+	}
+	if err := db.Create(prod).Error; err != nil {
+		t.Fatalf("seed product: %v", err)
+	}
+	conn := &siteconnectiondomain.Connection{
+		Name:      slug + "-conn",
+		BaseURL:   "https://glue.example.test",
+		ApiKey:    "k",
+		ApiSecret: "s",
+		Protocol:  constants.ConnectionProtocolDujiaoNext,
+		Status:    constants.ConnectionStatusActive,
+	}
+	if err := db.Create(conn).Error; err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+	return conn.ID, prod.ID
+}
+
 func verifyProductMappingActiveUniqueIndexMigration(t *testing.T, dialect string, openDB func(label string) *gorm.DB) {
 	t.Helper()
 
 	t.Run(dialect+"_upgrade_from_legacy_unique_index", func(t *testing.T) {
 		db := openDB("upgrade")
+		connID, prodID := seedProductMappingMigrationParentRows(t, db, "upgrade")
 		if err := db.AutoMigrate(&legacyProductMappingModel{}); err != nil {
 			t.Fatalf("migrate legacy schema: %v", err)
 		}
 		deletedAt := time.Now().UTC()
 		if err := db.Create(&legacyProductMappingModel{
-			ConnectionID:      1,
-			LocalProductID:    42,
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
 			UpstreamProductID: 1001,
 			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
 			IsActive:          true,
@@ -573,8 +620,8 @@ func verifyProductMappingActiveUniqueIndexMigration(t *testing.T, dialect string
 			t.Fatalf("seed soft-deleted legacy mapping: %v", err)
 		}
 		if err := db.Create(&mappingdomain.Mapping{
-			ConnectionID:      1,
-			LocalProductID:    42,
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
 			UpstreamProductID: 1002,
 			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
 			IsActive:          true,
@@ -597,8 +644,8 @@ func verifyProductMappingActiveUniqueIndexMigration(t *testing.T, dialect string
 		}
 
 		if err := db.Create(&mappingdomain.Mapping{
-			ConnectionID:      1,
-			LocalProductID:    42,
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
 			UpstreamProductID: 1002,
 			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
 			IsActive:          true,
@@ -606,8 +653,8 @@ func verifyProductMappingActiveUniqueIndexMigration(t *testing.T, dialect string
 			t.Fatalf("expected insert after soft-delete to succeed post-migration: %v", err)
 		}
 		if err := db.Create(&mappingdomain.Mapping{
-			ConnectionID:      1,
-			LocalProductID:    42,
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
 			UpstreamProductID: 1003,
 			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
 			IsActive:          true,
@@ -618,6 +665,7 @@ func verifyProductMappingActiveUniqueIndexMigration(t *testing.T, dialect string
 
 	t.Run(dialect+"_fresh_install", func(t *testing.T) {
 		db := openDB("fresh")
+		connID, prodID := seedProductMappingMigrationParentRows(t, db, "fresh")
 		gormdb.DB = db
 		if err := db.AutoMigrate(&mappingdomain.Mapping{}); err != nil {
 			t.Fatalf("fresh auto migrate: %v", err)
@@ -627,8 +675,8 @@ func verifyProductMappingActiveUniqueIndexMigration(t *testing.T, dialect string
 		}
 		deletedAt := time.Now().UTC()
 		if err := db.Create(&mappingdomain.Mapping{
-			ConnectionID:      2,
-			LocalProductID:    77,
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
 			UpstreamProductID: 2001,
 			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
 			IsActive:          true,
@@ -637,8 +685,8 @@ func verifyProductMappingActiveUniqueIndexMigration(t *testing.T, dialect string
 			t.Fatalf("seed soft-deleted mapping: %v", err)
 		}
 		if err := db.Create(&mappingdomain.Mapping{
-			ConnectionID:      2,
-			LocalProductID:    77,
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
 			UpstreamProductID: 2002,
 			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
 			IsActive:          true,
@@ -646,8 +694,8 @@ func verifyProductMappingActiveUniqueIndexMigration(t *testing.T, dialect string
 			t.Fatalf("fresh install must allow re-creating mapping after soft delete: %v", err)
 		}
 		if err := db.Create(&mappingdomain.Mapping{
-			ConnectionID:      2,
-			LocalProductID:    77,
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
 			UpstreamProductID: 2003,
 			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
 			IsActive:          true,
