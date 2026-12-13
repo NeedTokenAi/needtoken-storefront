@@ -11,12 +11,14 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	mappingcontract "github.com/dujiao-next/internal/modules/catalog/mapping/contract"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
+	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	"github.com/dujiao-next/internal/shared/fulfillmentterms"
 	"github.com/dujiao-next/internal/upstream"
 )
 
 // 文件组织约定:
 //   service.go       — 端口/错误/装配 + 基础查询与 CRUD
+//   bind.go          — 原地无损绑定 / 解绑 / 单品快速同步
 //   import.go        — 单品导入 + 上游元数据列表 + 图片下载
 //   batch_import.go  — 批量导入与上游分类自动创建
 //   sync.go          — 同步流程（单品 / 全量库存 / 下单前兜底）
@@ -46,6 +48,7 @@ type Service struct {
 	transactions    mappingcontract.UnitOfWork
 	categoryCreator mappingcontract.CategoryCreator
 	settings        mappingcontract.SettingsProvider
+	cardSecretStock mappingcontract.CardSecretStockReader
 
 	orderAuthorizationEnabled bool
 }
@@ -74,6 +77,24 @@ func (s *Service) SetCategoryCreator(creator mappingcontract.CategoryCreator) {
 // SetSettings 注入设置端口（用于读取上游同步动态配置）。
 func (s *Service) SetSettings(settings mappingcontract.SettingsProvider) {
 	s.settings = settings
+}
+
+// SetCardSecretStock 注入卡密库存读取端口（用于原地绑定前的未使用卡密守卫检查）。
+func (s *Service) SetCardSecretStock(reader mappingcontract.CardSecretStockReader) {
+	s.cardSecretStock = reader
+}
+
+func clearSKUUpstreamTerms(sku *productdomain.ProductSKU) {
+	if sku == nil {
+		return
+	}
+	sku.EntitlementContractJSON = nil
+	sku.EntitlementContractHash = ""
+	sku.RequiresReservation = false
+	sku.ReservationPolicyKnown = false
+	sku.ReservationContractJSON = nil
+	sku.ReservationConnectionID = 0
+	sku.ReservationUpstreamSKUID = 0
 }
 
 // GetByID 获取映射详情
@@ -114,8 +135,18 @@ func (s *Service) Delete(id uint) error {
 		return err
 	}
 
-	// 还原本地商品状态：取消映射标记、交付类型改回 manual、自动下架
+	// 还原本地商品状态：取消映射标记、交付类型改回 manual、自动下架，并彻底清空 SKU 上的上游契约与预留字段
 	if mapping.LocalProductID > 0 {
+		if s.skus != nil {
+			if localSKUs, listErr := s.skus.ListByProduct(mapping.LocalProductID, false); listErr == nil {
+				for i := range localSKUs {
+					clearSKUUpstreamTerms(&localSKUs[i])
+					if err := s.skus.Update(&localSKUs[i]); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		localProduct, err := s.products.GetByID(strconv.FormatUint(uint64(mapping.LocalProductID), 10))
 		if err == nil && localProduct != nil {
 			localProduct.IsMapped = false
@@ -295,6 +326,12 @@ func (s *Service) CheckFulfillmentCheckout(localSKUID uint, kind, hash string) (
 		switch terms.Route {
 		case "third_party_topup":
 			return false, nil
+		case "gemini_web", "xai_web", "claude_web", "cursor_web":
+			// 非 OpenAI 平台自研网页通道默认通过下单表单收集目标账号，无需 OpenAI 专属授权会话；
+			// 若上游显式声明需要授权，再进入下方授权门禁校验。
+			if product.OrderAuthorizationRequired == nil || !*product.OrderAuthorizationRequired {
+				return false, nil
+			}
 		case "policy_routed":
 			if product.OrderAuthorizationRequired == nil {
 				return false, unavailable

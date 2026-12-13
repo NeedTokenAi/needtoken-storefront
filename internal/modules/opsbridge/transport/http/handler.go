@@ -348,6 +348,79 @@ func (h *Handler) BatchDeleteProducts(c *gin.Context) {
 	response.Success(c, result)
 }
 
+func (h *Handler) BindProductUpstream(c *gin.Context) {
+	if h.bridge == nil {
+		fail(c, opscontract.ErrNotConfigured)
+		return
+	}
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || productID == 0 {
+		fail(c, opscontract.ErrInvalidInput)
+		return
+	}
+	var req opscontract.BindProductUpstreamInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, opscontract.ErrInvalidInput)
+		return
+	}
+	result, err := h.bridge.BindProductUpstream(uint(productID), req)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+func (h *Handler) UnbindProductUpstream(c *gin.Context) {
+	if h.bridge == nil {
+		fail(c, opscontract.ErrNotConfigured)
+		return
+	}
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || productID == 0 {
+		fail(c, opscontract.ErrInvalidInput)
+		return
+	}
+	var req opscontract.UnbindProductUpstreamInput
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, opscontract.ErrInvalidInput)
+			return
+		}
+	}
+	result, err := h.bridge.UnbindProductUpstream(uint(productID), req)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+func (h *Handler) SyncProductUpstream(c *gin.Context) {
+	if h.bridge == nil {
+		fail(c, opscontract.ErrNotConfigured)
+		return
+	}
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || productID == 0 {
+		fail(c, opscontract.ErrInvalidInput)
+		return
+	}
+	var req opscontract.SyncProductUpstreamInput
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, opscontract.ErrInvalidInput)
+			return
+		}
+	}
+	result, err := h.bridge.SyncProductUpstream(uint(productID), req)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
 func (h *Handler) CreateSKU(c *gin.Context) {
 	if h.bridge == nil {
 		fail(c, opscontract.ErrNotConfigured)
@@ -974,14 +1047,43 @@ func (h *Handler) SetRadarSubscriberExclusion(c *gin.Context) {
 
 func fail(c *gin.Context, err error) {
 	locale := i18n.ResolveLocale(c)
+	var invalidErr *opscontract.InvalidInputError
 	var conflictErr *opscontract.ConflictError
 	switch {
+	case errors.As(err, &invalidErr):
+		msg := strings.TrimSpace(invalidErr.Message)
+		if msg == "" {
+			msg = i18n.T(locale, "error.bad_request")
+		}
+		if len(invalidErr.Details) > 0 || strings.TrimSpace(invalidErr.Code) != "" {
+			c.JSON(http.StatusBadRequest, response.ChannelResponse{
+				StatusCode: response.CodeBadRequest,
+				Msg:        msg,
+				ErrorCode:  strings.TrimSpace(invalidErr.Code),
+				Data:       invalidErr.Details,
+			})
+			return
+		}
+		response.ErrorWithHTTPStatus(c, http.StatusBadRequest, response.CodeBadRequest, msg)
 	case errors.Is(err, opscontract.ErrInvalidInput):
 		response.ErrorWithHTTPStatus(c, http.StatusBadRequest, response.CodeBadRequest, i18n.T(locale, "error.bad_request"))
 	case errors.Is(err, opscontract.ErrNotFound):
 		response.ErrorWithHTTPStatus(c, http.StatusNotFound, response.CodeNotFound, i18n.T(locale, "error.not_found"))
 	case errors.As(err, &conflictErr):
-		response.ChannelError(c, http.StatusConflict, response.CodeBadRequest, conflictErr.Code, conflictErr.Code)
+		msg := strings.TrimSpace(conflictErr.Message)
+		if msg == "" {
+			msg = conflictErr.Code
+		}
+		if len(conflictErr.Details) > 0 {
+			c.JSON(http.StatusConflict, response.ChannelResponse{
+				StatusCode: response.CodeBadRequest,
+				Msg:        msg,
+				ErrorCode:  conflictErr.Code,
+				Data:       conflictErr.Details,
+			})
+			return
+		}
+		response.ChannelError(c, http.StatusConflict, response.CodeBadRequest, msg, conflictErr.Code)
 	case errors.Is(err, opscontract.ErrConflict):
 		response.ErrorWithHTTPStatus(c, http.StatusConflict, response.CodeBadRequest, i18n.T(locale, "error.bad_request"))
 	default:

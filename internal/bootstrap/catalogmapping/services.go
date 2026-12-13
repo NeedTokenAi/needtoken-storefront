@@ -118,3 +118,34 @@ func (unit *unitOfWork) WithinTransaction(fn func(mappingcontract.ImportReposito
 		})
 	})
 }
+
+func (unit *unitOfWork) WithinBindTransaction(fn func(mappingcontract.BindRepositories) error) error {
+	if fn == nil {
+		return nil
+	}
+	if unit == nil || unit.products == nil {
+		return errors.New("product transaction repository is nil")
+	}
+	return unit.products.Transaction(func(tx *gorm.DB) error {
+		var skus mappingcontract.BindTxSKURepository
+		if unit.skus != nil {
+			skus = unit.skus.BindTx(tx)
+		}
+		var mappings mappingcontract.BindTxMappingRepository
+		if unit.mappings != nil {
+			mappings = unit.mappings.BindTx(tx)
+		}
+		var skuMappings mappingcontract.BindTxSKUMappingRepository
+		if unit.skuMappings != nil {
+			skuMappings = unit.skuMappings.BindTx(tx)
+		}
+		return fn(mappingcontract.BindRepositories{
+			Products:    unit.products.BindTx(tx),
+			SKUs:        skus,
+			Mappings:    mappings,
+			SKUMappings: skuMappings,
+		})
+	})
+}
+
+var _ mappingcontract.BindUnitOfWork = (*unitOfWork)(nil)

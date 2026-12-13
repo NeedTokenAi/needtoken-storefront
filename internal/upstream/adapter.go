@@ -46,6 +46,27 @@ type ListProductsOpts struct {
 	IncludeInactive bool // 是否包含已下架商品（用于下游识别上游下架/删除）
 }
 
+// GetProductOpts 单个商品查询选项。
+type GetProductOpts struct {
+	IncludeInactive bool // 是否允许返回上游未启用/草稿态商品
+}
+
+// ProductDetailOptionsAdapter 是支持携带查询选项拉取单个商品的可选适配器接口。
+type ProductDetailOptionsAdapter interface {
+	GetProductWithOpts(ctx context.Context, productID uint, opts GetProductOpts) (*UpstreamProduct, error)
+}
+
+// GetProductWithOpts 优先调用支持查询选项的适配器接口，对旧实现/测试替身向后兼容回退到 GetProduct。
+func GetProductWithOpts(ctx context.Context, adapter Adapter, productID uint, opts GetProductOpts) (*UpstreamProduct, error) {
+	if adapter == nil {
+		return nil, errors.New("upstream adapter is nil")
+	}
+	if optAdapter, ok := adapter.(ProductDetailOptionsAdapter); ok {
+		return optAdapter.GetProductWithOpts(ctx, productID, opts)
+	}
+	return adapter.GetProduct(ctx, productID)
+}
+
 // ProductListResult 商品列表结果
 type ProductListResult struct {
 	Total int               `json:"total"`

@@ -88,6 +88,7 @@ func (c *Container) initIntegrationServices() {
 	c.ProductMappingService = productMappingService
 	c.ProductMappingService.SetCategoryCreator(c.CategoryService)
 	c.ProductMappingService.SetSettings(c.SettingService)
+	c.ProductMappingService.SetCardSecretStock(c.CardSecretRepo)
 	c.ProductMappingService.SetOrderAuthorizationEnabled(c.OrderAuthorizationConfig().Enabled)
 	c.SiteConnectionService.SetMarkupReapplier(c.ProductMappingService)
 	c.OrderService.SetProductMappingService(c.ProductMappingService)

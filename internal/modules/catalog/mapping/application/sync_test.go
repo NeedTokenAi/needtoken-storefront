@@ -324,3 +324,107 @@ func TestUpstreamCategoryParentsRejectsUnsupportedUpstream(t *testing.T) {
 		t.Fatal("expected ok=false when upstream does not support categories")
 	}
 }
+
+type activeAssetSyncProductRepo struct {
+	mappingcontract.ProductRepository
+	product *productdomain.Product
+}
+
+func (r *activeAssetSyncProductRepo) GetByID(string) (*productdomain.Product, error) {
+	return r.product, nil
+}
+func (r *activeAssetSyncProductRepo) Update(item *productdomain.Product) error {
+	r.product = item
+	return nil
+}
+
+type statefulSKUMappingRepo struct {
+	mappingcontract.SKUMappingRepository
+	rows []mappingdomain.SKUMapping
+}
+
+func (r *statefulSKUMappingRepo) ListByProductMapping(uint) ([]mappingdomain.SKUMapping, error) {
+	return r.rows, nil
+}
+func (r *statefulSKUMappingRepo) Update(item *mappingdomain.SKUMapping) error {
+	for i := range r.rows {
+		if r.rows[i].LocalSKUID == item.LocalSKUID {
+			r.rows[i] = *item
+		}
+	}
+	return nil
+}
+
+func TestSyncProductKeepsZeroStockAssetActiveAndPreservesPriceWhenAutoSyncDisabled(t *testing.T) {
+	conn := &siteconnectiondomain.Connection{
+		ID:                 2,
+		ExchangeRate:       decimal.NewFromInt(7),
+		PriceMarkupPercent: decimal.NewFromInt(20),
+		AutoSyncPrice:      false,
+		PriceRoundingMode:  "none",
+	}
+	mapping := &mappingdomain.Mapping{ID: 1, ConnectionID: 2, LocalProductID: 10, UpstreamProductID: 3000001, IsActive: true}
+	localProd := &productdomain.Product{
+		ID:          10,
+		PriceAmount: money.FromDecimal(decimal.NewFromInt(188)),
+		IsActive:    true,
+	}
+	localSKU := &productdomain.ProductSKU{
+		ID:              101,
+		ProductID:       10,
+		PriceAmount:     money.FromDecimal(decimal.NewFromInt(188)),
+		CostPriceAmount: money.FromDecimal(decimal.NewFromInt(100)),
+		IsActive:        true,
+	}
+	upProd := &upstream.UpstreamProduct{
+		ID:                        3000001,
+		IsActive:                  true,
+		PriceAmount:               "10.00",
+		ReservationPolicyDeclared: true,
+		EntitlementContract:       jsonmap.ExactJSON{"kind": "asset"},
+		EntitlementContractHash:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		SKUs: []upstream.UpstreamSKU{{
+			ID:                        3000001,
+			SKUCode:                   "ASSET-1",
+			PriceAmount:               "10.00",
+			StockQuantity:             0,
+			IsActive:                  true,
+			ReservationPolicyDeclared: true,
+		}},
+	}
+	skuRepo := &reservationSKURepo{rows: map[uint]*productdomain.ProductSKU{101: localSKU}}
+	skuMapRepo := &statefulSKUMappingRepo{rows: []mappingdomain.SKUMapping{{ProductMappingID: 1, LocalSKUID: 101, UpstreamSKUID: 3000001, UpstreamStock: 5, UpstreamIsActive: true}}}
+	prodRepo := &activeAssetSyncProductRepo{product: localProd}
+
+	svc := &Service{
+		mappings:    &recordingMappingRepo{mapping: mapping},
+		connections: staticConnectionProvider{conn: conn, adapter: &parentCategoryAdapter{product: upProd}},
+		products:    prodRepo,
+		skus:        skuRepo,
+		skuMappings: skuMapRepo,
+	}
+
+	if err := svc.SyncProduct(1); err != nil {
+		t.Fatalf("SyncProduct failed: %v", err)
+	}
+	if !prodRepo.product.IsActive || !skuRepo.rows[101].IsActive {
+		t.Fatalf("0-stock active asset must stay active (sold out): product=%v sku=%v", prodRepo.product.IsActive, skuRepo.rows[101].IsActive)
+	}
+	if skuMapRepo.rows[0].UpstreamStock != 0 || !skuMapRepo.rows[0].UpstreamIsActive {
+		t.Fatalf("expected sku mapping stock=0 active=true, got %+v", skuMapRepo.rows[0])
+	}
+	if skuRepo.rows[101].PriceAmount.String() != "188.00" || prodRepo.product.PriceAmount.String() != "188.00" {
+		t.Fatalf("auto_sync_price=false must never overwrite local price: sku=%s prod=%s", skuRepo.rows[101].PriceAmount.String(), prodRepo.product.PriceAmount.String())
+	}
+
+	// 批量同步路径 syncProductFromData 同样保护 0 库存成品与锁价
+	upProd.SKUs[0].IsActive = false // 即便旧版上游返回 sku.IsActive=false 的 0 库存成品也应保活
+	now := time.Now()
+	svc.syncProductFromData(mapping, conn, upProd, &now, nil, true)
+	if !prodRepo.product.IsActive || !skuRepo.rows[101].IsActive || !skuMapRepo.rows[0].UpstreamIsActive {
+		t.Fatalf("syncProductFromData must keep 0-stock active asset active: prod=%v sku=%v sm=%+v", prodRepo.product.IsActive, skuRepo.rows[101].IsActive, skuMapRepo.rows[0])
+	}
+	if skuRepo.rows[101].PriceAmount.String() != "188.00" {
+		t.Fatalf("syncProductFromData must not overwrite price when auto_sync_price=false, got %s", skuRepo.rows[101].PriceAmount.String())
+	}
+}

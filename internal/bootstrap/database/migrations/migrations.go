@@ -12,6 +12,7 @@ import (
 	externalidentitydomain "github.com/dujiao-next/internal/modules/identity/externalidentity/domain"
 
 	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
+	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
@@ -40,6 +41,9 @@ const (
 	procurementOrderForeignKeyConstraint            = "fk_procurement_orders_local_order"
 	supersededProcurementOrderForeignKeyConstraint  = "fk_procurement_orders_local_order_reference"
 	userOAuthIdentityUserProviderUniqueIndex        = "idx_user_oauth_identity_user_provider"
+	legacyProductMappingLocalProductUniqueIndex     = "idx_product_mappings_local_product_id"
+	legacyProductMappingLocalProductUniqueConst     = "uni_product_mappings_local_product_id"
+	activeProductMappingLocalProductUniqueIndex     = "idx_product_mappings_local_product_id_active"
 )
 
 type userOAuthIdentityUserProviderIndexSchema struct {
@@ -490,6 +494,37 @@ func migrateCartSKUUniqueIndex() error {
 		}
 	}
 	return nil
+}
+
+// ensureProductMappingActiveUniqueIndex 将 product_mappings.local_product_id 的全表唯一索引
+// 迁移为兼容软删除的部分唯一索引（WHERE deleted_at IS NULL），同时兼容 PostgreSQL 与 SQLite。
+func ensureProductMappingActiveUniqueIndex() error {
+	if gormdb.DB == nil {
+		return errors.New("database is not initialized")
+	}
+	migrator := gormdb.DB.Migrator()
+	droppedConstraint := false
+	if migrator.HasConstraint(&mappingdomain.Mapping{}, legacyProductMappingLocalProductUniqueConst) {
+		if err := migrator.DropConstraint(&mappingdomain.Mapping{}, legacyProductMappingLocalProductUniqueConst); err != nil {
+			return err
+		}
+		droppedConstraint = true
+	}
+	if migrator.HasIndex(&mappingdomain.Mapping{}, legacyProductMappingLocalProductUniqueIndex) {
+		if err := migrator.DropIndex(&mappingdomain.Mapping{}, legacyProductMappingLocalProductUniqueIndex); err != nil {
+			return err
+		}
+	}
+	if droppedConstraint {
+		// SQLite 删除约束时可能重建表并丢失其它索引，重新同步模型索引。
+		if err := gormdb.DB.AutoMigrate(&mappingdomain.Mapping{}); err != nil {
+			return err
+		}
+	}
+	return gormdb.DB.Exec(
+		"CREATE UNIQUE INDEX IF NOT EXISTS " + activeProductMappingLocalProductUniqueIndex +
+			" ON product_mappings (local_product_id) WHERE deleted_at IS NULL",
+	).Error
 }
 
 // ensureUserOAuthIdentityUserProviderUniqueIndex makes one provider binding per

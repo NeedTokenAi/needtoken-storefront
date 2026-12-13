@@ -20,6 +20,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/logger"
 	settingsintegration "github.com/dujiao-next/internal/modules/settings/schema/integration"
+	"github.com/dujiao-next/internal/shared/fulfillmentterms"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/dujiao-next/internal/upstream"
 
@@ -170,10 +171,11 @@ func (s *Service) SyncProduct(mappingID uint) error {
 		}
 
 		upPrice, _ := decimal.NewFromString(upSKU.PriceAmount)
+		skuActive := resolveSyncedUpstreamSKUActive(upProduct, upSKU)
 
 		// 更新 SKU 映射记录
 		skuMappings[i].UpstreamPrice = money.FromDecimal(upPrice.Round(2))
-		skuMappings[i].UpstreamIsActive = upSKU.IsActive
+		skuMappings[i].UpstreamIsActive = skuActive
 		skuMappings[i].StockSyncedAt = &now
 		skuMappings[i].UpstreamStock = upSKU.StockQuantity
 		_ = s.skuMappings.Update(&skuMappings[i])
@@ -184,7 +186,7 @@ func (s *Service) SyncProduct(mappingID uint) error {
 			localSKU.SpecValuesJSON = upSKU.SpecValues
 			localSKU.EntitlementContractJSON = upProduct.EntitlementContract
 			localSKU.EntitlementContractHash = upProduct.EntitlementContractHash
-			localSKU.IsActive = upSKU.IsActive
+			localSKU.IsActive = skuActive
 			if err := assignReservationMetadata(localSKU, upProduct, upSKU, mapping.ConnectionID); err != nil {
 				return errors.Join(fmt.Errorf("sync sku reservation metadata: %w", err), s.quarantineReservationCatalog(mapping))
 			}
@@ -809,6 +811,7 @@ func (s *Service) syncProductFromData(mapping *mappingdomain.Mapping, conn *site
 			continue
 		}
 
+		skuActive := resolveSyncedUpstreamSKUActive(upProduct, upSKU)
 		upPrice, priceErr := decimal.NewFromString(upSKU.PriceAmount)
 		if priceErr != nil {
 			logger.Warnw("sync_sku_price_parse_error",
@@ -816,15 +819,10 @@ func (s *Service) syncProductFromData(mapping *mappingdomain.Mapping, conn *site
 				"price_amount", upSKU.PriceAmount,
 				"error", priceErr,
 			)
-			// 仅同步库存状态，跳过价格更新
-			skuMappings[i].UpstreamIsActive = upSKU.IsActive
-			skuMappings[i].StockSyncedAt = now
-			skuMappings[i].UpstreamStock = upSKU.StockQuantity
-			_ = s.skuMappings.Update(&skuMappings[i])
-			continue
+		} else {
+			skuMappings[i].UpstreamPrice = money.FromDecimal(upPrice.Round(2))
 		}
-		skuMappings[i].UpstreamPrice = money.FromDecimal(upPrice.Round(2))
-		skuMappings[i].UpstreamIsActive = upSKU.IsActive
+		skuMappings[i].UpstreamIsActive = skuActive
 		skuMappings[i].StockSyncedAt = now
 		skuMappings[i].UpstreamStock = upSKU.StockQuantity
 		_ = s.skuMappings.Update(&skuMappings[i])
@@ -834,8 +832,8 @@ func (s *Service) syncProductFromData(mapping *mappingdomain.Mapping, conn *site
 			localSKU.SpecValuesJSON = upSKU.SpecValues
 			localSKU.EntitlementContractJSON = upProduct.EntitlementContract
 			localSKU.EntitlementContractHash = upProduct.EntitlementContractHash
-			localSKU.IsActive = upSKU.IsActive
-			if conn.AutoSyncPrice && applyPrice {
+			localSKU.IsActive = skuActive
+			if priceErr == nil && conn.AutoSyncPrice && applyPrice {
 				newLocalPrice := CalculateLocalPrice(upPrice, conn.ExchangeRate, markupPercent, conn.PriceRoundingMode)
 				localSKU.PriceAmount = money.FromDecimal(newLocalPrice.Round(2))
 				localSKU.CostPriceAmount = money.FromDecimal(convertCurrency(upPrice, conn.ExchangeRate).Round(2))
@@ -963,4 +961,18 @@ func (s *Service) refreshReservationPolicies(mapping *mappingdomain.Mapping, pro
 		}
 	}
 	return nil
+}
+
+// resolveSyncedUpstreamSKUActive 判定同步后的 SKU 启用态。
+// 成品账号类标品（kind=asset）在标品本身启用（upProduct.IsActive=true）且仅因 0 库存售罄时，
+// 保持 SKU 启用态以便店面展示「暂时售罄」而非强行下架。
+func resolveSyncedUpstreamSKUActive(upProduct *upstream.UpstreamProduct, upSKU upstream.UpstreamSKU) bool {
+	if upSKU.IsActive {
+		return true
+	}
+	if upProduct != nil && upProduct.IsActive && upSKU.StockQuantity == 0 &&
+		fulfillmentterms.SingleUnitKind(upProduct.EntitlementContract) == "asset" {
+		return true
+	}
+	return false
 }

@@ -123,6 +123,11 @@ jobs:
           NEEDTOKEN_STOREFRONT_TEST_POSTGRES_DSN: postgres://glue@127.0.0.1:5432/gluetest?sslmode=disable
         run: go test -v ./internal/bootstrap/database/migrations -run TestOrderDeviceMetaMigrationPostgres -count=1
 
+      - name: Verify product mapping active unique index migration on PostgreSQL
+        env:
+          NEEDTOKEN_STOREFRONT_TEST_POSTGRES_DSN: postgres://glue@127.0.0.1:5432/gluetest?sslmode=disable
+        run: go test -v ./internal/bootstrap/database/migrations -run TestProductMappingActiveUniqueIndexMigrationPostgres -count=1
+
       - name: Build server
         run: go build ./cmd/server
 

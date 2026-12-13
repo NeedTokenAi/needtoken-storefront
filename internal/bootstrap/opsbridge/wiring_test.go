@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/dujiao-next/internal/app/container"
+	catalogmappingbootstrap "github.com/dujiao-next/internal/bootstrap/catalogmapping"
 	catalogproductbootstrap "github.com/dujiao-next/internal/bootstrap/catalogproduct"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
@@ -46,6 +49,9 @@ import (
 	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
 	settingscontract "github.com/dujiao-next/internal/modules/settings/contract"
 	settingsgormstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
+	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
+	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
+	siteconnectiongormstore "github.com/dujiao-next/internal/modules/siteconnection/infrastructure/gormstore"
 	walletapp "github.com/dujiao-next/internal/modules/wallet/application"
 	walletcontract "github.com/dujiao-next/internal/modules/wallet/contract"
 	walletdomain "github.com/dujiao-next/internal/modules/wallet/domain"
@@ -1116,5 +1122,367 @@ func TestOpsBridgeProductsHTTPExposesMappingsAndCardSecretsOnSQLite(t *testing.T
 	w = doOpsJSON(t, partialRouter, http.MethodGet, "/products?page=1&page_size=20", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET products without SKUMappingRepo status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+type noopOpsBridgeMediaRecorder struct{}
+
+func (noopOpsBridgeMediaRecorder) RecordLocalFile(context.Context, string, string) {}
+
+func TestOpsBridgeInplaceUpstreamBindUnbindSyncHTTPFlowOnSQLite(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(upstream.SetRequestPacing(0, 0))
+
+	dsn := fmt.Sprintf("file:opsbridge_inplace_bind_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("sql.DB: %v", err)
+	}
+	// 严格复刻生产 SQLite MaxOpenConns=1，验证全部事务路径无自锁。
+	sqlDB.SetMaxOpenConns(1)
+
+	if err := db.AutoMigrate(
+		&categorydomain.Category{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&cardsecretdomain.Secret{},
+		&cardsecretdomain.Batch{},
+		&siteconnectiondomain.Connection{},
+		&mappingdomain.Mapping{},
+		&mappingdomain.SKUMapping{},
+	); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+
+	var mu sync.Mutex
+	hash1 := strings.Repeat("a", 64)
+	hash2 := strings.Repeat("b", 64)
+	upstreamProducts := map[string]upstream.UpstreamProduct{
+		"3000001": {
+			ID:                        3000001,
+			CategoryID:                4,
+			Slug:                      "asset-gpt-plus",
+			Title:                     jsonmap.JSON{"zh-CN": "Upstream Asset Title"},
+			PriceAmount:               "12.00",
+			Currency:                  "USD",
+			FulfillmentType:           constants.FulfillmentTypeAuto,
+			IsActive:                  true,
+			ReservationPolicyDeclared: true,
+			ManualFormSchema:          jsonmap.JSON{"fields": []any{map[string]any{"key": "contact", "label": "联系邮箱"}}},
+			EntitlementContract:       jsonmap.ExactJSON{"version": 1, "kind": "asset"},
+			EntitlementContractHash:   hash1,
+			SKUs: []upstream.UpstreamSKU{{
+				ID:                        3000001,
+				SKUCode:                   "ASSET-GPT-PLUS",
+				PriceAmount:               "12.00",
+				StockQuantity:             5,
+				IsActive:                  true,
+				ReservationPolicyDeclared: true,
+			}},
+		},
+		"3000002": {
+			ID:                        3000002,
+			CategoryID:                4,
+			Slug:                      "asset-gpt-pro",
+			Title:                     jsonmap.JSON{"zh-CN": "Upstream Asset Pro"},
+			PriceAmount:               "25.00",
+			Currency:                  "USD",
+			FulfillmentType:           constants.FulfillmentTypeAuto,
+			IsActive:                  true,
+			ReservationPolicyDeclared: true,
+			EntitlementContract:       jsonmap.ExactJSON{"version": 1, "kind": "asset"},
+			EntitlementContractHash:   hash2,
+			SKUs: []upstream.UpstreamSKU{{
+				ID:                        3000002,
+				SKUCode:                   "ASSET-GPT-PRO",
+				PriceAmount:               "25.00",
+				StockQuantity:             2,
+				IsActive:                  true,
+				ReservationPolicyDeclared: true,
+			}},
+		},
+	}
+	var seenIncludeInactive bool
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Query().Get("include_inactive") == "true" {
+			seenIncludeInactive = true
+		}
+		idStr := strings.TrimPrefix(r.URL.Path, "/api/v1/upstream/products/")
+		prod, ok := upstreamProducts[idStr]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":"product_not_found","error_message":"not found"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":      true,
+			"product": prod,
+		})
+	}))
+	defer server.Close()
+
+	catRepo := categorygormstore.NewCategoryStore(db)
+	prodRepo := productgormstore.NewProductStore(db)
+	skuRepo := productgormstore.NewSKUStore(db)
+	cardSecretRepo := cardsecretgormstore.New(db)
+	mappingRepo := mappinggormstore.NewMappingStore(db)
+	skuMappingRepo := mappinggormstore.NewSKUMappingStore(db)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name:          "ops-glue",
+		BaseURL:       server.URL,
+		ApiKey:        "k",
+		ApiSecret:     "s",
+		Protocol:      constants.ConnectionProtocolDujiaoNext,
+		AutoSyncPrice: true, // 故意开启，验证 bind/sync 默认锁价保护生效
+	})
+	if err != nil {
+		t.Fatalf("create site connection: %v", err)
+	}
+	if err := connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate site connection: %v", err)
+	}
+
+	mappingSvc, err := catalogmappingbootstrap.New(catalogmappingbootstrap.Dependencies{
+		Mappings:    mappingRepo,
+		SKUMappings: skuMappingRepo,
+		Products:    prodRepo,
+		SKUs:        skuRepo,
+		Categories:  catRepo,
+		Connections: connSvc,
+		Media:       noopOpsBridgeMediaRecorder{},
+	})
+	if err != nil {
+		t.Fatalf("create mapping service: %v", err)
+	}
+	mappingSvc.SetCardSecretStock(cardSecretRepo)
+
+	c := &container.Container{
+		CategoryRepo:          catRepo,
+		ProductRepo:           prodRepo,
+		ProductSKURepo:        skuRepo,
+		CardSecretRepo:        cardSecretRepo,
+		ProductMappingRepo:    mappingRepo,
+		SKUMappingRepo:        skuMappingRepo,
+		SiteConnectionService: connSvc,
+		ProductMappingService: mappingSvc,
+	}
+	h := NewHandler(c)
+	r := gin.New()
+	g := r.Group("/api/v1/channel/needtoken-ops")
+	g.GET("/catalog/products", h.Products)
+	g.POST("/catalog/products/:id/bind-upstream", h.BindProductUpstream)
+	g.POST("/catalog/products/:id/unbind-upstream", h.UnbindProductUpstream)
+	g.POST("/catalog/products/:id/sync-upstream", h.SyncProductUpstream)
+
+	cat := &categorydomain.Category{Slug: "assets", NameJSON: jsonmap.JSON{"zh-CN": "成品"}, IsActive: true}
+	if err := db.Create(cat).Error; err != nil {
+		t.Fatalf("seed category: %v", err)
+	}
+
+	// A. 测试多激活 SKU 拒绝返回 400 + 清晰中文引导
+	multiProd := &productdomain.Product{
+		CategoryID:      cat.ID,
+		Slug:            "multi-sku-local",
+		TitleJSON:       jsonmap.JSON{"zh-CN": "多规格商品"},
+		PriceAmount:     money.FromDecimal(decimal.NewFromInt(99)),
+		FulfillmentType: constants.FulfillmentTypeManual,
+		IsActive:        true,
+	}
+	if err := db.Create(multiProd).Error; err != nil {
+		t.Fatalf("seed multi product: %v", err)
+	}
+	for _, code := range []string{"SKU-1", "SKU-2"} {
+		if err := db.Create(&productdomain.ProductSKU{
+			ProductID:   multiProd.ID,
+			SKUCode:     code,
+			PriceAmount: money.FromDecimal(decimal.NewFromInt(99)),
+			IsActive:    true,
+		}).Error; err != nil {
+			t.Fatalf("seed multi sku: %v", err)
+		}
+	}
+	w := doOpsJSON(t, r, http.MethodPost, fmt.Sprintf("/api/v1/channel/needtoken-ops/catalog/products/%d/bind-upstream", multiProd.ID), map[string]any{
+		"connection_id":       conn.ID,
+		"upstream_product_id": 3000001,
+	})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("multi-sku bind must return 400, got %d: %s", w.Code, w.Body.String())
+	}
+	var errEnv struct {
+		Msg       string         `json:"msg"`
+		ErrorCode string         `json:"error_code"`
+		Data      map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &errEnv)
+	if errEnv.ErrorCode != "multiple_active_skus" || !strings.Contains(errEnv.Msg, "1 个激活主 SKU") {
+		t.Fatalf("unexpected multi-sku error payload: %+v", errEnv)
+	}
+
+	// B. 测试原 auto 商品有未售卡密 → 409 Conflict 并带数量 → force 放行
+	autoProd := &productdomain.Product{
+		CategoryID:      cat.ID,
+		Slug:            "local-auto-asset",
+		TitleJSON:       jsonmap.JSON{"zh-CN": "本地精修标题"},
+		DescriptionJSON: jsonmap.JSON{"zh-CN": "本地精修描述"},
+		PriceAmount:     money.FromDecimal(decimal.NewFromInt(168)),
+		FulfillmentType: constants.FulfillmentTypeAuto,
+		IsActive:        true,
+	}
+	if err := db.Create(autoProd).Error; err != nil {
+		t.Fatalf("seed auto product: %v", err)
+	}
+	autoSKU := &productdomain.ProductSKU{
+		ProductID:         autoProd.ID,
+		SKUCode:           "LOCAL-MAIN",
+		PriceAmount:       money.FromDecimal(decimal.NewFromInt(168)),
+		ManualStockLocked: 2,
+		IsActive:          true,
+	}
+	if err := db.Create(autoSKU).Error; err != nil {
+		t.Fatalf("seed auto sku: %v", err)
+	}
+	for _, s := range []cardsecretdomain.Secret{
+		{ProductID: autoProd.ID, SKUID: autoSKU.ID, Secret: "S1", Status: cardsecretdomain.StatusAvailable},
+		{ProductID: autoProd.ID, SKUID: autoSKU.ID, Secret: "S2", Status: cardsecretdomain.StatusAvailable},
+	} {
+		if err := db.Create(&s).Error; err != nil {
+			t.Fatalf("seed secret: %v", err)
+		}
+	}
+
+	// 默认不带 force → 409 Conflict
+	w = doOpsJSON(t, r, http.MethodPost, fmt.Sprintf("/api/v1/channel/needtoken-ops/catalog/products/%d/bind-upstream", autoProd.ID), map[string]any{
+		"connection_id":       conn.ID,
+		"upstream_product_id": 3000001,
+		"sku_bindings":        []map[string]any{{"local_sku_id": autoSKU.ID, "upstream_sku_id": 3000001}},
+	})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("unused card secrets bind must return 409, got %d: %s", w.Code, w.Body.String())
+	}
+	errEnv = struct {
+		Msg       string         `json:"msg"`
+		ErrorCode string         `json:"error_code"`
+		Data      map[string]any `json:"data"`
+	}{}
+	_ = json.Unmarshal(w.Body.Bytes(), &errEnv)
+	if errEnv.ErrorCode != "unused_card_secrets" || errEnv.Data["unused_card_secrets"] != float64(2) {
+		t.Fatalf("expected 409 unused_card_secrets=2, got %+v (%s)", errEnv, w.Body.String())
+	}
+
+	// 带 force_ignore_unused_secrets=true → 200 原地绑定成功，保留原 id/slug/title/price/category/is_active
+	w = doOpsJSON(t, r, http.MethodPost, fmt.Sprintf("/api/v1/channel/needtoken-ops/catalog/products/%d/bind-upstream", autoProd.ID), map[string]any{
+		"connection_id":               conn.ID,
+		"upstream_product_id":         3000001,
+		"sku_bindings":                []map[string]any{{"local_sku_id": autoSKU.ID, "upstream_sku_id": 3000001}},
+		"force_ignore_unused_secrets": true,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("forced bind failed: status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !seenIncludeInactive {
+		t.Fatalf("expected upstream request to pass include_inactive=true")
+	}
+	var bindResp struct {
+		Data opscontract.BindProductUpstreamResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &bindResp); err != nil {
+		t.Fatalf("decode bind response: %v", err)
+	}
+	if bindResp.Data.MappingID == 0 || bindResp.Data.EntitlementContractKind != "asset" || bindResp.Data.EntitlementContractHash != hash1 || len(bindResp.Data.Warnings) < 2 {
+		t.Fatalf("unexpected bind response: %+v", bindResp.Data)
+	}
+	if bindResp.Data.Product == nil || bindResp.Data.Product.Slug != "local-auto-asset" || bindResp.Data.Product.PriceAmount != "168.00" || bindResp.Data.Product.Title["zh-CN"] != "本地精修标题" || !bindResp.Data.Product.IsMapped || !bindResp.Data.Product.IsActive {
+		t.Fatalf("bound product lost local fields: %+v", bindResp.Data.Product)
+	}
+
+	// C. 验证 GET /catalog/products 增量暴露 entitlement_contract_kind / hash / manual_stock_locked（兼容 PR #87）
+	w = doOpsJSON(t, r, http.MethodGet, "/api/v1/channel/needtoken-ops/catalog/products?page=1&page_size=20", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET catalog/products failed: %d %s", w.Code, w.Body.String())
+	}
+	var listResp struct {
+		Data opscontract.ProductsResult `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &listResp)
+	var listed *opscontract.Product
+	for i := range listResp.Data.Products {
+		if listResp.Data.Products[i].ID == autoProd.ID {
+			listed = &listResp.Data.Products[i]
+			break
+		}
+	}
+	if listed == nil || listed.EntitlementContractKind != "asset" || listed.EntitlementContractHash != hash1 || listed.ManualStockLocked != 2 || listed.UpstreamConnectionID != conn.ID || listed.UpstreamProductID != 3000001 {
+		t.Fatalf("unexpected enriched catalog product DTO: %+v", listed)
+	}
+	if len(listed.SKUs) != 1 || listed.SKUs[0].EntitlementContractKind != "asset" || listed.SKUs[0].EntitlementContractHash != hash1 || listed.SKUs[0].ManualStockLocked != 2 || listed.SKUs[0].UpstreamStock == nil || *listed.SKUs[0].UpstreamStock != 5 {
+		t.Fatalf("unexpected enriched catalog SKU DTO: %+v", listed.SKUs)
+	}
+
+	// D. 成品库存归零（IsActive=true, StockQuantity=0）+ 契约哈希变更 → POST /sync-upstream 保持上架售罄且锁价
+	mu.Lock()
+	updatedUp := upstreamProducts["3000001"]
+	updatedUp.EntitlementContractHash = hash2
+	updatedUp.PriceAmount = "3.00"
+	updatedUp.SKUs[0].PriceAmount = "3.00"
+	updatedUp.SKUs[0].StockQuantity = 0
+	upstreamProducts["3000001"] = updatedUp
+	mu.Unlock()
+
+	w = doOpsJSON(t, r, http.MethodPost, fmt.Sprintf("/api/v1/channel/needtoken-ops/catalog/products/%d/sync-upstream", autoProd.ID), map[string]any{})
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST sync-upstream failed: %d %s", w.Code, w.Body.String())
+	}
+	var syncResp struct {
+		Data opscontract.SyncProductUpstreamResult `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &syncResp)
+	if syncResp.Data.EntitlementContractHash != hash2 || syncResp.Data.Product == nil || !syncResp.Data.Product.IsActive || syncResp.Data.Product.PriceAmount != "168.00" {
+		t.Fatalf("unexpected sync-upstream result: %+v", syncResp.Data)
+	}
+	if len(syncResp.Data.Product.SKUs) != 1 || !syncResp.Data.Product.SKUs[0].IsActive || syncResp.Data.Product.SKUs[0].UpstreamStock == nil || *syncResp.Data.Product.SKUs[0].UpstreamStock != 0 {
+		t.Fatalf("expected 0-stock active asset sku after sync: %+v", syncResp.Data.Product.SKUs)
+	}
+
+	// E. POST /unbind-upstream → 清理契约与预留字段，恢复 manual 且保持上架
+	w = doOpsJSON(t, r, http.MethodPost, fmt.Sprintf("/api/v1/channel/needtoken-ops/catalog/products/%d/unbind-upstream", autoProd.ID), map[string]any{
+		"target_fulfillment_type": constants.FulfillmentTypeManual,
+		"keep_active":             true,
+		"manual_stock_total":      -1,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST unbind-upstream failed: %d %s", w.Code, w.Body.String())
+	}
+	var unbindResp struct {
+		Data opscontract.UnbindProductUpstreamResult `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &unbindResp)
+	if !unbindResp.Data.Unbound || !unbindResp.Data.WasMapped || unbindResp.Data.Product == nil || unbindResp.Data.Product.IsMapped || unbindResp.Data.Product.FulfillmentType != constants.FulfillmentTypeManual || !unbindResp.Data.Product.IsActive || unbindResp.Data.Product.EntitlementContractHash != "" || unbindResp.Data.Product.EntitlementContractKind != "" {
+		t.Fatalf("unexpected unbind-upstream result: %+v", unbindResp.Data)
+	}
+
+	// F. 再次 POST /bind-upstream 绑定另一个上游标品 → 无软删唯一键冲突
+	w = doOpsJSON(t, r, http.MethodPost, fmt.Sprintf("/api/v1/channel/needtoken-ops/catalog/products/%d/bind-upstream", autoProd.ID), map[string]any{
+		"connection_id":       conn.ID,
+		"upstream_product_id": 3000002,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("rebind after unbind failed: %d %s", w.Code, w.Body.String())
+	}
+	bindResp = struct {
+		Data opscontract.BindProductUpstreamResult `json:"data"`
+	}{}
+	_ = json.Unmarshal(w.Body.Bytes(), &bindResp)
+	if bindResp.Data.UpstreamProductID != 3000002 || bindResp.Data.EntitlementContractHash != hash2 {
+		t.Fatalf("unexpected rebind response: %+v", bindResp.Data)
 	}
 }

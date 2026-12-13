@@ -31,33 +31,34 @@ import (
 )
 
 type Service struct {
-	orders          ordercontract.Store
-	payments        paymentcontract.Store
-	procurements    procurementcontract.Repository
-	categories      categorycontract.Repository
-	categoryStore   opscontract.CategoryStore
-	products        productcontract.Repository
-	productDelete   opscontract.ProductDeleteStore
-	skus            productcontract.SKURepository
-	cardSecretStock opscontract.CardSecretStockCounter
-	cardSecretBatch opscontract.CardSecretBatchCounter
-	productMappings opscontract.ProductMappingReader
-	skuDeleteUoW    opscontract.SKUDeleteUnitOfWork
-	coupons         couponcontract.Repository
-	giftCards       giftcardcontract.Repository
-	pricing         opscontract.PricingStore
-	acquiring       opscontract.AcquiringStore
-	upstream        opscontract.UpstreamStore
-	refunds         opscontract.OrderRefundStore
-	sessionRevoker  opscontract.UserSessionRevoker
-	orderEnricher   opscontract.OrderEnricher
-	orderActions    opscontract.OrderActionStore
-	users           opscontract.UserStore
-	ugcClaims       opscontract.UniversalGiftCardClaimStore
-	radarStore      opscontract.RadarSubscriptionStore
-	unifiedOps      opscontract.UnifiedOpReader
-	growth          opscontract.GrowthStore
-	userDevices     opscontract.UserDeviceStore
+	orders                ordercontract.Store
+	payments              paymentcontract.Store
+	procurements          procurementcontract.Repository
+	categories            categorycontract.Repository
+	categoryStore         opscontract.CategoryStore
+	products              productcontract.Repository
+	productDelete         opscontract.ProductDeleteStore
+	skus                  productcontract.SKURepository
+	cardSecretStock       opscontract.CardSecretStockCounter
+	cardSecretBatch       opscontract.CardSecretBatchCounter
+	productMappings       opscontract.ProductMappingReader
+	productUpstreamBinder opscontract.ProductUpstreamBindStore
+	skuDeleteUoW          opscontract.SKUDeleteUnitOfWork
+	coupons               couponcontract.Repository
+	giftCards             giftcardcontract.Repository
+	pricing               opscontract.PricingStore
+	acquiring             opscontract.AcquiringStore
+	upstream              opscontract.UpstreamStore
+	refunds               opscontract.OrderRefundStore
+	sessionRevoker        opscontract.UserSessionRevoker
+	orderEnricher         opscontract.OrderEnricher
+	orderActions          opscontract.OrderActionStore
+	users                 opscontract.UserStore
+	ugcClaims             opscontract.UniversalGiftCardClaimStore
+	radarStore            opscontract.RadarSubscriptionStore
+	unifiedOps            opscontract.UnifiedOpReader
+	growth                opscontract.GrowthStore
+	userDevices           opscontract.UserDeviceStore
 }
 
 func New(orders ordercontract.Store, payments paymentcontract.Store, procurements procurementcontract.Repository) *Service {
@@ -151,6 +152,11 @@ func (s *Service) WithCardSecretBatchCounter(counter opscontract.CardSecretBatch
 
 func (s *Service) WithProductMappings(reader opscontract.ProductMappingReader) *Service {
 	s.productMappings = reader
+	return s
+}
+
+func (s *Service) WithProductUpstreamBinder(binder opscontract.ProductUpstreamBindStore) *Service {
+	s.productUpstreamBinder = binder
 	return s
 }
 
@@ -605,6 +611,9 @@ func (s *Service) Overview() (*opscontract.Overview, error) {
 	if s.productDelete != nil {
 		caps = append(caps, "products.delete")
 	}
+	if s.productUpstreamBinder != nil {
+		caps = append(caps, "products.upstream_bind")
+	}
 	if s.coupons != nil {
 		caps = append(caps, "coupons.read", "coupons.write")
 	}
@@ -659,45 +668,78 @@ func mapCategory(c categorydomain.Category) opscontract.Category {
 	}
 }
 
+func extractSKUContractKind(contract jsonmap.ExactJSON) string {
+	if len(contract) == 0 {
+		return ""
+	}
+	kind, _ := contract["kind"].(string)
+	return strings.TrimSpace(kind)
+}
+
 func mapSKU(sku productdomain.ProductSKU) opscontract.ProductSKU {
 	return opscontract.ProductSKU{
-		ID:                sku.ID,
-		ProductID:         sku.ProductID,
-		SKUCode:           sku.SKUCode,
-		PriceAmount:       sku.PriceAmount.String(),
-		CostPriceAmount:   sku.CostPriceAmount.String(),
-		ManualStockTotal:  sku.ManualStockTotal,
-		ManualStockLocked: sku.ManualStockLocked,
-		ManualStockSold:   sku.ManualStockSold,
-		IsActive:          sku.IsActive,
-		SortOrder:         sku.SortOrder,
-		UpdatedAt:         sku.UpdatedAt,
+		ID:                      sku.ID,
+		ProductID:               sku.ProductID,
+		SKUCode:                 sku.SKUCode,
+		PriceAmount:             sku.PriceAmount.String(),
+		CostPriceAmount:         sku.CostPriceAmount.String(),
+		ManualStockTotal:        sku.ManualStockTotal,
+		ManualStockLocked:       sku.ManualStockLocked,
+		ManualStockSold:         sku.ManualStockSold,
+		EntitlementContractKind: extractSKUContractKind(sku.EntitlementContractJSON),
+		EntitlementContractHash: strings.TrimSpace(sku.EntitlementContractHash),
+		IsActive:                sku.IsActive,
+		SortOrder:               sku.SortOrder,
+		UpdatedAt:               sku.UpdatedAt,
 	}
 }
 
 func mapProduct(p productdomain.Product, skus []productdomain.ProductSKU) opscontract.Product {
 	mappedSKUs := make([]opscontract.ProductSKU, 0, len(skus))
+	manualStockLocked := p.ManualStockLocked
+	skuLockedSum := 0
+	var contractKind, contractHash string
+	hasActiveContract := false
 	for _, sku := range skus {
-		mappedSKUs = append(mappedSKUs, mapSKU(sku))
+		mapped := mapSKU(sku)
+		mappedSKUs = append(mappedSKUs, mapped)
+		if sku.ManualStockLocked > 0 {
+			skuLockedSum += sku.ManualStockLocked
+		}
+		if mapped.EntitlementContractKind != "" || mapped.EntitlementContractHash != "" {
+			if sku.IsActive && !hasActiveContract {
+				contractKind = mapped.EntitlementContractKind
+				contractHash = mapped.EntitlementContractHash
+				hasActiveContract = true
+			} else if !hasActiveContract && contractKind == "" && contractHash == "" {
+				contractKind = mapped.EntitlementContractKind
+				contractHash = mapped.EntitlementContractHash
+			}
+		}
+	}
+	if skuLockedSum > manualStockLocked {
+		manualStockLocked = skuLockedSum
 	}
 	return opscontract.Product{
-		ID:                p.ID,
-		CategoryID:        p.CategoryID,
-		Slug:              p.Slug,
-		Title:             stringMap(p.TitleJSON),
-		Description:       stringMap(p.DescriptionJSON),
-		PriceAmount:       p.PriceAmount.String(),
-		CostPriceAmount:   p.CostPriceAmount.String(),
-		PurchaseType:      p.PurchaseType,
-		FulfillmentType:   p.FulfillmentType,
-		ManualStockTotal:  p.ManualStockTotal,
-		ManualStockLocked: p.ManualStockLocked,
-		ManualStockSold:   p.ManualStockSold,
-		IsMapped:          p.IsMapped,
-		IsActive:          p.IsActive,
-		SortOrder:         p.SortOrder,
-		SKUs:              mappedSKUs,
-		UpdatedAt:         p.UpdatedAt,
+		ID:                      p.ID,
+		CategoryID:              p.CategoryID,
+		Slug:                    p.Slug,
+		Title:                   stringMap(p.TitleJSON),
+		Description:             stringMap(p.DescriptionJSON),
+		PriceAmount:             p.PriceAmount.String(),
+		CostPriceAmount:         p.CostPriceAmount.String(),
+		PurchaseType:            p.PurchaseType,
+		FulfillmentType:         p.FulfillmentType,
+		ManualStockTotal:        p.ManualStockTotal,
+		ManualStockLocked:       manualStockLocked,
+		ManualStockSold:         p.ManualStockSold,
+		IsMapped:                p.IsMapped,
+		EntitlementContractKind: contractKind,
+		EntitlementContractHash: contractHash,
+		IsActive:                p.IsActive,
+		SortOrder:               p.SortOrder,
+		SKUs:                    mappedSKUs,
+		UpdatedAt:               p.UpdatedAt,
 	}
 }
 
@@ -1383,6 +1425,111 @@ func (s *Service) BatchDeleteProducts(input opscontract.BatchDeleteProductsInput
 			continue
 		}
 		res.Succeeded++
+	}
+	return res, nil
+}
+
+func (s *Service) loadEnrichedProduct(productID uint) (*opscontract.Product, error) {
+	if s.products == nil || productID == 0 {
+		return nil, nil
+	}
+	prod, err := s.products.GetAdminByID(strconv.FormatUint(uint64(productID), 10))
+	if err != nil {
+		return nil, err
+	}
+	if prod == nil {
+		return nil, opscontract.ErrNotFound
+	}
+	skus := prod.SKUs
+	if len(skus) == 0 && s.skus != nil {
+		if listed, listErr := s.skus.ListByProduct(prod.ID, false); listErr == nil {
+			skus = listed
+		}
+	}
+	items := []opscontract.Product{mapProduct(*prod, skus)}
+	if err := s.enrichProducts(items); err != nil {
+		return nil, err
+	}
+	return &items[0], nil
+}
+
+func (s *Service) BindProductUpstream(productID uint, input opscontract.BindProductUpstreamInput) (*opscontract.BindProductUpstreamResult, error) {
+	if s.productUpstreamBinder == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	if productID == 0 || input.ConnectionID == 0 || input.UpstreamProductID == 0 {
+		return nil, &opscontract.InvalidInputError{
+			Code:    "invalid_bind_params",
+			Message: "商品 ID、connection_id 与 upstream_product_id 均必须为正整数",
+		}
+	}
+	res, err := s.productUpstreamBinder.BindProductUpstream(productID, input)
+	if err != nil {
+		return nil, err
+	}
+	if res.Warnings == nil {
+		res.Warnings = []string{}
+	}
+	if res.Source == "" {
+		res.Source = "storefront"
+	}
+	if res.CollectedAt.IsZero() {
+		res.CollectedAt = time.Now().UTC()
+	}
+	if prod, prodErr := s.loadEnrichedProduct(productID); prodErr == nil && prod != nil {
+		res.Product = prod
+	}
+	return res, nil
+}
+
+func (s *Service) UnbindProductUpstream(productID uint, input opscontract.UnbindProductUpstreamInput) (*opscontract.UnbindProductUpstreamResult, error) {
+	if s.productUpstreamBinder == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	if productID == 0 {
+		return nil, opscontract.ErrInvalidInput
+	}
+	res, err := s.productUpstreamBinder.UnbindProductUpstream(productID, input)
+	if err != nil {
+		return nil, err
+	}
+	if res.Warnings == nil {
+		res.Warnings = []string{}
+	}
+	if res.Source == "" {
+		res.Source = "storefront"
+	}
+	if res.CollectedAt.IsZero() {
+		res.CollectedAt = time.Now().UTC()
+	}
+	if prod, prodErr := s.loadEnrichedProduct(productID); prodErr == nil && prod != nil {
+		res.Product = prod
+	}
+	return res, nil
+}
+
+func (s *Service) SyncProductUpstream(productID uint, input opscontract.SyncProductUpstreamInput) (*opscontract.SyncProductUpstreamResult, error) {
+	if s.productUpstreamBinder == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	if productID == 0 {
+		return nil, opscontract.ErrInvalidInput
+	}
+	res, err := s.productUpstreamBinder.SyncProductUpstream(productID, input)
+	if err != nil {
+		return nil, err
+	}
+	if res.Warnings == nil {
+		res.Warnings = []string{}
+	}
+	if res.Source == "" {
+		res.Source = "storefront"
+	}
+	if res.CollectedAt.IsZero() {
+		res.CollectedAt = time.Now().UTC()
+	}
+	if prod, prodErr := s.loadEnrichedProduct(productID); prodErr == nil && prod != nil {
+		res.Product = prod
 	}
 	return res, nil
 }
