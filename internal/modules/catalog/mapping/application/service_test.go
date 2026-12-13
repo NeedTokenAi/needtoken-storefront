@@ -231,6 +231,67 @@ func TestFulfillmentCheckoutAllowsNonOpenAIPlatformsAndPolicyRouted(t *testing.T
 	}
 }
 
+func TestFulfillmentCheckoutAllowsOpenAIExtendedAndGrokPlansWithOnlinePaymentProtection(t *testing.T) {
+	hash := strings.Repeat("e", 64)
+	requireTrue := true
+	requireFalse := false
+
+	cases := []struct {
+		name        string
+		platform    string
+		route       string
+		plan        string
+		period      string
+		authReq     *bool
+		authEnabled bool
+		wantAllow   bool
+		wantOnline  bool
+	}{
+		{name: "openai go-monthly policy_routed auth required", platform: "openai", route: "policy_routed", plan: "go-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "openai pro-25x-monthly policy_routed auth required", platform: "openai", route: "policy_routed", plan: "pro-25x-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "openai team-monthly third_party_topup auth required", platform: "openai", route: "third_party_topup", plan: "team-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "openai go-monthly web_card", platform: "openai", route: "web_card", plan: "go-monthly", period: "month", authReq: nil, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "xai plus-monthly policy_routed auth required", platform: "xai", route: "policy_routed", plan: "plus-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "xai premium-monthly policy_routed auth required", platform: "xai", route: "policy_routed", plan: "premium-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "xai supergrok-monthly policy_routed auth required", platform: "xai", route: "policy_routed", plan: "supergrok-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "xai supergrok-heavy-monthly policy_routed auth required", platform: "xai", route: "policy_routed", plan: "supergrok-heavy-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "xai ultra-monthly third_party_topup auth required", platform: "xai", route: "third_party_topup", plan: "ultra-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "xai supergrok-yearly annual period", platform: "xai", route: "policy_routed", plan: "supergrok-yearly", period: "year", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "xai ultra-annual month period compat", platform: "xai", route: "policy_routed", plan: "ultra-annual", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "xai xai_web auth required", platform: "xai", route: "xai_web", plan: "supergrok-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: true, wantOnline: true},
+		{name: "third_party_topup auth required blocked when service disabled", platform: "xai", route: "third_party_topup", plan: "supergrok-monthly", period: "month", authReq: &requireTrue, authEnabled: false, wantAllow: false, wantOnline: false},
+		{name: "third_party_topup auth not required stays compatible", platform: "xai", route: "third_party_topup", plan: "supergrok-monthly", period: "month", authReq: &requireFalse, authEnabled: false, wantAllow: true, wantOnline: false},
+		{name: "unsupported claude auth required remains blocked", platform: "claude", route: "policy_routed", plan: "pro-monthly", period: "month", authReq: &requireTrue, authEnabled: true, wantAllow: false, wantOnline: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			terms := map[string]any{
+				"version": 1, "platform": tc.platform, "route": tc.route, "route_version": 1,
+				"plan": tc.plan, "period": tc.period, "renewal_policy": "single_cycle", "budget_minor": "2000", "currency": "USD",
+			}
+			product := &upstream.UpstreamProduct{
+				ID:                         22,
+				IsActive:                   true,
+				OrderAuthorizationRequired: tc.authReq,
+				EntitlementContractHash:    hash,
+				EntitlementContract:        map[string]any{"kind": "recharge", "subscription_contract": terms},
+				SKUs:                       []upstream.UpstreamSKU{{ID: 901, IsActive: true, StockQuantity: -1}},
+			}
+			svc := &Service{
+				connections: planCheckoutConnections{fulfillmentAdapter{product: product}},
+				mappings:    &reservationMappingRepo{row: &mappingdomain.Mapping{ID: 7, ConnectionID: 77, LocalProductID: 11, UpstreamProductID: 22, IsActive: true, UpstreamStatus: mappingdomain.UpstreamStatusActive}},
+				skuMappings: planCheckoutSKUMappings{row: &mappingdomain.SKUMapping{ProductMappingID: 7, LocalSKUID: 111, UpstreamSKUID: 901, UpstreamIsActive: true}},
+			}
+			svc.SetOrderAuthorizationEnabled(tc.authEnabled)
+			gotOnline, err := svc.CheckFulfillmentCheckout(111, "recharge", hash)
+			if (err == nil) != tc.wantAllow || gotOnline != tc.wantOnline {
+				t.Fatalf("got online=%v err=%v, want allow=%v online=%v", gotOnline, err, tc.wantAllow, tc.wantOnline)
+			}
+		})
+	}
+}
+
 type deleteTestMappingRepo struct {
 	mappingcontract.MappingRepository
 	row     *mappingdomain.Mapping

@@ -397,3 +397,125 @@ func TestPolicyRoutedAuthorizationRequiresMatchingOpenAIContext(t *testing.T) {
 		t.Fatal("asset delivery should not show subscription progress")
 	}
 }
+
+func TestExternalChannelAuthorizationFollowsAuthoritativeGluePlatformForOpenAIAndGrok(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name     string
+		platform string
+		route    string
+		plan     string
+		period   string
+	}{
+		{name: "openai policy_routed go-monthly", platform: "openai", route: "policy_routed", plan: "go-monthly", period: "month"},
+		{name: "openai policy_routed pro-25x-monthly", platform: "openai", route: "policy_routed", plan: "pro-25x-monthly", period: "month"},
+		{name: "openai third_party_topup team-monthly", platform: "openai", route: "third_party_topup", plan: "team-monthly", period: "month"},
+		{name: "xai policy_routed supergrok-monthly", platform: "xai", route: "policy_routed", plan: "supergrok-monthly", period: "month"},
+		{name: "xai policy_routed supergrok-heavy-monthly", platform: "xai", route: "policy_routed", plan: "supergrok-heavy-monthly", period: "month"},
+		{name: "xai third_party_topup ultra-annual", platform: "xai", route: "third_party_topup", plan: "ultra-annual", period: "year"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, d, b, _, _, _, subject := fixture(t, false)
+			terms := fulfillmentterms.Terms{
+				Version: 1, Platform: tc.platform, Route: tc.route, RouteVersion: 1,
+				Plan: tc.plan, Period: tc.period, RenewalPolicy: "single_cycle", BudgetMinor: "2500", Currency: "USD",
+			}
+			raw, _ := json.Marshal(map[string]any{"kind": "recharge", "subscription_contract": terms})
+			d.snapshot.Contract = raw
+			b.remote = Context{
+				OrderID:      9,
+				OrderNo:      "UP-9",
+				SnapshotHash: strings.Repeat("b", 64),
+				Platform:     tc.platform,
+				Route:        tc.route,
+				Plan:         tc.plan,
+				Period:       tc.period,
+				FulfillmentProgress: &FulfillmentProgress{
+					Stage:                  "awaiting_authorization",
+					AuthorizationSubmitted: false,
+					NextAction:             "submit_authorization",
+				},
+			}
+
+			got, err := s.Eligibility(ctx, subject)
+			if err != nil || !got.Eligible || got.Platform != tc.platform || got.Route != tc.route || got.Plan != tc.plan || got.Period != tc.period {
+				t.Fatalf("expected eligible authorization for %+v, got %+v err=%v", tc, got, err)
+			}
+
+			opID := "auth_ext_" + strings.ReplaceAll(tc.platform+"_"+tc.plan, "-", "_")
+			sess, err := s.Open(ctx, subject, SessionRequest{
+				OperationID:          opID,
+				ConsentPurchase:      true,
+				ConsentCancelRenewal: true,
+			})
+			if err != nil || sess.AuthorizationID != opID || len(b.assertions) != 1 || b.assertions[0].Platform != tc.platform {
+				t.Fatalf("expected external channel authorization session open, got sess=%+v assertions=%+v err=%v", sess, b.assertions, err)
+			}
+
+			consent, err := s.Consent(ctx, opID, Signature{})
+			if err != nil || consent.Platform != tc.platform || consent.Route != tc.route || consent.Plan != tc.plan {
+				t.Fatalf("expected valid consent for %+v, got %+v err=%v", tc, consent, err)
+			}
+		})
+	}
+}
+
+func TestExternalChannelEmptyPlatformStaysProgressOnlyAndCaptchaStagesBlockReopen(t *testing.T) {
+	ctx := context.Background()
+	s, d, b, _, _, _, subject := fixture(t, false)
+	terms := fulfillmentterms.Terms{
+		Version: 1, Platform: "xai", Route: "policy_routed", RouteVersion: 1,
+		Plan: "supergrok-monthly", Period: "month", RenewalPolicy: "single_cycle", BudgetMinor: "3000", Currency: "USD",
+	}
+	raw, _ := json.Marshal(map[string]any{"kind": "recharge", "subscription_contract": terms})
+	d.snapshot.Contract = raw
+
+	// 1. Glue returns empty platform -> external channel without buyer session stays progress-only.
+	b.remote = Context{
+		OrderID:      9,
+		OrderNo:      "UP-9",
+		SnapshotHash: strings.Repeat("b", 64),
+		Platform:     "",
+		FulfillmentProgress: &FulfillmentProgress{
+			Stage:                  "queued",
+			AuthorizationSubmitted: false,
+			NextAction:             "wait",
+		},
+	}
+	got, err := s.Eligibility(ctx, subject)
+	if err != nil || got.Eligible || got.Platform != "" || got.FulfillmentProgress == nil || got.FulfillmentProgress.Stage != "queued" {
+		t.Fatalf("expected progress-only eligibility when Glue platform is empty, got %+v err=%v", got, err)
+	}
+	if _, err := s.Open(ctx, subject, SessionRequest{OperationID: "auth_no_platform", ConsentPurchase: true, ConsentCancelRenewal: true}); err != ordercontract.ErrAuthorizationConflict {
+		t.Fatalf("expected Open rejected when Glue platform is empty, got %v", err)
+	}
+
+	// 2. Glue returns awaiting_captcha / captcha_submitted -> keep progress, keep Eligible=false, reject reopen.
+	for _, stage := range []string{"awaiting_captcha", "captcha_submitted"} {
+		b.remote = Context{
+			OrderID:      9,
+			OrderNo:      "UP-9",
+			SnapshotHash: strings.Repeat("b", 64),
+			Platform:     "xai",
+			Route:        "policy_routed",
+			Plan:         "supergrok-monthly",
+			Period:       "month",
+			FulfillmentProgress: &FulfillmentProgress{
+				Stage:                  stage,
+				AuthorizationSubmitted: true,
+				NextAction:             "wait",
+				Terminal:               false,
+			},
+		}
+		got, err := s.Eligibility(ctx, subject)
+		if err != nil || got.Eligible || got.Reason != stage || got.Platform != "xai" || got.FulfillmentProgress == nil || got.FulfillmentProgress.Stage != stage {
+			t.Fatalf("expected %s non-eligible with progress preserved, got %+v err=%v", stage, got, err)
+		}
+		if _, err := s.Open(ctx, subject, SessionRequest{OperationID: "auth_" + stage, ConsentPurchase: true, ConsentCancelRenewal: true}); err != ordercontract.ErrAuthorizationConflict {
+			t.Fatalf("expected Open rejected during %s, got %v", stage, err)
+		}
+	}
+}

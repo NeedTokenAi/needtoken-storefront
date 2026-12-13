@@ -21,12 +21,30 @@
     "submitted": "授权已提交，等待目标账号核验；此状态不表示订阅已到账",
     "failed": "本次未确认完成，请检查原订单和授权状态后重试",
     "invalidCredential": "请填写有效的短期 Token 或包含 accessToken 的 Session JSON",
+    "credentialTooLarge": "凭据内容超过 64 KiB 大小上限，请精简后重试",
+    "openai": {
+      "guideTitle": "获取 ChatGPT 账号 Session 凭据",
+      "guideBody": "请先登录目标 ChatGPT 账号，打开 chatgpt.com/api/auth/session 复制完整 Session JSON 粘贴到下方（亦兼容短期 accessToken）。凭据将由浏览器直接加密提交至履约授权服务，绝不写入店面数据库、日志或本地存储。",
+      "guideLinkLabel": "打开 chatgpt.com/api/auth/session",
+      "credentialPlaceholder": "粘贴完整 ChatGPT Session JSON（含 accessToken）或短期 accessToken"
+    },
+    "grok": {
+      "title": "Grok 订阅办理授权",
+      "guideTitle": "提交 Grok (xAI) 账号凭据",
+      "guideBody": "请提交目标 Grok 账号的原始 SSO 字符串，或包含 sso、sso-rw 或 cookieHeader 字段的凭据 JSON（总大小不超过 64 KiB）。凭据仅在内存中由浏览器直接加密提交至履约授权服务，绝不记录日志或写入店面数据库与本地存储。",
+      "credential": "Grok 原始 SSO 字符串或凭据 JSON（含 sso / sso-rw / cookieHeader）",
+      "credentialPlaceholder": "粘贴原始 SSO 字符串，或包含 sso / sso-rw / cookieHeader 的 JSON",
+      "consent": "我同意为此订单核验并办理一个订阅周期，并在购买后关闭自动续费。Grok 账号凭据仅在短期授权内使用",
+      "invalidCredential": "请填写有效的 Grok 原始 SSO 字符串，或包含 sso、sso-rw 或 cookieHeader 的合法 JSON"
+    },
     "expired": "本次授权已过期，请重新验证",
     "updatedAt": "更新于 {time}",
     "stages": {
       "awaiting_authorization": "待提交授权",
       "queued": "排队办理",
       "executing": "代充执行中",
+      "awaiting_captcha": "安全人机校验中",
+      "captcha_submitted": "人机校验确认中",
       "credential_expired": "授权凭据已过期",
       "payment_unknown": "付款待确认",
       "manual_review": "需人工核查",
@@ -38,11 +56,15 @@
       "submit_authorization": "请填写并提交短期账号授权以启动代充",
       "resubmit_authorization": "原短期授权已过期，请重新提交新的短期 Token",
       "wait": "系统正在核验处理中，状态将自动刷新",
+      "awaiting_captcha": "正在完成安全人机校验，请稍候，无需重复下单",
+      "captcha_submitted": "安全人机校验已提交，正在继续办理订阅，请稍候",
       "contact_support": "当前需要人工介入核查，请在下方提交订单售后单或联系客服",
       "none": ""
     },
     "stageNotices": {
-      "credential_expired": "先前提交的短期授权凭据已过期，请获取最新短期 Token 后重新提交。",
+      "credential_expired": "先前提交的短期授权凭据已过期，请获取最新短期凭据后重新提交。",
+      "awaiting_captcha": "正在完成安全人机校验，请稍候，无需重复下单。",
+      "captcha_submitted": "安全人机校验已提交，正在继续办理订阅，请稍候，无需重复下单。",
       "payment_unknown": "付款提交结果尚待原渠道权威确认，请等待系统核查，勿视为已到账或重复付款。",
       "manual_review": "订单当前处于人工核查状态，可通过下方售后入口补充信息联系客服。"
     }

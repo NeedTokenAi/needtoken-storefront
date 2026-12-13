@@ -21,12 +21,30 @@
     "submitted": "授權已提交，等待目標帳號查驗；此狀態不表示訂閱已到帳",
     "failed": "本次尚未確認完成，請檢查原訂單與授權狀態後重試",
     "invalidCredential": "請填寫有效的短期 Token 或包含 accessToken 的 Session JSON",
+    "credentialTooLarge": "憑證內容超過 64 KiB 大小上限，請精簡後重試",
+    "openai": {
+      "guideTitle": "取得 ChatGPT 帳號 Session 憑證",
+      "guideBody": "請先登入目標 ChatGPT 帳號，開啟 chatgpt.com/api/auth/session 複製完整 Session JSON 貼上至下方（亦相容短期 accessToken）。憑證將由瀏覽器直接加密提交至履約授權服務，絕不寫入店面資料庫、日誌或本機儲存空間。",
+      "guideLinkLabel": "開啟 chatgpt.com/api/auth/session",
+      "credentialPlaceholder": "貼上完整 ChatGPT Session JSON（含 accessToken）或短期 accessToken"
+    },
+    "grok": {
+      "title": "Grok 訂閱辦理授權",
+      "guideTitle": "提交 Grok (xAI) 帳號憑證",
+      "guideBody": "請提交目標 Grok 帳號的原始 SSO 字串，或包含 sso、sso-rw 或 cookieHeader 欄位的憑證 JSON（總大小不超過 64 KiB）。憑證僅於記憶體中由瀏覽器直接加密提交至履約授權服務，絕不記錄日誌或寫入店面資料庫與本機儲存空間。",
+      "credential": "Grok 原始 SSO 字串或憑證 JSON（含 sso / sso-rw / cookieHeader）",
+      "credentialPlaceholder": "貼上原始 SSO 字串，或包含 sso / sso-rw / cookieHeader 的 JSON",
+      "consent": "我同意為此訂單查驗並辦理一個訂閱週期，並在購買後關閉自動續訂。Grok 帳號憑證僅在短期授權內使用",
+      "invalidCredential": "請填寫有效的 Grok 原始 SSO 字串，或包含 sso、sso-rw 或 cookieHeader 的合法 JSON"
+    },
     "expired": "本次授權已過期，請重新驗證",
     "updatedAt": "更新於 {time}",
     "stages": {
       "awaiting_authorization": "待提交授權",
       "queued": "排隊辦理",
       "executing": "代充執行中",
+      "awaiting_captcha": "安全人機校驗中",
+      "captcha_submitted": "人機校驗確認中",
       "credential_expired": "授權憑證已過期",
       "payment_unknown": "付款待確認",
       "manual_review": "需人工查核",
@@ -38,11 +56,15 @@
       "submit_authorization": "請填寫並提交短期帳號授權以啟動代充",
       "resubmit_authorization": "原短期授權已過期，請重新提交新的短期 Token",
       "wait": "系統正在查驗處理中，狀態將自動重新整理",
+      "awaiting_captcha": "正在完成安全人機校驗，請稍候，無需重複下單",
+      "captcha_submitted": "安全人機校驗已提交，正在繼續辦理訂閱，請稍候",
       "contact_support": "目前需要人工介入查核，請在下方提交訂單售後單或聯繫客服",
       "none": ""
     },
     "stageNotices": {
-      "credential_expired": "先前提交的短期授權憑證已過期，請取得最新短期 Token 後重新提交。",
+      "credential_expired": "先前提交的短期授權憑證已過期，請取得最新短期憑證後重新提交。",
+      "awaiting_captcha": "正在完成安全人機校驗，請稍候，無需重複下單。",
+      "captcha_submitted": "安全人機校驗已提交，正在繼續辦理訂閱，請稍候，無需重複下單。",
       "payment_unknown": "付款提交結果尚待原通路權威確認，請等待系統查核，勿視為已到帳或重複付款。",
       "manual_review": "訂單目前處於人工查核狀態，可透過下方售後入口補充資訊聯繫客服。"
     }
