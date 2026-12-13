@@ -20,9 +20,11 @@ type ListFilter struct {
 type MappingRepository interface {
 	GetByID(id uint) (*mappingdomain.Mapping, error)
 	GetByLocalProductID(productID uint) (*mappingdomain.Mapping, error)
+	GetByLocalProductIDUnscoped(productID uint) (*mappingdomain.Mapping, error)
 	GetByConnectionAndUpstreamID(connectionID, upstreamProductID uint) (*mappingdomain.Mapping, error)
 	Create(mapping *mappingdomain.Mapping) error
 	Update(mapping *mappingdomain.Mapping) error
+	RestoreAndUpdate(mapping *mappingdomain.Mapping) error
 	// UpdateUpstreamCategoryID 只刷新上游分类 ID 这一列，避免整行写回覆盖
 	// 并发同步刚更新的下架状态 / 同步时间。
 	UpdateUpstreamCategoryID(id uint, upstreamCategoryID uint) error
@@ -101,4 +103,50 @@ type ImportRepositories struct {
 // UnitOfWork 是映射导入的事务边界。
 type UnitOfWork interface {
 	WithinTransaction(fn func(ImportRepositories) error) error
+}
+
+// BindTxProductRepository 是原地绑定/解绑/同步事务内的本地商品端口。
+type BindTxProductRepository interface {
+	GetByID(id string) (*productdomain.Product, error)
+	Update(item *productdomain.Product) error
+	QuickUpdate(id string, fields map[string]interface{}) error
+}
+
+// BindTxSKURepository 是原地绑定/解绑/同步事务内的本地 SKU 端口。
+type BindTxSKURepository interface {
+	GetByID(id uint) (*productdomain.ProductSKU, error)
+	ListByProduct(productID uint, onlyActive bool) ([]productdomain.ProductSKU, error)
+	Update(item *productdomain.ProductSKU) error
+}
+
+// BindTxMappingRepository 是原地绑定/解绑/同步事务内的商品映射端口。
+type BindTxMappingRepository interface {
+	GetByLocalProductID(productID uint) (*mappingdomain.Mapping, error)
+	GetByLocalProductIDUnscoped(productID uint) (*mappingdomain.Mapping, error)
+	GetByConnectionAndUpstreamID(connectionID, upstreamProductID uint) (*mappingdomain.Mapping, error)
+	Create(mapping *mappingdomain.Mapping) error
+	Update(mapping *mappingdomain.Mapping) error
+	RestoreAndUpdate(mapping *mappingdomain.Mapping) error
+	Delete(id uint) error
+}
+
+// BindTxSKUMappingRepository 是原地绑定/解绑/同步事务内的 SKU 映射端口。
+type BindTxSKUMappingRepository interface {
+	ListByProductMapping(productMappingID uint) ([]mappingdomain.SKUMapping, error)
+	Create(mapping *mappingdomain.SKUMapping) error
+	Update(mapping *mappingdomain.SKUMapping) error
+	DeleteByProductMapping(productMappingID uint) error
+}
+
+// BindRepositories 是一次原地绑定/解绑/同步事务中绑定的全部窄端口。
+type BindRepositories struct {
+	Products    BindTxProductRepository
+	SKUs        BindTxSKURepository
+	Mappings    BindTxMappingRepository
+	SKUMappings BindTxSKUMappingRepository
+}
+
+// BindUnitOfWork 是原地绑定/解绑/同步的事务边界。
+type BindUnitOfWork interface {
+	WithinBindTransaction(fn func(BindRepositories) error) error
 }

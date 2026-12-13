@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -196,5 +197,50 @@ func TestDownloadImageRestrictsHostAndSize(t *testing.T) {
 	}
 	if _, err := adapter.DownloadImage(context.Background(), "/huge.png"); err == nil {
 		t.Fatal("oversized image must be rejected")
+	}
+}
+
+func TestGetProductWithOptsIncludeInactive(t *testing.T) {
+	disableRequestPacing(t)
+
+	var seenQueries []string
+	var seenPaths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.URL.Path)
+		seenQueries = append(seenQueries, r.URL.RawQuery)
+		// 校验签名与 path 剥离 query string 的约定一致
+		ts, err := strconv.ParseInt(r.Header.Get(HeaderTimestamp), 10, 64)
+		if err != nil {
+			t.Errorf("invalid timestamp header: %v", err)
+		}
+		wantSig := Sign("secret-key", http.MethodGet, r.URL.Path, ts, nil)
+		if gotSig := r.Header.Get(HeaderSignature); gotSig != wantSig {
+			t.Errorf("signature mismatch: got %q want %q", gotSig, wantSig)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"product":{"id":3000001,"is_active":false,"fulfillment_type":"auto","skus":[{"id":3000001,"sku_code":"ASSET-1","stock_quantity":0,"is_active":true}]}}`))
+	}))
+	defer server.Close()
+
+	adapter := NewDujiaoNextAdapter(&siteconnectiondomain.Connection{
+		BaseURL:   server.URL,
+		ApiKey:    "api-key",
+		ApiSecret: "secret-key",
+	}, t.TempDir())
+
+	// 默认 GetProduct 不带 query string，保持向后兼容
+	prod, err := adapter.GetProduct(context.Background(), 3000001)
+	if err != nil || prod == nil || prod.ID != 3000001 {
+		t.Fatalf("GetProduct failed: prod=%+v err=%v", prod, err)
+	}
+	// GetProductWithOpts 携带 include_inactive=true
+	prod2, err := GetProductWithOpts(context.Background(), adapter, 3000001, GetProductOpts{IncludeInactive: true})
+	if err != nil || prod2 == nil || prod2.ID != 3000001 || prod2.IsActive {
+		t.Fatalf("GetProductWithOpts failed: prod=%+v err=%v", prod2, err)
+	}
+	if len(seenPaths) != 2 || seenPaths[0] != "/api/v1/upstream/products/3000001" || seenPaths[1] != "/api/v1/upstream/products/3000001" {
+		t.Fatalf("unexpected paths: %v", seenPaths)
+	}
+	if seenQueries[0] != "" || seenQueries[1] != "include_inactive=true" {
+		t.Fatalf("unexpected queries: %v", seenQueries)
 	}
 }

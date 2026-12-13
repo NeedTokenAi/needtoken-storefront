@@ -210,7 +210,15 @@ func (a *DujiaoNextAdapter) ListProducts(ctx context.Context, opts ListProductsO
 // 旧版上游对下架商品也返回 404 product_unavailable → 返回 ErrUpstreamProductUnavailable
 // 新版上游下架商品改为 200 + is_active=false，调用方应根据 IsActive 字段判断
 func (a *DujiaoNextAdapter) GetProduct(ctx context.Context, productID uint) (*UpstreamProduct, error) {
+	return a.GetProductWithOpts(ctx, productID, GetProductOpts{})
+}
+
+// GetProductWithOpts 获取单个商品详情，支持携带 include_inactive=true 查询未启用/草稿态商品。
+func (a *DujiaoNextAdapter) GetProductWithOpts(ctx context.Context, productID uint, opts GetProductOpts) (*UpstreamProduct, error) {
 	path := fmt.Sprintf("/api/v1/upstream/products/%d", productID)
+	if opts.IncludeInactive {
+		path += "?include_inactive=true"
+	}
 	var result struct {
 		OK      bool            `json:"ok"`
 		Product UpstreamProduct `json:"product"`
@@ -227,6 +235,8 @@ func (a *DujiaoNextAdapter) GetProduct(ctx context.Context, productID uint) (*Up
 	}
 	return &result.Product, nil
 }
+
+var _ ProductDetailOptionsAdapter = (*DujiaoNextAdapter)(nil)
 
 // CreateOrder 发起采购单
 func (a *DujiaoNextAdapter) CreateOrder(ctx context.Context, req CreateUpstreamOrderReq) (*CreateUpstreamOrderResp, error) {

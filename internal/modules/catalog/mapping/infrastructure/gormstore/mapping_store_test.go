@@ -208,3 +208,58 @@ func TestMappingStoreDeleteHidesMappingFromEveryReadPath(t *testing.T) {
 		t.Fatalf("ListUpstreamIDsByConnection after delete = ids %v err %v; want empty", ids, err)
 	}
 }
+
+func TestMappingStoreRestoreAndPartialUniqueIndex(t *testing.T) {
+	store, _, db := setupMappingStoreTest(t)
+	product := createMappedProduct(t, db, "rebind-product", "重绑商品")
+
+	m1 := createMapping(t, store, 1, product.ID, 1001, mappingdomain.UpstreamStatusActive, true)
+	if err := store.Delete(m1.ID); err != nil {
+		t.Fatalf("soft delete mapping: %v", err)
+	}
+
+	// Unscoped 应找到刚软删的记录，并通过 RestoreAndUpdate 安全复活
+	found, err := store.GetByLocalProductIDUnscoped(product.ID)
+	if err != nil || found == nil || found.ID != m1.ID || found.DeletedAt == nil {
+		t.Fatalf("expected soft-deleted mapping from Unscoped lookup, got %+v err=%v", found, err)
+	}
+	now := time.Now()
+	found.ConnectionID = 2
+	found.UpstreamProductID = 2002
+	found.UpstreamStatus = mappingdomain.UpstreamStatusActive
+	found.IsActive = true
+	found.LastSyncedAt = &now
+	if err := store.RestoreAndUpdate(found); err != nil {
+		t.Fatalf("RestoreAndUpdate failed: %v", err)
+	}
+	active, err := store.GetByLocalProductID(product.ID)
+	if err != nil || active == nil || active.ID != m1.ID || active.UpstreamProductID != 2002 || active.ConnectionID != 2 || !active.IsActive {
+		t.Fatalf("expected restored active mapping, got %+v err=%v", active, err)
+	}
+
+	// 同 local_product_id 在存在活跃行时再次插入活跃行，仍必须被部分唯一索引拒绝
+	if err := store.Create(&mappingdomain.Mapping{
+		ConnectionID:      2,
+		LocalProductID:    product.ID,
+		UpstreamProductID: 2003,
+		UpstreamStatus:    mappingdomain.UpstreamStatusActive,
+		IsActive:          true,
+	}); err == nil {
+		t.Fatalf("expected duplicate active local_product_id insert to fail")
+	}
+
+	// 软删后同 local_product_id 插入全新映射行必须成功（部分唯一索引生效）
+	if err := store.Delete(active.ID); err != nil {
+		t.Fatalf("soft delete restored mapping: %v", err)
+	}
+	m2 := &mappingdomain.Mapping{
+		ConnectionID:      2,
+		LocalProductID:    product.ID,
+		UpstreamProductID: 2004,
+		UpstreamStatus:    mappingdomain.UpstreamStatusActive,
+		IsActive:          true,
+	}
+	if err := store.Create(m2); err != nil {
+		t.Fatalf("expected new active mapping after soft delete to succeed under partial unique index, got %v", err)
+	}
+}

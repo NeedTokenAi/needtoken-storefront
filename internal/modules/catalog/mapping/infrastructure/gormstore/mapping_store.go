@@ -57,6 +57,21 @@ func (r *MappingStore) GetByLocalProductID(productID uint) (*mappingdomain.Mappi
 	return &m, nil
 }
 
+// GetByLocalProductIDUnscoped 查询指定本地商品的映射（含软删记录，优先返回活跃记录，其次最近软删记录）。
+func (r *MappingStore) GetByLocalProductIDUnscoped(productID uint) (*mappingdomain.Mapping, error) {
+	var m mappingdomain.Mapping
+	if err := r.db.Unscoped().
+		Where("local_product_id = ?", productID).
+		Order("CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END ASC, id DESC").
+		First(&m).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &m, nil
+}
+
 func (r *MappingStore) GetByConnectionAndUpstreamID(connectionID, upstreamProductID uint) (*mappingdomain.Mapping, error) {
 	var m mappingdomain.Mapping
 	if err := r.db.Where("deleted_at IS NULL AND connection_id = ? AND upstream_product_id = ?", connectionID, upstreamProductID).First(&m).Error; err != nil {
@@ -74,6 +89,31 @@ func (r *MappingStore) Create(mapping *mappingdomain.Mapping) error {
 
 func (r *MappingStore) Update(mapping *mappingdomain.Mapping) error {
 	return r.db.Save(mapping).Error
+}
+
+// RestoreAndUpdate 复活软删除的商品映射并覆写其最新状态，避免旧唯一索引与软删行冲突。
+func (r *MappingStore) RestoreAndUpdate(mapping *mappingdomain.Mapping) error {
+	if mapping == nil || mapping.ID == 0 {
+		return errors.New("invalid product mapping")
+	}
+	if mapping.UpdatedAt.IsZero() {
+		mapping.UpdatedAt = time.Now()
+	}
+	mapping.DeletedAt = nil
+	return r.db.Unscoped().Model(&mappingdomain.Mapping{}).
+		Where("id = ?", mapping.ID).
+		Updates(map[string]interface{}{
+			"connection_id":             mapping.ConnectionID,
+			"local_product_id":          mapping.LocalProductID,
+			"upstream_product_id":       mapping.UpstreamProductID,
+			"upstream_category_id":      mapping.UpstreamCategoryID,
+			"upstream_fulfillment_type": mapping.UpstreamFulfillmentType,
+			"upstream_status":           mapping.UpstreamStatus,
+			"is_active":                 mapping.IsActive,
+			"last_synced_at":            mapping.LastSyncedAt,
+			"updated_at":                mapping.UpdatedAt,
+			"deleted_at":                nil,
+		}).Error
 }
 
 // UpdateUpstreamCategoryID 只写 upstream_category_id 一列，供回填旧映射使用。

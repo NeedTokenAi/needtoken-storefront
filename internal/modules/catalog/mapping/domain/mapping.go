@@ -19,7 +19,7 @@ const (
 type Mapping struct {
 	ID                      uint       `gorm:"primarykey" json:"id"`
 	ConnectionID            uint       `gorm:"index;not null" json:"connection_id"`
-	LocalProductID          uint       `gorm:"uniqueIndex;not null" json:"local_product_id"`
+	LocalProductID          uint       `gorm:"index:idx_product_mappings_local_product_id_active,unique,where:deleted_at IS NULL;not null" json:"local_product_id"`
 	UpstreamProductID       uint       `gorm:"not null" json:"upstream_product_id"`
 	UpstreamCategoryID      uint       `gorm:"not null;default:0" json:"upstream_category_id"`                              // 上游分类 ID，用于按分类加价；0 表示未知或上游未分类
 	UpstreamFulfillmentType string     `gorm:"type:varchar(20);not null;default:'manual'" json:"upstream_fulfillment_type"` // 上游原始交付类型（auto/manual）

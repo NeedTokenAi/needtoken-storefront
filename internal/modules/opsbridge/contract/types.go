@@ -18,15 +18,42 @@ var (
 // ConflictError wraps ErrConflict with a stable machine-readable error_code
 // for HTTP 409 responses on catalog mutation endpoints.
 type ConflictError struct {
-	Code string
+	Code    string
+	Message string
+	Details map[string]any
 }
 
 func (e *ConflictError) Error() string {
+	if e != nil && e.Message != "" {
+		return e.Message
+	}
 	return "opsbridge: conflict: " + e.Code
 }
 
 func (e *ConflictError) Unwrap() error {
 	return ErrConflict
+}
+
+// InvalidInputError wraps ErrInvalidInput with a machine-readable code, human message
+// and optional details payload for HTTP 400 responses.
+type InvalidInputError struct {
+	Code    string
+	Message string
+	Details map[string]any
+}
+
+func (e *InvalidInputError) Error() string {
+	if e != nil && e.Message != "" {
+		return e.Message
+	}
+	if e != nil && e.Code != "" {
+		return "opsbridge: invalid input: " + e.Code
+	}
+	return ErrInvalidInput.Error()
+}
+
+func (e *InvalidInputError) Unwrap() error {
+	return ErrInvalidInput
 }
 
 var (
@@ -303,46 +330,127 @@ type SKUDeleteUnitOfWork interface {
 }
 
 type ProductSKU struct {
-	ID                  uint      `json:"id"`
-	ProductID           uint      `json:"product_id"`
-	SKUCode             string    `json:"sku_code"`
-	PriceAmount         string    `json:"price_amount"`
-	CostPriceAmount     string    `json:"cost_price_amount"`
-	ManualStockTotal    int       `json:"manual_stock_total"`
-	ManualStockLocked   int       `json:"manual_stock_locked"`
-	ManualStockSold     int       `json:"manual_stock_sold"`
-	CardSecretAvailable int64     `json:"card_secret_available"`
-	UpstreamSKUID       uint      `json:"upstream_sku_id,omitempty"`
-	UpstreamStock       *int      `json:"upstream_stock,omitempty"`
-	UpstreamIsActive    *bool     `json:"upstream_is_active,omitempty"`
-	IsActive            bool      `json:"is_active"`
-	SortOrder           int       `json:"sort_order"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	ID                      uint      `json:"id"`
+	ProductID               uint      `json:"product_id"`
+	SKUCode                 string    `json:"sku_code"`
+	PriceAmount             string    `json:"price_amount"`
+	CostPriceAmount         string    `json:"cost_price_amount"`
+	ManualStockTotal        int       `json:"manual_stock_total"`
+	ManualStockLocked       int       `json:"manual_stock_locked"`
+	ManualStockSold         int       `json:"manual_stock_sold"`
+	CardSecretAvailable     int64     `json:"card_secret_available"`
+	UpstreamSKUID           uint      `json:"upstream_sku_id,omitempty"`
+	UpstreamStock           *int      `json:"upstream_stock,omitempty"`
+	UpstreamIsActive        *bool     `json:"upstream_is_active,omitempty"`
+	EntitlementContractKind string    `json:"entitlement_contract_kind,omitempty"`
+	EntitlementContractHash string    `json:"entitlement_contract_hash,omitempty"`
+	IsActive                bool      `json:"is_active"`
+	SortOrder               int       `json:"sort_order"`
+	UpdatedAt               time.Time `json:"updated_at"`
 }
 
 type Product struct {
-	ID                   uint              `json:"id"`
-	CategoryID           uint              `json:"category_id"`
-	Slug                 string            `json:"slug"`
-	Title                map[string]string `json:"title"`
-	Description          map[string]string `json:"description,omitempty"`
-	PriceAmount          string            `json:"price_amount"`
-	CostPriceAmount      string            `json:"cost_price_amount"`
-	PurchaseType         string            `json:"purchase_type"`
-	FulfillmentType      string            `json:"fulfillment_type"`
-	ManualStockTotal     int               `json:"manual_stock_total"`
-	ManualStockLocked    int               `json:"manual_stock_locked"`
-	ManualStockSold      int               `json:"manual_stock_sold"`
-	CardSecretAvailable  int64             `json:"card_secret_available"`
-	IsMapped             bool              `json:"is_mapped"`
-	UpstreamConnectionID uint              `json:"upstream_connection_id,omitempty"`
-	UpstreamProductID    uint              `json:"upstream_product_id,omitempty"`
-	UpstreamCategoryID   uint              `json:"upstream_category_id,omitempty"`
-	UpstreamStatus       string            `json:"upstream_status,omitempty"`
-	IsActive             bool              `json:"is_active"`
-	SortOrder            int               `json:"sort_order"`
-	SKUs                 []ProductSKU      `json:"skus"`
-	UpdatedAt            time.Time         `json:"updated_at"`
+	ID                      uint              `json:"id"`
+	CategoryID              uint              `json:"category_id"`
+	Slug                    string            `json:"slug"`
+	Title                   map[string]string `json:"title"`
+	Description             map[string]string `json:"description,omitempty"`
+	PriceAmount             string            `json:"price_amount"`
+	CostPriceAmount         string            `json:"cost_price_amount"`
+	PurchaseType            string            `json:"purchase_type"`
+	FulfillmentType         string            `json:"fulfillment_type"`
+	ManualStockTotal        int               `json:"manual_stock_total"`
+	ManualStockLocked       int               `json:"manual_stock_locked"`
+	ManualStockSold         int               `json:"manual_stock_sold"`
+	CardSecretAvailable     int64             `json:"card_secret_available"`
+	IsMapped                bool              `json:"is_mapped"`
+	UpstreamConnectionID    uint              `json:"upstream_connection_id,omitempty"`
+	UpstreamProductID       uint              `json:"upstream_product_id,omitempty"`
+	UpstreamCategoryID      uint              `json:"upstream_category_id,omitempty"`
+	UpstreamStatus          string            `json:"upstream_status,omitempty"`
+	EntitlementContractKind string            `json:"entitlement_contract_kind,omitempty"`
+	EntitlementContractHash string            `json:"entitlement_contract_hash,omitempty"`
+	IsActive                bool              `json:"is_active"`
+	SortOrder               int               `json:"sort_order"`
+	SKUs                    []ProductSKU      `json:"skus"`
+	UpdatedAt               time.Time         `json:"updated_at"`
+}
+
+type SKUBindingInput struct {
+	LocalSKUID    uint `json:"local_sku_id"`
+	UpstreamSKUID uint `json:"upstream_sku_id"`
+}
+
+type BindProductUpstreamInput struct {
+	ConnectionID             uint              `json:"connection_id"`
+	UpstreamProductID        uint              `json:"upstream_product_id"`
+	SKUBindings              []SKUBindingInput `json:"sku_bindings,omitempty"`
+	PreserveLocalPrice       *bool             `json:"preserve_local_price,omitempty"`
+	PreserveLocalContent     *bool             `json:"preserve_local_content,omitempty"`
+	SyncManualForm           *bool             `json:"sync_manual_form,omitempty"`
+	ForceIgnoreUnusedSecrets bool              `json:"force_ignore_unused_secrets,omitempty"`
+}
+
+type BindProductUpstreamResult struct {
+	Source                  string    `json:"source"`
+	CollectedAt             time.Time `json:"collected_at"`
+	MappingID               uint      `json:"mapping_id"`
+	ConnectionID            uint      `json:"connection_id"`
+	UpstreamProductID       uint      `json:"upstream_product_id"`
+	UpstreamStatus          string    `json:"upstream_status"`
+	LocalSKUID              uint      `json:"local_sku_id,omitempty"`
+	UpstreamSKUID           uint      `json:"upstream_sku_id,omitempty"`
+	UpstreamSKUCode         string    `json:"upstream_sku_code,omitempty"`
+	UpstreamStock           int       `json:"upstream_stock"`
+	EntitlementContractKind string    `json:"entitlement_contract_kind,omitempty"`
+	EntitlementContractHash string    `json:"entitlement_contract_hash,omitempty"`
+	Warnings                []string  `json:"warnings"`
+	Product                 *Product  `json:"product,omitempty"`
+}
+
+type UnbindProductUpstreamInput struct {
+	TargetFulfillmentType string `json:"target_fulfillment_type,omitempty"`
+	KeepActive            *bool  `json:"keep_active,omitempty"`
+	ManualStockTotal      *int   `json:"manual_stock_total,omitempty"`
+}
+
+type UnbindProductUpstreamResult struct {
+	Source                string    `json:"source"`
+	CollectedAt           time.Time `json:"collected_at"`
+	Unbound               bool      `json:"unbound"`
+	WasMapped             bool      `json:"was_mapped"`
+	ClearedMappingID      uint      `json:"cleared_mapping_id,omitempty"`
+	ClearedSKUCount       int       `json:"cleared_sku_count"`
+	TargetFulfillmentType string    `json:"target_fulfillment_type"`
+	Warnings              []string  `json:"warnings"`
+	Product               *Product  `json:"product,omitempty"`
+}
+
+type SyncProductUpstreamInput struct {
+	PreserveLocalPrice   *bool `json:"preserve_local_price,omitempty"`
+	PreserveLocalContent *bool `json:"preserve_local_content,omitempty"`
+	SyncManualForm       *bool `json:"sync_manual_form,omitempty"`
+	IncludeInactive      *bool `json:"include_inactive,omitempty"`
+}
+
+type SyncProductUpstreamResult struct {
+	Source                  string    `json:"source"`
+	CollectedAt             time.Time `json:"collected_at"`
+	MappingID               uint      `json:"mapping_id"`
+	ConnectionID            uint      `json:"connection_id"`
+	UpstreamProductID       uint      `json:"upstream_product_id"`
+	UpstreamStatus          string    `json:"upstream_status"`
+	EntitlementContractKind string    `json:"entitlement_contract_kind,omitempty"`
+	EntitlementContractHash string    `json:"entitlement_contract_hash,omitempty"`
+	Warnings                []string  `json:"warnings"`
+	Product                 *Product  `json:"product,omitempty"`
+}
+
+// ProductUpstreamBindStore abstracts in-place upstream bind/unbind/sync operations on local products.
+type ProductUpstreamBindStore interface {
+	BindProductUpstream(productID uint, input BindProductUpstreamInput) (*BindProductUpstreamResult, error)
+	UnbindProductUpstream(productID uint, input UnbindProductUpstreamInput) (*UnbindProductUpstreamResult, error)
+	SyncProductUpstream(productID uint, input SyncProductUpstreamInput) (*SyncProductUpstreamResult, error)
 }
 
 type ProductsResult struct {
@@ -1093,6 +1201,9 @@ type Bridge interface {
 	UpdateProduct(id string, input UpdateProductInput) (*Product, error)
 	DeleteProduct(id string) error
 	BatchDeleteProducts(input BatchDeleteProductsInput) (*BatchDeleteResult, error)
+	BindProductUpstream(productID uint, input BindProductUpstreamInput) (*BindProductUpstreamResult, error)
+	UnbindProductUpstream(productID uint, input UnbindProductUpstreamInput) (*UnbindProductUpstreamResult, error)
+	SyncProductUpstream(productID uint, input SyncProductUpstreamInput) (*SyncProductUpstreamResult, error)
 	CreateSKU(productID uint, input CreateSKUInput) (*ProductSKU, error)
 	UpdateSKU(id uint, input UpdateSKUInput) (*ProductSKU, error)
 	DeleteSKU(id uint) error

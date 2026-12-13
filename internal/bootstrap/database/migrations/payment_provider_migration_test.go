@@ -8,11 +8,15 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
+	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
+	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	orderstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
+	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
@@ -509,6 +513,223 @@ func TestOrderDeviceMetaMigrationPostgres(t *testing.T) {
 	t.Cleanup(func() { gormdb.DB = prev })
 	verifyOrderDeviceMetaFreshAndUpgrade(t, "postgres", func(label string) *gorm.DB {
 		schema := fmt.Sprintf("nt_order_meta_%s_%d", label, time.Now().UnixNano())
+		adminDB, err := gorm.Open(postgres.Open(baseDSN), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open postgres admin: %v", err)
+		}
+		if err := adminDB.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+			t.Fatalf("create schema %s: %v", schema, err)
+		}
+		t.Cleanup(func() {
+			_ = adminDB.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
+		})
+		sep := "?"
+		if strings.Contains(baseDSN, "?") {
+			sep = "&"
+		}
+		scopedDSN := baseDSN + sep + "search_path=" + schema
+		db, err := gorm.Open(postgres.Open(scopedDSN), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open postgres schema %s: %v", schema, err)
+		}
+		return db
+	})
+}
+
+// legacyProductMappingModel 模拟升级前的旧 schema：local_product_id 带全表无条件 uniqueIndex。
+type legacyProductMappingModel struct {
+	ID                      uint   `gorm:"primarykey"`
+	ConnectionID            uint   `gorm:"index;not null"`
+	LocalProductID          uint   `gorm:"uniqueIndex;not null"`
+	UpstreamProductID       uint   `gorm:"not null"`
+	UpstreamCategoryID      uint   `gorm:"not null;default:0"`
+	UpstreamFulfillmentType string `gorm:"type:varchar(20);not null;default:'manual'"`
+	UpstreamStatus          string `gorm:"type:varchar(16);not null;default:'active';index"`
+	IsActive                bool   `gorm:"not null;default:true"`
+	LastSyncedAt            *time.Time
+	CreatedAt               time.Time  `gorm:"index"`
+	UpdatedAt               time.Time  `gorm:"index"`
+	DeletedAt               *time.Time `gorm:"index"`
+}
+
+func (legacyProductMappingModel) TableName() string {
+	return "product_mappings"
+}
+
+func seedProductMappingMigrationParentRows(t *testing.T, db *gorm.DB, slug string) (connID uint, prodID uint) {
+	t.Helper()
+	if err := db.AutoMigrate(
+		&categorydomain.Category{},
+		&productdomain.Product{},
+		&siteconnectiondomain.Connection{},
+	); err != nil {
+		t.Fatalf("migrate parent tables: %v", err)
+	}
+	cat := &categorydomain.Category{
+		Slug:     slug + "-cat",
+		NameJSON: jsonmap.JSON{"zh-CN": "测试分类"},
+		IsActive: true,
+	}
+	if err := db.Create(cat).Error; err != nil {
+		t.Fatalf("seed category: %v", err)
+	}
+	prod := &productdomain.Product{
+		CategoryID:      cat.ID,
+		Slug:            slug + "-prod",
+		TitleJSON:       jsonmap.JSON{"zh-CN": "测试商品"},
+		PriceAmount:     money.FromDecimal(decimal.NewFromInt(10)),
+		PurchaseType:    constants.ProductPurchaseMember,
+		FulfillmentType: constants.FulfillmentTypeManual,
+		IsActive:        true,
+	}
+	if err := db.Create(prod).Error; err != nil {
+		t.Fatalf("seed product: %v", err)
+	}
+	conn := &siteconnectiondomain.Connection{
+		Name:      slug + "-conn",
+		BaseURL:   "https://glue.example.test",
+		ApiKey:    "k",
+		ApiSecret: "s",
+		Protocol:  constants.ConnectionProtocolDujiaoNext,
+		Status:    constants.ConnectionStatusActive,
+	}
+	if err := db.Create(conn).Error; err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+	return conn.ID, prod.ID
+}
+
+func verifyProductMappingActiveUniqueIndexMigration(t *testing.T, dialect string, openDB func(label string) *gorm.DB) {
+	t.Helper()
+
+	t.Run(dialect+"_upgrade_from_legacy_unique_index", func(t *testing.T) {
+		db := openDB("upgrade")
+		connID, prodID := seedProductMappingMigrationParentRows(t, db, "upgrade")
+		if err := db.AutoMigrate(&legacyProductMappingModel{}); err != nil {
+			t.Fatalf("migrate legacy schema: %v", err)
+		}
+		deletedAt := time.Now().UTC()
+		if err := db.Create(&legacyProductMappingModel{
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
+			UpstreamProductID: 1001,
+			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
+			IsActive:          true,
+			DeletedAt:         &deletedAt,
+		}).Error; err != nil {
+			t.Fatalf("seed soft-deleted legacy mapping: %v", err)
+		}
+		if err := db.Create(&mappingdomain.Mapping{
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
+			UpstreamProductID: 1002,
+			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
+			IsActive:          true,
+		}).Error; err == nil {
+			t.Fatalf("expected legacy unique index to reject duplicate local_product_id before migration")
+		}
+
+		gormdb.DB = db
+		if err := db.AutoMigrate(&mappingdomain.Mapping{}); err != nil {
+			t.Fatalf("auto migrate new mapping model: %v", err)
+		}
+		if err := ensureProductMappingActiveUniqueIndex(); err != nil {
+			t.Fatalf("ensureProductMappingActiveUniqueIndex first run: %v", err)
+		}
+		if err := ensureProductMappingActiveUniqueIndex(); err != nil {
+			t.Fatalf("ensureProductMappingActiveUniqueIndex idempotent rerun: %v", err)
+		}
+		if db.Migrator().HasIndex(&mappingdomain.Mapping{}, legacyProductMappingLocalProductUniqueIndex) {
+			t.Fatalf("legacy unique index %s must be removed", legacyProductMappingLocalProductUniqueIndex)
+		}
+
+		if err := db.Create(&mappingdomain.Mapping{
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
+			UpstreamProductID: 1002,
+			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
+			IsActive:          true,
+		}).Error; err != nil {
+			t.Fatalf("expected insert after soft-delete to succeed post-migration: %v", err)
+		}
+		if err := db.Create(&mappingdomain.Mapping{
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
+			UpstreamProductID: 1003,
+			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
+			IsActive:          true,
+		}).Error; err == nil {
+			t.Fatalf("expected active partial unique index to block second active row for same local_product_id")
+		}
+	})
+
+	t.Run(dialect+"_fresh_install", func(t *testing.T) {
+		db := openDB("fresh")
+		connID, prodID := seedProductMappingMigrationParentRows(t, db, "fresh")
+		gormdb.DB = db
+		if err := db.AutoMigrate(&mappingdomain.Mapping{}); err != nil {
+			t.Fatalf("fresh auto migrate: %v", err)
+		}
+		if err := ensureProductMappingActiveUniqueIndex(); err != nil {
+			t.Fatalf("ensureProductMappingActiveUniqueIndex on fresh db: %v", err)
+		}
+		deletedAt := time.Now().UTC()
+		if err := db.Create(&mappingdomain.Mapping{
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
+			UpstreamProductID: 2001,
+			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
+			IsActive:          true,
+			DeletedAt:         &deletedAt,
+		}).Error; err != nil {
+			t.Fatalf("seed soft-deleted mapping: %v", err)
+		}
+		if err := db.Create(&mappingdomain.Mapping{
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
+			UpstreamProductID: 2002,
+			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
+			IsActive:          true,
+		}).Error; err != nil {
+			t.Fatalf("fresh install must allow re-creating mapping after soft delete: %v", err)
+		}
+		if err := db.Create(&mappingdomain.Mapping{
+			ConnectionID:      connID,
+			LocalProductID:    prodID,
+			UpstreamProductID: 2003,
+			UpstreamStatus:    mappingdomain.UpstreamStatusActive,
+			IsActive:          true,
+		}).Error; err == nil {
+			t.Fatalf("fresh install must block duplicate active local_product_id")
+		}
+	})
+}
+
+func TestProductMappingActiveUniqueIndexMigrationSQLite(t *testing.T) {
+	prev := gormdb.DB
+	t.Cleanup(func() { gormdb.DB = prev })
+	verifyProductMappingActiveUniqueIndexMigration(t, "sqlite", func(label string) *gorm.DB {
+		dsn := fmt.Sprintf("file:pm_unique_idx_%s_%d?mode=memory&cache=shared", label, time.Now().UnixNano())
+		db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open sqlite %s: %v", label, err)
+		}
+		return db
+	})
+}
+
+func TestProductMappingActiveUniqueIndexMigrationPostgres(t *testing.T) {
+	baseDSN := strings.TrimSpace(os.Getenv("NEEDTOKEN_STOREFRONT_TEST_POSTGRES_DSN"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+	}
+	if baseDSN == "" {
+		t.Skip("NEEDTOKEN_STOREFRONT_TEST_POSTGRES_DSN / TEST_POSTGRES_DSN not set")
+	}
+	prev := gormdb.DB
+	t.Cleanup(func() { gormdb.DB = prev })
+	verifyProductMappingActiveUniqueIndexMigration(t, "postgres", func(label string) *gorm.DB {
+		schema := fmt.Sprintf("nt_pm_idx_%s_%d", label, time.Now().UnixNano())
 		adminDB, err := gorm.Open(postgres.Open(baseDSN), &gorm.Config{})
 		if err != nil {
 			t.Fatalf("open postgres admin: %v", err)

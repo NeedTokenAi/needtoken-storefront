@@ -34,6 +34,11 @@ type SettingsProvider interface {
 	GetUpstreamSyncInterval(fallbackInterval string) (time.Duration, error)
 }
 
+// CardSecretStockReader 读取商品未使用的卡密库存，供原地绑定前守卫检查。
+type CardSecretStockReader interface {
+	CountByProduct(productID, skuID uint) (total, available, used int64, err error)
+}
+
 // FulfillmentCheckoutChecker re-reads a single-unit offer before payment.
 // The result says whether the order requires a verified online payment.
 type FulfillmentCheckoutChecker interface {

@@ -25,3 +25,46 @@ var (
 	ErrPlanTokenLimitReached      = errors.New("API account token limit reached")
 	ErrPlanEligibilityUnavailable = errors.New("API plan eligibility unavailable")
 )
+
+var (
+	ErrLocalProductNotFound = errors.New("local product not found")
+	ErrBindInvalidInput     = errors.New("invalid upstream bind input")
+	ErrBindConflict         = errors.New("upstream bind conflict")
+	ErrConnectionNotActive  = errors.New("upstream site connection is not active")
+)
+
+// BindValidationError 表示原地绑定/解绑/同步的参数或前置规则不满足（对应 HTTP 400）。
+type BindValidationError struct {
+	Code    string
+	Message string
+	Details map[string]any
+}
+
+func (e *BindValidationError) Error() string {
+	if e != nil && e.Message != "" {
+		return e.Message
+	}
+	return ErrBindInvalidInput.Error()
+}
+
+func (e *BindValidationError) Unwrap() error {
+	return ErrBindInvalidInput
+}
+
+// BindConflictError 表示原地绑定前置冲突（如原 auto 商品尚有未售卡密、或上游标品已被其它商品绑定，对应 HTTP 409）。
+type BindConflictError struct {
+	Code    string
+	Message string
+	Details map[string]any
+}
+
+func (e *BindConflictError) Error() string {
+	if e != nil && e.Message != "" {
+		return e.Message
+	}
+	return ErrBindConflict.Error()
+}
+
+func (e *BindConflictError) Unwrap() error {
+	return ErrBindConflict
+}

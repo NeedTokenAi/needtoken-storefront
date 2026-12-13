@@ -294,8 +294,11 @@ func TestCatalogMappingImplementationLivesInBoundedContext(t *testing.T) {
 	}
 	assertFileDeclaresTypes(t, filepath.Join(applicationRoot, "service.go"), []string{"Options", "Service"})
 	assertFileDeclaresFunctions(t, filepath.Join(applicationRoot, "service.go"), []string{
-		"NewService", "SetCategoryCreator", "SetSettings",
+		"NewService", "SetCategoryCreator", "SetSettings", "SetCardSecretStock",
 		"GetByID", "List", "SetActive", "Delete", "GetSKUMappings", "GetMappedUpstreamIDs",
+	})
+	assertFileDeclaresFunctions(t, filepath.Join(applicationRoot, "bind.go"), []string{
+		"BindLocalProduct", "UnbindLocalProduct", "SyncLocalProduct",
 	})
 	assertFileDeclaresFunctions(t, filepath.Join(applicationRoot, "import.go"), []string{
 		"ImportUpstreamProduct", "ImportUpstreamProductWithAutoCategory", "importUpstreamProduct",
@@ -330,7 +333,7 @@ func TestCatalogMappingImplementationLivesInBoundedContext(t *testing.T) {
 	assertDirectoryGoFileBudget(t, mappingRoot, 0)
 	assertDirectoryGoFileBudget(t, domainRoot, 1)
 	assertDirectoryGoFileBudget(t, contractRoot, 3)
-	assertDirectoryGoFileBudget(t, applicationRoot, 11)
+	assertDirectoryGoFileBudget(t, applicationRoot, 13)
 	assertDirectoryGoFileBudget(t, storeRoot, 4)
 	assertDirectoryGoFileBudget(t, transportRoot, 2)
 	assertDirectoryGoFileBudget(t, integrationRoot, 1)

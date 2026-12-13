@@ -121,6 +121,11 @@ func NewHandler(c *container.Container) *opstransport.Handler {
 			mappingRepo: c.ProductMappingRepo,
 		})
 	}
+	if c.ProductMappingService != nil {
+		svc.WithProductUpstreamBinder(&productUpstreamBinderAdapter{
+			svc: c.ProductMappingService,
+		})
+	}
 	if c.OrderStore != nil && c.OrderRefundService != nil {
 		svc.WithOrderRefunds(&orderRefundStoreAdapter{
 			orders:  c.OrderStore,
@@ -792,6 +797,162 @@ type upstreamStoreAdapter struct {
 	connections *siteconnectionapp.Service
 	mappings    upstreamMappingService
 	mappingRepo mappingcontract.MappingRepository
+}
+
+type productUpstreamBinderService interface {
+	BindLocalProduct(localProductID uint, input mappingapp.BindLocalProductInput) (*mappingapp.BindLocalProductResult, error)
+	UnbindLocalProduct(localProductID uint, input mappingapp.UnbindLocalProductInput) (*mappingapp.UnbindLocalProductResult, error)
+	SyncLocalProduct(localProductID uint, input mappingapp.SyncLocalProductInput) (*mappingapp.SyncLocalProductResult, error)
+}
+
+type productUpstreamBinderAdapter struct {
+	svc productUpstreamBinderService
+}
+
+func translateProductUpstreamBindError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var valErr *mappingcontract.BindValidationError
+	if errors.As(err, &valErr) {
+		return &opscontract.InvalidInputError{
+			Code:    valErr.Code,
+			Message: valErr.Message,
+			Details: valErr.Details,
+		}
+	}
+	var confErr *mappingcontract.BindConflictError
+	if errors.As(err, &confErr) {
+		return &opscontract.ConflictError{
+			Code:    confErr.Code,
+			Message: confErr.Message,
+			Details: confErr.Details,
+		}
+	}
+	switch {
+	case errors.Is(err, mappingcontract.ErrLocalProductNotFound),
+		errors.Is(err, mappingcontract.ErrMappingNotFound),
+		errors.Is(err, mappingcontract.ErrUpstreamProductNotFound),
+		errors.Is(err, siteconnectioncontract.ErrNotFound):
+		return opscontract.ErrNotFound
+	case errors.Is(err, mappingcontract.ErrConnectionNotActive):
+		return &opscontract.InvalidInputError{
+			Code:    "upstream_connection_inactive",
+			Message: "指定的上游连接未处于启用状态，请先启用后再绑定",
+		}
+	case errors.Is(err, mappingcontract.ErrBindInvalidInput):
+		return opscontract.ErrInvalidInput
+	case errors.Is(err, mappingcontract.ErrMappingAlreadyExists),
+		errors.Is(err, mappingcontract.ErrBindConflict):
+		return &opscontract.ConflictError{
+			Code:    "upstream_product_already_mapped",
+			Message: "该上游标品已被其他本地商品绑定",
+		}
+	default:
+		return err
+	}
+}
+
+func (a *productUpstreamBinderAdapter) BindProductUpstream(productID uint, input opscontract.BindProductUpstreamInput) (*opscontract.BindProductUpstreamResult, error) {
+	if a.svc == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	skuBindings := make([]mappingapp.SKUBindingInput, 0, len(input.SKUBindings))
+	for _, b := range input.SKUBindings {
+		skuBindings = append(skuBindings, mappingapp.SKUBindingInput{
+			LocalSKUID:    b.LocalSKUID,
+			UpstreamSKUID: b.UpstreamSKUID,
+		})
+	}
+	res, err := a.svc.BindLocalProduct(productID, mappingapp.BindLocalProductInput{
+		ConnectionID:             input.ConnectionID,
+		UpstreamProductID:        input.UpstreamProductID,
+		SKUBindings:              skuBindings,
+		PreserveLocalPrice:       input.PreserveLocalPrice,
+		PreserveLocalContent:     input.PreserveLocalContent,
+		SyncManualForm:           input.SyncManualForm,
+		ForceIgnoreUnusedSecrets: input.ForceIgnoreUnusedSecrets,
+	})
+	if err != nil {
+		return nil, translateProductUpstreamBindError(err)
+	}
+	warnings := res.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	return &opscontract.BindProductUpstreamResult{
+		Source:                  "storefront",
+		CollectedAt:             time.Now().UTC(),
+		MappingID:               res.MappingID,
+		ConnectionID:            res.ConnectionID,
+		UpstreamProductID:       res.UpstreamProductID,
+		UpstreamStatus:          res.UpstreamStatus,
+		LocalSKUID:              res.LocalSKUID,
+		UpstreamSKUID:           res.UpstreamSKUID,
+		UpstreamSKUCode:         res.UpstreamSKUCode,
+		UpstreamStock:           res.UpstreamStock,
+		EntitlementContractKind: res.EntitlementContractKind,
+		EntitlementContractHash: res.EntitlementContractHash,
+		Warnings:                warnings,
+	}, nil
+}
+
+func (a *productUpstreamBinderAdapter) UnbindProductUpstream(productID uint, input opscontract.UnbindProductUpstreamInput) (*opscontract.UnbindProductUpstreamResult, error) {
+	if a.svc == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	res, err := a.svc.UnbindLocalProduct(productID, mappingapp.UnbindLocalProductInput{
+		TargetFulfillmentType: input.TargetFulfillmentType,
+		KeepActive:            input.KeepActive,
+		ManualStockTotal:      input.ManualStockTotal,
+	})
+	if err != nil {
+		return nil, translateProductUpstreamBindError(err)
+	}
+	warnings := res.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	return &opscontract.UnbindProductUpstreamResult{
+		Source:                "storefront",
+		CollectedAt:           time.Now().UTC(),
+		Unbound:               res.Unbound,
+		WasMapped:             res.WasMapped,
+		ClearedMappingID:      res.ClearedMappingID,
+		ClearedSKUCount:       res.ClearedSKUCount,
+		TargetFulfillmentType: res.TargetFulfillmentType,
+		Warnings:              warnings,
+	}, nil
+}
+
+func (a *productUpstreamBinderAdapter) SyncProductUpstream(productID uint, input opscontract.SyncProductUpstreamInput) (*opscontract.SyncProductUpstreamResult, error) {
+	if a.svc == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	res, err := a.svc.SyncLocalProduct(productID, mappingapp.SyncLocalProductInput{
+		PreserveLocalPrice:   input.PreserveLocalPrice,
+		PreserveLocalContent: input.PreserveLocalContent,
+		SyncManualForm:       input.SyncManualForm,
+		IncludeInactive:      input.IncludeInactive,
+	})
+	if err != nil {
+		return nil, translateProductUpstreamBindError(err)
+	}
+	warnings := res.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	return &opscontract.SyncProductUpstreamResult{
+		Source:                  "storefront",
+		CollectedAt:             time.Now().UTC(),
+		MappingID:               res.MappingID,
+		ConnectionID:            res.ConnectionID,
+		UpstreamProductID:       res.UpstreamProductID,
+		UpstreamStatus:          res.UpstreamStatus,
+		EntitlementContractKind: res.EntitlementContractKind,
+		EntitlementContractHash: res.EntitlementContractHash,
+		Warnings:                warnings,
+	}, nil
 }
 
 func mapUpstreamConn(c siteconnectiondomain.Connection) opscontract.UpstreamConnection {

@@ -177,3 +177,110 @@ func TestFulfillmentCheckoutRequiresAvailableSKUAndExecutableRoute(t *testing.T)
 	product.EntitlementContractHash = strings.Repeat("c", 64)
 	check(false, false)
 }
+
+func TestFulfillmentCheckoutAllowsNonOpenAIPlatformsAndPolicyRouted(t *testing.T) {
+	hash := strings.Repeat("d", 64)
+	requireFalse := false
+
+	cases := []struct {
+		name       string
+		platform   string
+		route      string
+		plan       string
+		authReq    *bool
+		wantAllow  bool
+		wantOnline bool
+	}{
+		{name: "gemini policy_routed no auth", platform: "gemini", route: "policy_routed", plan: "plus-monthly", authReq: &requireFalse, wantAllow: true, wantOnline: false},
+		{name: "claude policy_routed no auth", platform: "claude", route: "policy_routed", plan: "pro-monthly", authReq: &requireFalse, wantAllow: true, wantOnline: false},
+		{name: "xai policy_routed no auth", platform: "xai", route: "policy_routed", plan: "supergrok-monthly", authReq: &requireFalse, wantAllow: true, wantOnline: false},
+		{name: "cursor policy_routed no auth", platform: "cursor", route: "policy_routed", plan: "pro-monthly", authReq: &requireFalse, wantAllow: true, wantOnline: false},
+		{name: "gemini_web self-hosted route", platform: "gemini", route: "gemini_web", plan: "plus-monthly", authReq: nil, wantAllow: true, wantOnline: false},
+		{name: "xai_web self-hosted route", platform: "xai", route: "xai_web", plan: "supergrok-monthly", authReq: nil, wantAllow: true, wantOnline: false},
+		{name: "claude_web self-hosted route", platform: "claude", route: "claude_web", plan: "pro-monthly", authReq: nil, wantAllow: true, wantOnline: false},
+		{name: "cursor_web self-hosted route", platform: "cursor", route: "cursor_web", plan: "pro-monthly", authReq: nil, wantAllow: true, wantOnline: false},
+		{name: "third_party_topup external channel", platform: "gemini", route: "third_party_topup", plan: "plus-monthly", authReq: nil, wantAllow: true, wantOnline: false},
+		{name: "unknown route still blocked", platform: "gemini", route: "apple_iap", plan: "plus-monthly", authReq: nil, wantAllow: false, wantOnline: false},
+		{name: "policy_routed missing auth flag blocked", platform: "gemini", route: "policy_routed", plan: "plus-monthly", authReq: nil, wantAllow: false, wantOnline: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			terms := map[string]any{
+				"version": 1, "platform": tc.platform, "route": tc.route, "route_version": 1,
+				"plan": tc.plan, "period": "month", "renewal_policy": "single_cycle", "budget_minor": "2000", "currency": "USD",
+			}
+			product := &upstream.UpstreamProduct{
+				ID:                         22,
+				IsActive:                   true,
+				OrderAuthorizationRequired: tc.authReq,
+				EntitlementContractHash:    hash,
+				EntitlementContract:        map[string]any{"kind": "recharge", "subscription_contract": terms},
+				SKUs:                       []upstream.UpstreamSKU{{ID: 901, IsActive: true, StockQuantity: -1}},
+			}
+			svc := &Service{
+				connections: planCheckoutConnections{fulfillmentAdapter{product: product}},
+				mappings:    &reservationMappingRepo{row: &mappingdomain.Mapping{ID: 7, ConnectionID: 77, LocalProductID: 11, UpstreamProductID: 22, IsActive: true, UpstreamStatus: mappingdomain.UpstreamStatusActive}},
+				skuMappings: planCheckoutSKUMappings{row: &mappingdomain.SKUMapping{ProductMappingID: 7, LocalSKUID: 111, UpstreamSKUID: 901, UpstreamIsActive: true}},
+			}
+			gotOnline, err := svc.CheckFulfillmentCheckout(111, "recharge", hash)
+			if (err == nil) != tc.wantAllow || gotOnline != tc.wantOnline {
+				t.Fatalf("got online=%v err=%v, want allow=%v online=%v", gotOnline, err, tc.wantAllow, tc.wantOnline)
+			}
+		})
+	}
+}
+
+type deleteTestMappingRepo struct {
+	mappingcontract.MappingRepository
+	row     *mappingdomain.Mapping
+	deleted bool
+}
+
+func (r *deleteTestMappingRepo) GetByID(uint) (*mappingdomain.Mapping, error) { return r.row, nil }
+func (r *deleteTestMappingRepo) Delete(uint) error                            { r.deleted = true; return nil }
+
+type deleteTestSKUMappingRepo struct {
+	mappingcontract.SKUMappingRepository
+	deleted bool
+}
+
+func (r *deleteTestSKUMappingRepo) DeleteByProductMapping(uint) error { r.deleted = true; return nil }
+
+func TestDeleteMappingClearsSKUEntitlementAndReservationTerms(t *testing.T) {
+	sku := &productdomain.ProductSKU{
+		ID:                       111,
+		ProductID:                11,
+		IsActive:                 true,
+		EntitlementContractJSON:  map[string]any{"kind": "plan"},
+		EntitlementContractHash:  strings.Repeat("f", 64),
+		RequiresReservation:      true,
+		ReservationPolicyKnown:   true,
+		ReservationContractJSON:  reservationContract(),
+		ReservationConnectionID:  77,
+		ReservationUpstreamSKUID: 901,
+	}
+	prodRepo := &reservationProductRepo{row: &productdomain.Product{
+		ID:              11,
+		FulfillmentType: constants.FulfillmentTypeUpstream,
+		IsMapped:        true,
+		IsActive:        true,
+	}}
+	skuRepo := &reservationSKURepo{rows: map[uint]*productdomain.ProductSKU{111: sku}}
+	mapRepo := &deleteTestMappingRepo{row: &mappingdomain.Mapping{ID: 7, LocalProductID: 11}}
+	skuMapRepo := &deleteTestSKUMappingRepo{}
+	svc := &Service{mappings: mapRepo, skuMappings: skuMapRepo, products: prodRepo, skus: skuRepo}
+
+	if err := svc.Delete(7); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	if !mapRepo.deleted || !skuMapRepo.deleted || prodRepo.row.IsMapped || prodRepo.row.FulfillmentType != constants.FulfillmentTypeManual || prodRepo.row.IsActive {
+		t.Fatalf("unexpected post-delete mapping/product state: %+v", prodRepo.row)
+	}
+	got := skuRepo.rows[111]
+	if got.EntitlementContractJSON != nil || got.EntitlementContractHash != "" ||
+		got.RequiresReservation || got.ReservationPolicyKnown || got.ReservationContractJSON != nil ||
+		got.ReservationConnectionID != 0 || got.ReservationUpstreamSKUID != 0 {
+		t.Fatalf("Delete must clear all SKU entitlement and reservation fields, got %+v", got)
+	}
+}
