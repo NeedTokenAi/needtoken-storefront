@@ -443,8 +443,9 @@ void giftCardTurnstileRef
 .nt-checkout-channels img { width: 24px; height: 24px; object-fit: contain; flex: none; }
 .nt-checkout-channels small { color: var(--ui-text-muted); font-size: 12px; line-height: 1.6; }
 .nt-checkout-status { margin: 12px 0; }
-.nt-checkout-order :deep(input:not([type=checkbox])) { min-height: 44px; border-radius: 8px; font-size: 14px; box-shadow: none; transition: border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
+.nt-checkout-order :deep(input:not([type=checkbox])) { min-height: 44px; border-radius: 8px; font-size: 14px; box-shadow: none; transition: border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), box-shadow var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
 .nt-checkout-order :deep(input:not([type=checkbox]):hover:not(:disabled):not(:focus-visible)) { border-color: var(--ui-border-strong); }
+.nt-checkout-order :deep(input:not([type=checkbox]):focus-visible) { outline: none; border-color: var(--ui-accent); --tw-ring-shadow: 0 0 #0000; box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 18%, transparent); }
 .nt-checkout-order :deep(input[aria-invalid="true"]) { border-color: var(--nt-warning-ink); }
 .nt-checkout-order :deep(input:disabled) { color: var(--ui-text-muted); cursor: not-allowed; }
 .nt-checkout-order :deep(.nt-invoice-editor) { margin-top: 24px; padding-top: 24px; }
@@ -454,7 +455,8 @@ void giftCardTurnstileRef
 .nt-checkout-secure { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 16px; color: var(--ui-text-muted); font-size: 12px; }
 .nt-checkout-submit-hint { margin-top: 12px; color: var(--ui-text-muted); text-align: center; font-size: 12px; line-height: 1.8; }
 .nt-checkout :deep(svg) { stroke-width: 1.5; }
-.nt-checkout :is(button, a, input):focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
+.nt-checkout :is(button, a, input[type="checkbox"]):focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+@media (forced-colors: active) { .nt-checkout-order :deep(input:not([type=checkbox]):focus-visible) { outline: 2px solid Highlight; outline-offset: 1px; box-shadow: none; } }
 @keyframes checkout-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @keyframes checkout-spin { to { transform: rotate(360deg); } }
 @media (max-width: 1000px) and (min-width: 801px) {

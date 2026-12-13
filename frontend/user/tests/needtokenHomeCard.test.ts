@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
-  homeCardBrand, homeCardPlan, homeCardPriceSuffix, homeCardSku, homeCardTitle, sortHomeProductsByPrice,
+  homeCardBrand, homeCardPlan, homeCardPriceSuffix, homeCardSku, homeCardTitle,
+  resolveHomeCardCta, resolveHomeCardCtaKey, sortHomeProductsByPrice,
 } from '../src/templates/needtoken/lib/homeCardPresentation.ts'
 import type { ServiceProduct, ServiceSku } from '../src/templates/needtoken/lib/serviceCatalog.ts'
 import { serviceAvailability, serviceCardKey, serviceCardProducts, serviceSkuPrice } from '../src/templates/needtoken/lib/serviceCatalog.ts'
@@ -111,4 +113,115 @@ test('Meta, Gemini and Grok are explicit brands with local, immediately renderab
   assert.equal(homeCardBrand(product(1, [], { title: 'Grok subscription' }), null, 'en-US'), 'grok')
   assert.equal(homeCardBrand(product(1, [], { title: 'Meta + ChatGPT bundle' }), null, 'en-US'), 'unknown')
   assert.equal(homeCardBrand(product(1, [], { title: 'Metaverse Grokking Geminish' }), null, 'en-US'), 'unknown')
+})
+
+test('resolveHomeCardCtaKey classifies recharge, credits/quota, accounts, sold-out, pending and fallback deterministically', () => {
+  // 1. Recharge & top-up products (ignoring fulfillment_type='auto')
+  assert.equal(
+    resolveHomeCardCtaKey(
+      product(1, [], { slug: 'chatgpt-pro-200-recharge', fulfillment_type: 'auto', category: { id: 3, slug: 'chatgpt-recharge' }, tags: ['chatgpt', 'recharge'] }),
+      'recharge',
+      'available',
+    ),
+    'recharge',
+  )
+  // 2. Credit / quota / plans products even without explicit kind
+  assert.equal(
+    resolveHomeCardCtaKey(
+      product(2, [], { slug: 'gpt-credits-pack', tags: ['gpt', 'credit'] }),
+      undefined,
+      'available',
+    ),
+    'recharge',
+  )
+  assert.equal(
+    resolveHomeCardCtaKey(
+      product(3, [], { slug: 'api-quota-pack', tags: ['quota'] }),
+      undefined,
+      'available',
+    ),
+    'recharge',
+  )
+  assert.equal(
+    resolveHomeCardCtaKey(
+      product(4, [], { slug: 'starter-tier', category: { id: 9, slug: 'plans' } }),
+      undefined,
+      'available',
+    ),
+    'recharge',
+  )
+  // 3. Ready account products (including null/empty tags like chatgpt-pro-500, and fulfillment_type='auto')
+  assert.equal(
+    resolveHomeCardCtaKey(
+      product(5, [], { slug: 'chatgpt-pro-500', fulfillment_type: 'auto', category: { id: 6, slug: 'chatgpt-accounts' }, tags: undefined }),
+      'rental',
+      'available',
+    ),
+    'buy',
+  )
+  assert.equal(
+    resolveHomeCardCtaKey(
+      product(6, [], { slug: 'claude-ready-seat', tags: ['ready-account'] }),
+      undefined,
+      'available',
+    ),
+    'buy',
+  )
+  // 4. Sold out & pending always take precedence
+  assert.equal(
+    resolveHomeCardCtaKey(
+      product(7, [], { slug: 'chatgpt-plus-recharge', category: { id: 3, slug: 'chatgpt-recharge' } }),
+      'recharge',
+      'sold_out',
+    ),
+    'sold_out',
+  )
+  assert.equal(
+    resolveHomeCardCtaKey(
+      product(8, [], { slug: 'chatgpt-plus-accounts', category: { id: 6, slug: 'chatgpt-accounts' } }),
+      'rental',
+      'unknown',
+    ),
+    'pending',
+  )
+  // 5. Fallback for uncategorized / generic items
+  assert.equal(
+    resolveHomeCardCtaKey(
+      product(9, [], { slug: 'custom-consulting', tags: undefined }),
+      undefined,
+      'available',
+    ),
+    'default',
+  )
+})
+
+test('resolveHomeCardCta honors explicit display_meta.cta_label only when available and locale files include all CTA keys', () => {
+  const skuWithCustomCta = option(11, '133.40', {
+    display_meta: {
+      cta_label: { 'zh-CN': '极速代充', 'zh-TW': '極速代儲', 'en-US': 'Express top up' },
+    },
+  })
+  const prod = product(1, [skuWithCustomCta], { slug: 'chatgpt-plus-recharge', category: { id: 3, slug: 'chatgpt-recharge' } })
+  assert.deepEqual(resolveHomeCardCta(prod, skuWithCustomCta, 'recharge', 'available', 'zh-CN'), {
+    key: 'recharge',
+    customLabel: '极速代充',
+  })
+  assert.deepEqual(resolveHomeCardCta(prod, skuWithCustomCta, 'recharge', 'available', 'en-US'), {
+    key: 'recharge',
+    customLabel: 'Express top up',
+  })
+  assert.deepEqual(resolveHomeCardCta(prod, skuWithCustomCta, 'recharge', 'sold_out', 'zh-CN'), {
+    key: 'sold_out',
+    customLabel: '',
+  })
+
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US']) {
+    const raw = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'))
+    const cta = raw?.needtoken?.homeLibrary?.cta
+    assert.ok(cta && typeof cta === 'object', `${locale} missing needtoken.homeLibrary.cta`)
+    for (const key of ['recharge', 'buy', 'default', 'soldOut', 'pending']) {
+      assert.equal(typeof cta[key], 'string', `${locale} missing cta.${key}`)
+      assert.ok(cta[key].trim().length > 0, `${locale} empty cta.${key}`)
+    }
+  }
 })

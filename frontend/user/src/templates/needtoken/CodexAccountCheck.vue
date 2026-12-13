@@ -1106,7 +1106,7 @@ progress::-moz-progress-bar { border-radius: 999px; background: var(--ui-accent)
 }
 
 .account-tool a:hover { color: var(--ui-accent); }
-.account-tool :is(a, button, select, textarea):focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
+.account-tool :is(a, button):focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
 
 @keyframes check-spin { to { transform: rotate(360deg); } }
 @keyframes account-pending { 50% { opacity: 0.45; } }

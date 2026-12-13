@@ -14,6 +14,7 @@ import { type PageAlert } from '../utils/alerts'
 import { amountToCents, basisPointsToPercent, centsToAmount, parseInteger, rateToBasisPoints } from '../utils/money'
 import { buildSkuDisplayText, normalizeSkuId } from '../utils/sku'
 import { refreshCartStockSnapshots, cartItemPurchaseLimit as itemPurchaseLimit, cartItemPurchaseMin as itemPurchaseMin } from '../utils/cartStock'
+import { resolveCartItemAvailableStock } from '../utils/publicStock'
 import { getImageUrl } from '../utils/image'
 import { getAffiliateCode, getAffiliateVisitorKey } from '../utils/affiliate'
 import { saveGuestOrderAuth } from '../utils/guestOrderAuth'
@@ -1069,52 +1070,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
     return originalCents !== null && payableCents !== null && originalCents > payableCents
   }
 
-  const normalizeStockNumber = (value: unknown) => {
-    const numberValue = Number(value)
-    if (!Number.isFinite(numberValue)) return 0
-    return Math.max(Math.floor(numberValue), 0)
-  }
-
-  const normalizeManualStockTotal = (value: unknown) => {
-    const numberValue = Number(value)
-    if (!Number.isFinite(numberValue)) return 0
-    const integerValue = Math.floor(numberValue)
-    if (integerValue === -1) return -1
-    return Math.max(integerValue, 0)
-  }
-
-  const hasItemStockSnapshot = (item: CartItem) => Boolean(String(item.skuStockSnapshotAt || '').trim())
-
-  const shouldEnforceItemStock = (item: CartItem) => {
-    if (item.skuStockQuantityHidden === true) return false
-    if (item.fulfillmentType === 'auto') return true
-    if (item.fulfillmentType === 'upstream') return true
-    if (item.fulfillmentType !== 'manual') return false
-    if (!hasItemStockSnapshot(item)) return false
-    const total = normalizeManualStockTotal(item.skuManualStockTotal)
-    if (total === -1) return false
-    if (item.skuStockEnforced === true) return true
-    if (item.skuStockEnforced === false) return false
-    return true
-  }
-
-  const itemAvailableStock = (item: CartItem) => {
-    if (item.skuStockQuantityHidden === true) {
-      return item.skuStockStatus === 'out_of_stock' ? 0 : null
-    }
-    if (!shouldEnforceItemStock(item)) return null
-    if (item.fulfillmentType === 'upstream') {
-      const upstreamStock = Number(item.skuUpstreamStock ?? 0)
-      if (upstreamStock === -1) return null // 无限库存
-      return Math.max(upstreamStock, 0)
-    }
-    if (item.fulfillmentType === 'auto') {
-      return normalizeStockNumber(item.skuAutoStockAvailable)
-    }
-    const total = normalizeManualStockTotal(item.skuManualStockTotal)
-    if (total === -1) return null
-    return total
-  }
+  const itemAvailableStock = (item: CartItem) => resolveCartItemAvailableStock(item)
 
   const itemMaxQuantity = (item: CartItem) => {
     const available = itemAvailableStock(item)

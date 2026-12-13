@@ -5,6 +5,8 @@ import {
   serviceAvailability,
   serviceDescriptionText,
   serviceSkuPrice,
+  type ServiceAvailability,
+  type ServiceKind,
   type ServiceProduct,
   type ServiceCardProduct,
   type ServiceSku,
@@ -105,4 +107,97 @@ export function homeCardPlan(title: string, sku: ServiceSku | null, locale: stri
 /** Editors accept '/月' as well as '月'; render one separator in either case. */
 export function homeCardPriceSuffix(suffix: string): string {
   return suffix.trim().replace(/^[\s/／]+/, '').trim()
+}
+
+export type HomeCardCtaKey = 'recharge' | 'buy' | 'default' | 'sold_out' | 'pending'
+
+const RECHARGE_SIGNAL_RE = /(?:^|[-_\s])(?:recharge|topup|top-up|credit|credits|quota)(?:$|[-_\s])/i
+const PLAN_CATEGORY_RE = /(?:^|[-_\s])plans?(?:$|[-_\s])/i
+const RENTAL_SIGNAL_RE = /(?:^|[-_\s])(?:accounts?|rental|ready[-_\s]?accounts?)(?:$|[-_\s])/i
+
+/**
+ * Deterministic layered CTA intent resolution for compact product cards.
+ * Never inspects `fulfillment_type` because upstream-mapped recharge and account
+ * products both present `fulfillment_type = 'auto'`.
+ */
+export function resolveHomeCardCtaKey(
+  product: Pick<ServiceCardProduct, 'slug' | 'category' | 'tags'>,
+  kind: ServiceKind | null | undefined,
+  availability: ServiceAvailability,
+): HomeCardCtaKey {
+  if (availability === 'sold_out') return 'sold_out'
+  if (availability !== 'available') return 'pending'
+
+  const categorySlug = String(product?.category?.slug || '').trim().toLowerCase()
+  const productSlug = String(product?.slug || '').trim().toLowerCase()
+  const tags = Array.isArray(product?.tags)
+    ? product.tags.map(tag => String(tag || '').trim().toLowerCase()).filter(Boolean)
+    : []
+
+  const hasRechargeSignal =
+    kind === 'recharge' ||
+    RECHARGE_SIGNAL_RE.test(categorySlug) ||
+    RECHARGE_SIGNAL_RE.test(productSlug) ||
+    PLAN_CATEGORY_RE.test(categorySlug) ||
+    tags.some(tag => RECHARGE_SIGNAL_RE.test(tag) || PLAN_CATEGORY_RE.test(tag))
+
+  if (hasRechargeSignal) return 'recharge'
+
+  const hasRentalSignal =
+    kind === 'rental' ||
+    RENTAL_SIGNAL_RE.test(categorySlug) ||
+    RENTAL_SIGNAL_RE.test(productSlug) ||
+    tags.some(tag => RENTAL_SIGNAL_RE.test(tag))
+
+  if (hasRentalSignal) return 'buy'
+
+  return 'default'
+}
+
+export interface HomeCardCtaResolution {
+  key: HomeCardCtaKey
+  customLabel: string
+}
+
+function readLocalizedDisplayMetaText(rawMeta: unknown, field: string, locale: string): string {
+  let meta: unknown = rawMeta
+  if (typeof meta === 'string' && meta.length < 16000) {
+    try { meta = JSON.parse(meta) } catch { return '' }
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return ''
+  const value = (meta as Record<string, unknown>)[field]
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return ''
+    if (trimmed.startsWith('{') && trimmed.length < 16000) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return serviceDescriptionText(getLocalizedText(parsed as Record<string, unknown>, locale))
+        }
+      } catch {
+        // Plain string CTA label
+      }
+    }
+    return serviceDescriptionText(trimmed)
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return serviceDescriptionText(getLocalizedText(value as Record<string, unknown>, locale))
+  }
+  return ''
+}
+
+export function resolveHomeCardCta(
+  product: Pick<ServiceCardProduct, 'slug' | 'category' | 'tags'>,
+  sku: ServiceSku | null,
+  kind: ServiceKind | null | undefined,
+  availability: ServiceAvailability,
+  locale: string,
+): HomeCardCtaResolution {
+  const key = resolveHomeCardCtaKey(product, kind, availability)
+  if (availability !== 'available') {
+    return { key, customLabel: '' }
+  }
+  const customLabel = readLocalizedDisplayMetaText(sku?.display_meta, 'cta_label', locale)
+  return { key, customLabel }
 }

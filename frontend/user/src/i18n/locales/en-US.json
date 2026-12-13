@@ -3438,7 +3438,14 @@
       "payUsdt": "USDT",
       "payChains": "BEP20 · TRC20",
       "loadError": "Products could not be loaded.",
-      "empty": "This category has no products to show."
+      "empty": "This category has no products to show.",
+      "cta": {
+        "recharge": "Top up",
+        "buy": "Buy now",
+        "default": "Order now",
+        "soldOut": "Sold out",
+        "pending": "Unavailable"
+      }
     },
     "apiUse": {
       "title": "Use it in tools",

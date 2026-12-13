@@ -10,6 +10,7 @@ import {
   cartItemPurchaseMin as itemPurchaseMin,
 } from '../utils/cartStock'
 import { getImageUrl } from '../utils/image'
+import { resolveCartItemAvailableStock } from '../utils/publicStock'
 import { useLocalized } from './useProduct'
 import { toast } from './useToast'
 
@@ -115,52 +116,7 @@ export function useCart() {
     return getImageUrl(rawImage)
   }
 
-  const normalizeStockNumber = (value: unknown) => {
-    const numberValue = Number(value)
-    if (!Number.isFinite(numberValue)) return 0
-    return Math.max(Math.floor(numberValue), 0)
-  }
-
-  const normalizeManualStockTotal = (value: unknown) => {
-    const numberValue = Number(value)
-    if (!Number.isFinite(numberValue)) return 0
-    const integerValue = Math.floor(numberValue)
-    if (integerValue === -1) return -1
-    return Math.max(integerValue, 0)
-  }
-
-  const hasItemStockSnapshot = (item: CartItem) => Boolean(String(item.skuStockSnapshotAt || '').trim())
-
-  const shouldEnforceItemStock = (item: CartItem) => {
-    if (item.skuStockQuantityHidden === true) return false
-    if (item.fulfillmentType === 'auto') return true
-    if (item.fulfillmentType === 'upstream') return true
-    if (item.fulfillmentType !== 'manual') return false
-    if (!hasItemStockSnapshot(item)) return false
-    const total = normalizeManualStockTotal(item.skuManualStockTotal)
-    if (total === -1) return false
-    if (item.skuStockEnforced === true) return true
-    if (item.skuStockEnforced === false) return false
-    return true
-  }
-
-  const itemAvailableStock = (item: CartItem) => {
-    if (item.skuStockQuantityHidden === true) {
-      return item.skuStockStatus === 'out_of_stock' ? 0 : null
-    }
-    if (!shouldEnforceItemStock(item)) return null
-    if (item.fulfillmentType === 'upstream') {
-      const upstreamStock = Number(item.skuUpstreamStock ?? 0)
-      if (upstreamStock === -1) return null
-      return Math.max(upstreamStock, 0)
-    }
-    if (item.fulfillmentType === 'auto') {
-      return normalizeStockNumber(item.skuAutoStockAvailable)
-    }
-    const total = normalizeManualStockTotal(item.skuManualStockTotal)
-    if (total === -1) return null
-    return total
-  }
+  const itemAvailableStock = (item: CartItem) => resolveCartItemAvailableStock(item)
 
   const itemMaxQuantity = (item: CartItem) => {
     const available = itemAvailableStock(item)

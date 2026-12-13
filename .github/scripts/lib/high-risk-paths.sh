@@ -68,6 +68,12 @@ is_high_risk_path() {
       frontend/user/src/api/radar.ts | frontend/user/src/api/wallet.ts | frontend/user/src/api/types.ts | frontend/user/src/api/index.ts | \
       frontend/user/src/style.css | frontend/user/src/components/ui/select/SelectContent.vue | \
       frontend/user/src/composables/useCheckout.ts | \
+      frontend/user/src/composables/useProductDetail.ts | \
+      frontend/user/src/composables/useCart.ts | \
+      frontend/user/src/stores/cart.ts | \
+      frontend/user/src/utils/cartStock.ts | \
+      frontend/user/src/utils/publicStock.ts | \
+      frontend/user/src/components/ProductQuickBuy.vue | \
       frontend/user/src/stores/userAuth.ts | frontend/user/src/stores/userProfile.ts | \
       frontend/user/src/composables/usePersonalCenter.ts | \
       frontend/user/src/composables/useForgot.ts | frontend/user/src/composables/useNotFound.ts | \
