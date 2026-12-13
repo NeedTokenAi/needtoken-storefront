@@ -18,6 +18,7 @@ import {
   isGrokAuthorizationPlatform,
   requestGoogleSessionSlot,
   requiresOnlinePayment,
+  resolveFulfillmentActionMessageKey,
   resolveFulfillmentStageNotice,
   resolveGoogleExtensionPanelMode,
   resolveGoogleSessionEndpoints,
@@ -690,4 +691,48 @@ test('online-only items disable the wallet on preview and split-order retry', ()
   assert.equal(requiresOnlinePayment({ children: [{ items: [] }, preview] }), true)
   assert.equal(requiresOnlinePayment({ items: [{ sku_snapshot: {} }] }), false)
   assert.equal(requiresOnlinePayment(null), false)
+})
+
+test('fulfillment next_action allowlist never leaks raw i18n keys when missing, none, or unknown', () => {
+  const validActions = [
+    'submit_authorization',
+    'submit_google_session',
+    'awaiting_google_session',
+    'resubmit_authorization',
+    'wait',
+    'processing',
+    'awaiting_captcha',
+    'captcha_submitted',
+    'awaiting_3ds',
+    'awaiting_region_confirm',
+    'delivered',
+    'contact_support',
+  ]
+  for (const action of validActions) {
+    assert.equal(
+      resolveFulfillmentActionMessageKey(action),
+      `subscriptionAuthorization.actions.${action}`,
+    )
+    assert.equal(
+      resolveFulfillmentActionMessageKey(`  ${action.toUpperCase()}  `),
+      `subscriptionAuthorization.actions.${action}`,
+    )
+  }
+
+  for (const invalid of [undefined, null, '', '   ', 'none', 'NONE', 'undefined', 'unknown_action']) {
+    assert.equal(resolveFulfillmentActionMessageKey(invalid), null)
+  }
+
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US']) {
+    const actions = JSON.parse(
+      readFileSync(resolve(import.meta.dirname, `../src/i18n/locales/${locale}.json`), 'utf8'),
+    ).subscriptionAuthorization.actions
+    for (const action of validActions) {
+      assert.ok(typeof actions[action] === 'string' && actions[action].trim().length > 0, `${locale} missing actions.${action}`)
+    }
+  }
+
+  const panelSource = readFileSync(resolve(import.meta.dirname, '../src/components/SubscriptionAuthorizationPanel.vue'), 'utf8')
+  assert.equal(panelSource.includes('resolveFulfillmentActionMessageKey'), true)
+  assert.equal(panelSource.includes('subscriptionAuthorization.actions.${'), false)
 })
