@@ -4101,6 +4101,47 @@
       "previewFailed": "卡密無效或暫不可兌換",
       "redeemSuccess": "已入帳 {amount} 至統一餘額，並自動開啟餘額折抵"
     },
+    "checkoutVouchers": {
+      "summaryBoth": "使用優惠券或禮品卡折抵",
+      "summaryCouponOnly": "使用優惠券（選填）",
+      "tabCoupon": "優惠券",
+      "tabGiftCard": "禮品卡儲值餘額",
+      "tabsLabel": "優惠券與禮品卡切換",
+      "applyAction": "套用",
+      "clearAction": "清除",
+      "appliedBadge": "已套用",
+      "savedBadge": "已折抵 {amount}"
+    },
+    "purchaseCompact": {
+      "confirmAndCheckout": "確認方案並結算",
+      "payNow": "立即安全付款",
+      "stepPayShort": "確認付款",
+      "stepDeliveryShort": "授權 / 交付",
+      "highlightsTitle": "核心權益",
+      "fulfillmentPreviewTitle": "下單流程",
+      "detailsToggle": "商品說明、使用須知與購買公告",
+      "checkoutDetailsToggle": "查看下單須知與商品說明",
+      "selectedPlanSummary": "已選：{plan} × {count}",
+      "securePaymentHint": "付款後直達訂單交付 · 金額以伺服端核驗為準",
+      "invoiceRequestShort": "需要電子發票",
+      "fulfillmentSteps": {
+        "recharge": {
+          "s1": "付款",
+          "s2": "訂單頁提交短期授權",
+          "s3": "自動核驗到帳"
+        },
+        "account": {
+          "s1": "付款",
+          "s2": "訂單頁加密一次性領號",
+          "s3": "修改密碼獨享"
+        },
+        "auto": {
+          "s1": "付款",
+          "s2": "自動發放 / 入帳",
+          "s3": "訂單頁查看回執"
+        }
+      }
+    },
     "radarStats": {
       "title": "重置統計與日曆",
       "averageRemaining": "依歷史平均間隔，還差",
