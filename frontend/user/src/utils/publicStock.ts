@@ -21,13 +21,15 @@ const normalizeStockNumber = (value: unknown) => {
   return Math.max(Math.floor(numberValue), 0)
 }
 
-const normalizeManualStockTotal = (value: unknown) => {
+export const normalizeUnlimitedStockNumber = (value: unknown) => {
   const numberValue = Number(value)
   if (!Number.isFinite(numberValue)) return 0
   const integerValue = Math.floor(numberValue)
-  if (integerValue === -1) return -1
-  return Math.max(integerValue, 0)
+  if (integerValue < 0) return -1
+  return integerValue
 }
+
+const normalizeManualStockTotal = (value: unknown) => normalizeUnlimitedStockNumber(value)
 
 const normalizeStockStatus = (value: unknown, fallbackQuantity: number | null) => {
   const status = String(value || '').trim()
@@ -97,4 +99,59 @@ export const resolveSkuStockDisplay = (product: any, sku: any): PublicStockDispl
   if (display === STOCK_DISPLAY_HIDDEN) return { kind: 'hidden' }
   if (status === STOCK_STATUS_LOW_STOCK) return { kind: 'low_stock' }
   return { kind: 'in_stock' }
+}
+
+export interface CartStockItemLike {
+  fulfillmentType?: string
+  skuStockStatus?: string
+  skuStockQuantityHidden?: boolean
+  skuStockEnforced?: boolean
+  skuStockSnapshotAt?: string
+  skuManualStockTotal?: number
+  skuAutoStockAvailable?: number
+  skuUpstreamStock?: number
+}
+
+const hasCartItemStockSnapshot = (item: CartStockItemLike) => Boolean(String(item.skuStockSnapshotAt || '').trim())
+
+export const shouldEnforceCartItemStock = (item: CartStockItemLike): boolean => {
+  if (item.skuStockQuantityHidden === true) return false
+  if (String(item.skuStockStatus || '').trim() === STOCK_STATUS_UNLIMITED) return false
+  if (item.fulfillmentType === 'auto') return true
+  if (item.fulfillmentType === 'upstream') return true
+  if (item.fulfillmentType !== 'manual') return false
+  if (!hasCartItemStockSnapshot(item)) return false
+  const total = normalizeManualStockTotal(item.skuManualStockTotal)
+  if (total === -1) return false
+  if (item.skuStockEnforced === true) return true
+  if (item.skuStockEnforced === false) return false
+  return true
+}
+
+/**
+ * 与详情页 resolveSkuAvailableStock 保持同一无限库存口径：
+ * - 上游对接重写为 auto 时 auto_stock_available < 0 或 stock_status === 'unlimited' 均表示无限库存（返回 null）；
+ * - 兼容历史持久化缓存中曾被钳成 0 但带有 skuStockStatus === 'unlimited' 的条目；
+ * - 有限库存为 0 或 out_of_stock 仍严格返回 0 判售罄。
+ */
+export const resolveCartItemAvailableStock = (item: CartStockItemLike): number | null => {
+  const status = String(item.skuStockStatus || '').trim()
+  if (item.skuStockQuantityHidden === true) {
+    return status === STOCK_STATUS_OUT_OF_STOCK ? 0 : null
+  }
+  if (status === STOCK_STATUS_UNLIMITED) return null
+  if (!shouldEnforceCartItemStock(item)) return null
+  if (item.fulfillmentType === 'upstream') {
+    const upstreamStock = Number(item.skuUpstreamStock ?? 0)
+    if (Number.isFinite(upstreamStock) && upstreamStock < 0) return null
+    return normalizeStockNumber(upstreamStock)
+  }
+  if (item.fulfillmentType === 'auto') {
+    const autoStock = Number(item.skuAutoStockAvailable ?? 0)
+    if (Number.isFinite(autoStock) && autoStock < 0) return null
+    return normalizeStockNumber(autoStock)
+  }
+  const total = normalizeManualStockTotal(item.skuManualStockTotal)
+  if (total === -1) return null
+  return total
 }

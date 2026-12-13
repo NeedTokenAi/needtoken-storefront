@@ -17,10 +17,13 @@
           <img v-if="image && !imageFailed" :src="image" :class="{ 'is-loaded': imageLoaded }" width="88" height="80" decoding="async" alt="" @load="imageLoaded = true" @error="imageFailed = true" />
         </div>
       </div>
-      <p class="home-price-amount">
-        <span class="home-price-value"><small v-if="priceParts.prefix" class="home-price-currency">{{ priceParts.prefix }}</small>{{ priceParts.value }}</span>
-        <small v-if="priceSuffix && price">/ {{ priceSuffix }}</small>
-      </p>
+      <div class="home-price-footer">
+        <p class="home-price-amount">
+          <span class="home-price-value"><small v-if="priceParts.prefix" class="home-price-currency">{{ priceParts.prefix }}</small>{{ priceParts.value }}</span>
+          <small v-if="priceSuffix && price">/ {{ priceSuffix }}</small>
+        </p>
+        <span class="home-price-cta" :class="{ 'is-muted': !available }" aria-hidden="true">{{ ctaText }}</span>
+      </div>
     </div>
   </component>
 </template>
@@ -35,7 +38,7 @@ import { useDisplayCurrency } from '../composables/useDisplayCurrency'
 import { formatServiceMoney } from '../lib/displayMoney'
 import { serviceAvailability, serviceSkuPrice, type ServiceKind, type ServiceCardProduct } from '../lib/serviceCatalog'
 import { serviceCardTitle, serviceSkuPresentation, serviceVariantLabel } from '../lib/serviceVariants'
-import { homeCardBrand, homeCardPlan, homeCardPriceSuffix, homeCardSku, homeCardTitle } from '../lib/homeCardPresentation'
+import { homeCardBrand, homeCardPlan, homeCardPriceSuffix, homeCardSku, homeCardTitle, resolveHomeCardCta, type HomeCardCtaKey } from '../lib/homeCardPresentation'
 import ProductBrandMark from './ProductBrandMark.vue'
 import PlanArtwork from './PlanArtwork.vue'
 
@@ -67,6 +70,15 @@ const officialChip = computed(() => priceSuffix.value && officialReference.value
 const image = computed(() => getFirstImageUrl(props.product.images))
 watch(image, () => { imageFailed.value = false; imageLoaded.value = false })
 const target = computed(() => ({ path: `/products/${props.product.slug}`, query: { sku: String(sku.value?.id || 0), checkout: '1' } }))
+const CTA_I18N_KEYS: Record<HomeCardCtaKey, string> = {
+  recharge: 'needtoken.homeLibrary.cta.recharge',
+  buy: 'needtoken.homeLibrary.cta.buy',
+  default: 'needtoken.homeLibrary.cta.default',
+  sold_out: 'needtoken.homeLibrary.cta.soldOut',
+  pending: 'needtoken.homeLibrary.cta.pending',
+}
+const ctaResolution = computed(() => resolveHomeCardCta(props.product, sku.value, props.kind, availability.value, appStore.locale))
+const ctaText = computed(() => ctaResolution.value.customLabel || t(CTA_I18N_KEYS[ctaResolution.value.key]))
 function onCardPointerMove(event: PointerEvent) {
   if (event.pointerType === 'touch') return
   const el = event.currentTarget as HTMLElement | null
@@ -98,10 +110,13 @@ function onCardPointerMove(event: PointerEvent) {
 .home-price-variant { color: var(--ui-text-muted); font-size: 11px; line-height: 18px; overflow-wrap: anywhere; }
 .home-price-state { display: inline-flex; align-items: center; gap: 4px; color: var(--nt-warning-ink); font-size: 11px; line-height: 18px; }
 .home-price-state::before { content: ''; width: 4px; height: 4px; flex: none; border-radius: 50%; background: var(--nt-warning-ink); }
-.home-price-amount { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; max-width: 100%; margin-top: auto; padding-top: 4px; color: var(--ui-text-primary); font-size: 28px; font-weight: 600; line-height: 32px; font-variant-numeric: tabular-nums lining-nums; }
-.home-price-value { min-width: 0; overflow-wrap: anywhere; }
-.home-price-amount > small { color: var(--ui-text-muted); font-size: 12px; line-height: 16px; font-weight: 400; }
+.home-price-footer { position: relative; z-index: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; margin-top: auto; padding-top: 6px; }
+.home-price-amount { display: flex; flex: 1 1 auto; flex-wrap: nowrap; align-items: baseline; gap: 2px 4px; min-width: 0; margin: 0; color: var(--ui-text-primary); font-size: 26px; font-weight: 600; line-height: 30px; font-variant-numeric: tabular-nums lining-nums; white-space: nowrap; }
+.home-price-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.home-price-amount > small { flex: none; color: var(--ui-text-muted); font-size: 12px; line-height: 16px; font-weight: 400; }
 .home-price-currency { margin-right: 2px; font-size: .58em; font-weight: 500; line-height: 1; white-space: pre; }
+.home-price-cta { flex: none; display: inline-flex; align-items: center; justify-content: center; height: 26px; padding: 0 10px; border: 1px solid var(--nt-benefit-border); border-radius: 999px; background: var(--nt-benefit-bg); color: var(--nt-benefit-fg); box-shadow: var(--nt-benefit-shadow); font-size: 11.5px; font-weight: 650; line-height: 1; letter-spacing: 0; white-space: nowrap; transition: border-color var(--nt-motion-fast, 120ms), background var(--nt-motion-fast, 120ms), box-shadow var(--nt-motion-enter, 180ms), transform var(--nt-duration-rebound, 480ms) var(--nt-ease-spring); }
+.home-price-cta.is-muted { border-color: var(--ui-border); background: var(--ui-bg-soft); color: var(--ui-text-muted); box-shadow: none; font-weight: 500; }
 .home-price-art { position: absolute; right: 0; top: 0; width: 72px; height: 56px; perspective: 900px; pointer-events: none; }
 .home-price-art__fallback { position: absolute; inset: 0; transition: opacity var(--nt-motion-enter, 180ms), transform 440ms var(--nt-ease-spring); }
 .home-price-art__fallback.is-hidden { opacity: 0; }
@@ -112,6 +127,7 @@ function onCardPointerMove(event: PointerEvent) {
 .home-price-card:focus-visible .home-price-mark { transform: translateY(-1px) rotate(-5deg) scale(1.04); }
 .home-price-card:focus-visible .home-price-name { color: var(--nt-accent-ink-hover); }
 .home-price-card:focus-visible .home-price-art img, .home-price-card:focus-visible .home-price-art__fallback { transform: translateY(-2px) rotate(-2deg); }
+.home-price-card:not(.is-unavailable):focus-visible .home-price-cta { border-color: var(--nt-benefit-border-hover); background: var(--nt-benefit-bg-hover); box-shadow: var(--nt-benefit-shadow-hover); transform: translateY(-1px); }
 @media (hover: hover) {
   .home-price-card:hover { transform: translateY(-3px); border-color: var(--nt-card-border-hover); background: var(--nt-surface-hover); box-shadow: var(--nt-card-shadow-hover); }
   .home-price-card:hover::before, .home-price-card:hover::after { opacity: 1; }
@@ -119,9 +135,11 @@ function onCardPointerMove(event: PointerEvent) {
   .home-price-card:hover .home-price-name { color: var(--nt-accent-ink-hover); }
   .home-price-card:hover .home-price-art img { transform: translateY(-3px) rotate(-2.5deg) scale(1.03); }
   .home-price-card:hover .home-price-art__fallback { transform: translateY(-2px) rotateX(4deg); }
+  .home-price-card:not(.is-unavailable):hover .home-price-cta { border-color: var(--nt-benefit-border-hover); background: var(--nt-benefit-bg-hover); box-shadow: var(--nt-benefit-shadow-hover); transform: translateY(-1px); }
 }
 a.home-price-card:active { transform: translateY(0) scale(0.985); box-shadow: var(--nt-card-shadow); transition-duration: var(--nt-duration-press, 80ms); }
 a.home-price-card:active .home-price-mark, a.home-price-card:active .home-price-art img, a.home-price-card:active .home-price-art__fallback { transform: none; }
+a.home-price-card:active .home-price-cta { transform: scale(0.96); transition-duration: var(--nt-duration-press, 80ms); }
 @media (min-width: 1440px) {
   .home-price-card { min-height: 132px; padding: 12px; border-radius: 16px; }
   .home-price-topline { grid-template-columns: 20px minmax(0, 1fr) 13px; gap: 6px; }
@@ -130,8 +148,10 @@ a.home-price-card:active .home-price-mark, a.home-price-card:active .home-price-
   .home-price-invoice-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .home-price-meta { min-height: 44px; gap: 4px; padding-right: 60px; }
   .home-price-official { padding-inline: 5px; }
-  .home-price-amount { padding-top: 4px; font-size: 24px; line-height: 28px; gap: 2px 4px; }
+  .home-price-footer { gap: 6px; padding-top: 4px; }
+  .home-price-amount { font-size: clamp(18px, 1.4vw, 21px); line-height: 24px; gap: 2px 3px; }
   .home-price-amount > small { font-size: 11px; }
+  .home-price-cta { height: 24px; padding: 0 8px; font-size: 11px; }
   .home-price-art { right: 0; top: 0; width: 56px; height: 44px; }
   .home-price-art img { width: 52px; height: 42px; }
 }
@@ -140,11 +160,12 @@ a.home-price-card:active .home-price-mark, a.home-price-card:active .home-price-
   .home-price-card { padding: 14px; }
   .home-price-name { font-size: 15px; }
   .home-price-invoice-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-  .home-price-amount { font-size: 26px; line-height: 30px; }
+  .home-price-amount { font-size: 22px; line-height: 26px; }
+  .home-price-cta { height: 24px; padding: 0 8px; font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .home-price-card, .home-price-card::before, .home-price-card::after, .home-price-name, .home-price-mark, .home-price-art img, .home-price-art__fallback { transition: none; }
+  .home-price-card, .home-price-card::before, .home-price-card::after, .home-price-name, .home-price-mark, .home-price-art img, .home-price-art__fallback, .home-price-cta { transition: none; }
   .home-price-card::after { display: none; }
-  .home-price-card:is(:hover, :focus-visible, :active), .home-price-card:is(:hover, :focus-visible, :active) :is(.home-price-mark, .home-price-art img, .home-price-art__fallback) { transform: none; }
+  .home-price-card:is(:hover, :focus-visible, :active), .home-price-card:is(:hover, :focus-visible, :active) :is(.home-price-mark, .home-price-art img, .home-price-art__fallback, .home-price-cta) { transform: none; }
 }
 </style>

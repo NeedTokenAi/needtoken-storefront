@@ -503,15 +503,20 @@ body.nt-tokens :is(a, button).nt-button-purchase:is(:disabled, [aria-disabled="t
   color: var(--nt-pill-active-fg);
 }
 
-:is(.nt-scope, body.nt-tokens) :where(a, button, summary):focus-visible {
+:is(.nt-scope, body.nt-tokens) :where(a, button, summary, input[type="checkbox"], input[type="radio"], [role="tab"]):focus-visible {
   outline: 2px solid var(--ui-accent);
-  outline-offset: 4px;
+  outline-offset: 2px;
 }
 
-:is(.nt-scope, body.nt-tokens) :where(input, select, textarea):focus-visible {
+:is(.nt-scope, body.nt-tokens) :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea
+):focus-visible {
   outline: none;
   border-color: var(--ui-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-accent) 18%, transparent);
+  --tw-ring-shadow: 0 0 #0000;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 18%, transparent);
 }
 
 .nt-scope .nt-mono,
@@ -600,6 +605,15 @@ body.nt-tokens :is(a, button).nt-button-purchase:is(:disabled, [aria-disabled="t
   }
   :is(.nt-scope, body.nt-tokens) .nt-specular-overlay::after { display: none; }
   .nt-scope .nt-glass-pill:is([aria-pressed="true"], [aria-selected="true"]) { outline: 2px solid Highlight; outline-offset: 2px; }
+  :is(.nt-scope, body.nt-tokens) :where(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea
+  ):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+    box-shadow: none;
+  }
 }
 dialog.nt-modal-dialog:modal {
   overscroll-behavior: contain;

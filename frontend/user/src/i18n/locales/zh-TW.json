@@ -3438,7 +3438,14 @@
       "payUsdt": "USDT",
       "payChains": "BEP20 · TRC20",
       "loadError": "商品暫時沒有載入出來。",
-      "empty": "這個分類下還沒有可展示的商品。"
+      "empty": "這個分類下還沒有可展示的商品。",
+      "cta": {
+        "recharge": "立刻儲值",
+        "buy": "立刻購買",
+        "default": "立即選購",
+        "soldOut": "已售罄",
+        "pending": "暫不可購"
+      }
     },
     "apiUse": {
       "title": "工具裡使用",

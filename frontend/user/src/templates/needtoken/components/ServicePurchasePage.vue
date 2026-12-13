@@ -444,13 +444,15 @@ watch(() => route.query.checkout, value => {
 .summary-original { font-size: 12px; color: var(--ui-text-muted); text-decoration: line-through; margin-top: 8px; font-variant-numeric: tabular-nums; }
 .summary-badge { display: inline-flex; background: var(--ui-accent-soft); color: var(--ui-accent); font-size: 12px; border-radius: 4px; padding: 4px 8px; margin-top: 12px; }
 .quantity-row { margin-top: 24px; border-top: 1px solid var(--ui-border); padding-top: 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
-.quantity-control { display: flex; min-height: 44px; border: 1px solid var(--ui-border-strong); border-radius: 8px; transition: border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
-.quantity-control:focus-within { border-color: var(--ui-accent); }
-.quantity-control button { display: grid; place-items: center; width: 40px; border-radius: 7px; transition: background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
+.quantity-control { display: flex; min-height: 44px; overflow: hidden; border: 1px solid var(--ui-border-strong); border-radius: 8px; transition: border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), box-shadow var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
+.quantity-control:focus-within { border-color: var(--ui-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 18%, transparent); }
+.quantity-control button { display: grid; place-items: center; width: 40px; border-radius: 0; transition: background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
 .quantity-control button:hover:not(:disabled) { background: var(--ui-bg-soft); }
 .quantity-control button:active:not(:disabled) { background: var(--ui-bg-muted); }
+.quantity-control button:focus-visible { outline: none; background: var(--ui-accent-soft); color: var(--ui-accent); }
 .quantity-control button:disabled { color: var(--ui-text-muted); opacity: .5; cursor: not-allowed; }
 .quantity-control input { width: 40px; text-align: center; background: transparent; border: 0; border-left: 1px solid var(--ui-border); border-right: 1px solid var(--ui-border); font-size: 13px; font-variant-numeric: tabular-nums; }
+.quantity-control input:focus-visible { outline: none; box-shadow: none; border-color: var(--ui-border); }
 .summary-stock { margin-top: 8px; font-size: 12px; color: var(--ui-text-muted); text-align: right; }
 .summary-note { margin-top: 16px; font-size: 12px; line-height: 1.8; color: var(--ui-text-muted); }
 .purchase-primary, .purchase-secondary { width: 100%; min-height: 48px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 10px; font-size: 14px; font-weight: 500; transition: background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), transform var(--nt-duration-rebound, 480ms) var(--nt-ease-spring); }
@@ -508,7 +510,8 @@ watch(() => route.query.checkout, value => {
 .mobile-purchase-action { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; max-width: 58%; flex: none; padding: 12px 16px; border-radius: 8px; font-size: 14px; font-weight: 500; }
 .mobile-purchase-action:disabled { cursor: not-allowed; }
 .nt-purchase-page :deep(svg) { stroke-width: 1.5; }
-button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+@media (forced-colors: active) { .quantity-control:focus-within { outline: 2px solid Highlight; outline-offset: 1px; box-shadow: none; } }
 @keyframes purchase-pulse { 50% { opacity: .6; } }
 @keyframes purchase-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (max-width: 1050px) and (min-width: 851px) {
