@@ -450,6 +450,86 @@ func UserJWTAuthMiddleware(secretKey string, userRepo usercontract.Store, sessio
 	}
 }
 
+// OptionalUserJWTAuthMiddleware 尝试从公开接口请求头提取已登录用户身份。
+// 若未携带令牌或令牌无效/过期/吊销，则不拦截请求，保持游客态（user_id 未设置）继续执行。
+func OptionalUserJWTAuthMiddleware(secretKey string, userRepo usercontract.Store, sessionValidators ...usersessioncontract.SessionValidator) gin.HandlerFunc {
+	var sessionValidator usersessioncontract.SessionValidator
+	for _, v := range sessionValidators {
+		if v != nil {
+			sessionValidator = v
+			break
+		}
+	}
+	return func(c *gin.Context) {
+		if secretKey == "" || userRepo == nil {
+			c.Next()
+			return
+		}
+		authHeader := c.GetHeader(authHeaderKey)
+		if authHeader == "" {
+			c.Next()
+			return
+		}
+		parts := strings.SplitN(authHeader, " ", 2)
+		if !(len(parts) == 2 && parts[0] == authSchemeBearer) || strings.TrimSpace(parts[1]) == "" {
+			c.Next()
+			return
+		}
+
+		parser := newHS256JWTParser()
+		claims := &userauthapp.UserJWTClaims{}
+		token, err := parser.ParseWithClaims(parts[1], claims, func(token *jwt.Token) (interface{}, error) {
+			return []byte(secretKey), nil
+		})
+		if err != nil || !token.Valid || claims.UserID == 0 || !jwttoken.IsAccessType(claims.Typ) {
+			c.Next()
+			return
+		}
+		if claims.ResellerID != resellercontract.RequestResellerID(c.Request.Context()) {
+			c.Next()
+			return
+		}
+
+		if cached, hit, cacheErr := cache.GetUserAuthState(c.Request.Context(), claims.UserID); cacheErr == nil && hit && cached != nil {
+			if !isActiveUserStatus(cached.Status) || claims.TokenVersion != cached.TokenVersion || !isIssuedAfterInvalidBeforeUnix(claims.IssuedAt, cached.TokenInvalidBefore) {
+				c.Next()
+				return
+			}
+			if sessionValidator != nil && claims.SessionID != "" && !sessionValidator.ValidateAccessSession(c.Request.Context(), claims.UserID, claims.SessionID) {
+				c.Next()
+				return
+			}
+			c.Set("user_id", claims.UserID)
+			c.Set("user_email", claims.Email)
+			c.Set("user_session_id", claims.SessionID)
+			c.Set("user_device_id", claims.DeviceID)
+			c.Next()
+			return
+		}
+
+		user, err := userRepo.GetByID(claims.UserID)
+		if err != nil || user == nil || !isActiveUserStatus(user.Status) {
+			c.Next()
+			return
+		}
+		if claims.TokenVersion != user.TokenVersion || !isIssuedAfterInvalidBefore(claims.IssuedAt, user.TokenInvalidBefore) {
+			c.Next()
+			return
+		}
+		if sessionValidator != nil && claims.SessionID != "" && !sessionValidator.ValidateAccessSession(c.Request.Context(), claims.UserID, claims.SessionID) {
+			c.Next()
+			return
+		}
+		_ = cache.SetUserAuthState(c.Request.Context(), cache.BuildUserAuthState(user))
+
+		c.Set("user_id", claims.UserID)
+		c.Set("user_email", claims.Email)
+		c.Set("user_session_id", claims.SessionID)
+		c.Set("user_device_id", claims.DeviceID)
+		c.Next()
+	}
+}
+
 func isIssuedAfterInvalidBefore(issuedAt *jwt.NumericDate, invalidBefore *time.Time) bool {
 	if invalidBefore == nil {
 		return true

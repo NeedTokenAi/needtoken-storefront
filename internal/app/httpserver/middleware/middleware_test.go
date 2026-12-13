@@ -13,15 +13,21 @@ import (
 
 	"github.com/dujiao-next/internal/app/container"
 	"github.com/dujiao-next/internal/bootstrap/opsbridge"
+	"github.com/dujiao-next/internal/constants"
 	channelclientapp "github.com/dujiao-next/internal/modules/channelclient/application"
 	channelclientdomain "github.com/dujiao-next/internal/modules/channelclient/domain"
 	giftcardcontract "github.com/dujiao-next/internal/modules/giftcard/contract"
 	giftcarddomain "github.com/dujiao-next/internal/modules/giftcard/domain"
+	"github.com/dujiao-next/internal/modules/identity/jwttoken"
+	usercontract "github.com/dujiao-next/internal/modules/identity/user/contract"
+	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
+	userauthapp "github.com/dujiao-next/internal/modules/identity/userauth/application"
 	opsapp "github.com/dujiao-next/internal/modules/opsbridge/application"
 	opscontract "github.com/dujiao-next/internal/modules/opsbridge/contract"
 	opstransport "github.com/dujiao-next/internal/modules/opsbridge/transport/http"
 	"github.com/dujiao-next/internal/upstream"
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func TestResolveAllowedOrigin(t *testing.T) {
@@ -122,10 +128,17 @@ func TestDedicatedOpsCredentialScope(t *testing.T) {
 		{"needtoken_ops", "/api/v1/channel/needtoken-ops/orders", true},
 		{"needtoken_ops", "/api/v1/channel/needtoken-ops/gift-cards", true},
 		{"needtoken_ops", "/api/v1/channel/needtoken-ops/gift-cards/generate", true},
+		{"needtoken_ops", "/api/v1/channel/needtoken-ops/redemptions", true},
+		{"needtoken_ops", "/api/v1/channel/needtoken-ops/redemptions/batches", true},
+		{"needtoken_ops", "/api/v1/channel/needtoken-ops/redemptions/generate", true},
+		{"needtoken_ops", "/api/v1/channel/needtoken-ops/redemptions/12/void", true},
+		{"needtoken_ops", "/api/v1/channel/needtoken-ops/redemptions/batches/CDK20261214ABCD/void", true},
 		{"needtoken_ops", "/api/v1/channel/needtoken-ops/slo/revoke-user", true},
 		{"telegram", "/api/v1/channel/needtoken-ops/orders", false},
 		{"telegram", "/api/v1/channel/needtoken-ops/slo/revoke-user", false},
 		{"telegram", "/api/v1/channel/needtoken-ops/gift-cards/generate", false},
+		{"telegram", "/api/v1/channel/needtoken-ops/redemptions/generate", false},
+		{"telegram", "/api/v1/channel/needtoken-ops/redemptions", false},
 		{"needtoken_ops", "/api/v1/channel/wallet/recharge", false},
 		{"telegram", "/api/v1/channel/wallet/recharge", true},
 		{"", "/api/v1/channel/needtoken-ops/orders", false},
@@ -305,5 +318,71 @@ func TestOpsBridgeGiftCardsHMACAuthAndGeneration(t *testing.T) {
 	}
 	if listEnvelope.StatusCode != 0 {
 		t.Fatalf("unexpected list payload: %+v", listEnvelope)
+	}
+}
+
+type stubOptionalUserStore struct {
+	usercontract.Store
+	users map[uint]*userdomain.User
+}
+
+func (s *stubOptionalUserStore) GetByID(id uint) (*userdomain.User, error) {
+	return s.users[id], nil
+}
+
+func TestOptionalUserJWTAuthMiddleware(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	secret := "optional-user-jwt-secret-key-32bytes"
+	store := &stubOptionalUserStore{
+		users: map[uint]*userdomain.User{
+			88: {ID: 88, Email: "member@example.com", Status: constants.UserStatusActive, TokenVersion: 2},
+		},
+	}
+
+	r := gin.New()
+	r.Use(OptionalUserJWTAuthMiddleware(secret, store))
+	r.GET("/public", func(c *gin.Context) {
+		uid, _ := c.Get("user_id")
+		c.JSON(http.StatusOK, gin.H{"user_id": uid})
+	})
+
+	// 1. 无头游客直接放行
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/public", nil))
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "88") {
+		t.Fatalf("expected guest passthrough, got status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// 2. 合法用户 JWT 正确注入 user_id
+	now := time.Now()
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, userauthapp.UserJWTClaims{
+		UserID:       88,
+		Email:        "member@example.com",
+		TokenVersion: 2,
+		Typ:          jwttoken.TypeAccess,
+		RegisteredClaims: jwt.RegisteredClaims{
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
+		},
+	})
+	signed, err := tok.SignedString([]byte(secret))
+	if err != nil {
+		t.Fatalf("sign jwt: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/public", nil)
+	req.Header.Set("Authorization", "Bearer "+signed)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"user_id":88`) {
+		t.Fatalf("expected injected user_id=88, got status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// 3. 无效或过期令牌降级为游客，绝不返回 401
+	reqBad := httptest.NewRequest(http.MethodGet, "/public", nil)
+	reqBad.Header.Set("Authorization", "Bearer invalid.jwt.token")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, reqBad)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "88") {
+		t.Fatalf("invalid jwt must degrade to guest without 401, got status=%d body=%s", w.Code, w.Body.String())
 	}
 }

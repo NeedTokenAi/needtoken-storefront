@@ -21,6 +21,7 @@ type Handler struct {
 	radar       opscontract.RadarSubscriptionHandler
 	growth      opscontract.GrowthHandler
 	userDevices opscontract.UserDeviceHandler
+	redemptions opscontract.RedemptionHandler
 }
 
 func New(reader opscontract.Reader) *Handler {
@@ -42,6 +43,9 @@ func New(reader opscontract.Reader) *Handler {
 	}
 	if d, ok := reader.(opscontract.UserDeviceHandler); ok {
 		h.userDevices = d
+	}
+	if red, ok := reader.(opscontract.RedemptionHandler); ok {
+		h.redemptions = red
 	}
 	return h
 }

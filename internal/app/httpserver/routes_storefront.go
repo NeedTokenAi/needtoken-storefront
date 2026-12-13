@@ -34,6 +34,7 @@ import (
 	paymenttransport "github.com/dujiao-next/internal/modules/payment/transport/http"
 	paymentcallbacktransport "github.com/dujiao-next/internal/modules/payment/transport/http/callback"
 	radarsubscriptiontransport "github.com/dujiao-next/internal/modules/radarsubscription/transport/http"
+	redemptiontransport "github.com/dujiao-next/internal/modules/redemption/transport/http"
 	resellertransport "github.com/dujiao-next/internal/modules/reseller/transport/http/user"
 	publicconfigtransport "github.com/dujiao-next/internal/modules/settings/transport/http/public"
 	usersessiontransport "github.com/dujiao-next/internal/modules/usersession/transport/http"
@@ -138,6 +139,46 @@ func registerStorefrontRoutes(
 			Prefix: "public_api_gateway_meta", WindowSeconds: 60, MaxRequests: 120, BlockSeconds: 30,
 		}, middleware.KeyByIP))
 		apipublictransport.RegisterPublicRoutes(apiPublic, apipublicbootstrap.NewHandler(c))
+		if c.RedemptionService != nil {
+			redemptionHandler := redemptiontransport.NewPublicHandler(
+				c.RedemptionService,
+				captchatransport.NewVerifier(c.CaptchaService),
+			)
+			redemptionOptionalAuth := middleware.OptionalUserJWTAuthMiddleware(
+				cfg.UserJWT.SecretKey,
+				c.UserStore,
+				c.UserSessionService,
+			)
+			redemptionPreviewRL := middleware.RateLimitMiddleware(redisClient, middleware.RateLimitRule{
+				Prefix:        loginRule.Prefix + ":redemption_preview",
+				WindowSeconds: 60,
+				MaxRequests:   10,
+				BlockSeconds:  60,
+				MessageKey:    "error.rate_limited",
+			}, middleware.KeyByIP)
+			redemptionRedeemRL := middleware.RateLimitMiddleware(redisClient, middleware.RateLimitRule{
+				Prefix:        loginRule.Prefix + ":redemption_redeem",
+				WindowSeconds: 60,
+				MaxRequests:   5,
+				BlockSeconds:  60,
+				MessageKey:    "error.rate_limited",
+			}, middleware.KeyByIP)
+			redemptionLookupRL := middleware.RateLimitMiddleware(redisClient, middleware.RateLimitRule{
+				Prefix:        loginRule.Prefix + ":redemption_lookup",
+				WindowSeconds: 60,
+				MaxRequests:   5,
+				BlockSeconds:  60,
+				MessageKey:    "error.rate_limited",
+			}, middleware.KeyByIP)
+			redemptiontransport.RegisterPublicRoutes(
+				public,
+				redemptionHandler,
+				redemptionOptionalAuth,
+				redemptionPreviewRL,
+				redemptionRedeemRL,
+				redemptionLookupRL,
+			)
+		}
 	}
 
 	// 游客接口

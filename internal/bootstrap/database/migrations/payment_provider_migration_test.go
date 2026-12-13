@@ -15,6 +15,7 @@ import (
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	orderstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
+	redemptiondomain "github.com/dujiao-next/internal/modules/redemption/domain"
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
@@ -730,6 +731,207 @@ func TestProductMappingActiveUniqueIndexMigrationPostgres(t *testing.T) {
 	t.Cleanup(func() { gormdb.DB = prev })
 	verifyProductMappingActiveUniqueIndexMigration(t, "postgres", func(label string) *gorm.DB {
 		schema := fmt.Sprintf("nt_pm_idx_%s_%d", label, time.Now().UnixNano())
+		adminDB, err := gorm.Open(postgres.Open(baseDSN), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open postgres admin: %v", err)
+		}
+		if err := adminDB.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+			t.Fatalf("create schema %s: %v", schema, err)
+		}
+		t.Cleanup(func() {
+			_ = adminDB.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
+		})
+		sep := "?"
+		if strings.Contains(baseDSN, "?") {
+			sep = "&"
+		}
+		scopedDSN := baseDSN + sep + "search_path=" + schema
+		db, err := gorm.Open(postgres.Open(scopedDSN), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open postgres schema %s: %v", schema, err)
+		}
+		return db
+	})
+}
+
+func verifyRedemptionTablesMigration(t *testing.T, driver string, openDB func(label string) *gorm.DB) {
+	t.Helper()
+
+	verifyNullUniqueAndConstraints := func(t *testing.T, db *gorm.DB, prefix string) {
+		t.Helper()
+		if !db.Migrator().HasTable(&redemptiondomain.RedemptionBatch{}) || !db.Migrator().HasTable(&redemptiondomain.RedemptionVoucher{}) {
+			t.Fatalf("%s: missing redemption_batches or redemption_vouchers table", driver)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		batch := &redemptiondomain.RedemptionBatch{
+			BatchNo:            prefix + "-BATCH-001",
+			Name:               "Migration Verify Batch",
+			ProductID:          10,
+			SKUID:              20,
+			Quantity:           2,
+			FaceValueSnapshot:  money.FromDecimal(decimal.RequireFromString("158.00")),
+			Currency:           "CNY",
+			PaymentEnvironment: "live",
+			ChannelTag:         "xiaohongshu",
+			CreatedBy:          "ops@test",
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		if err := db.Create(batch).Error; err != nil {
+			t.Fatalf("%s: insert redemption batch failed: %v", driver, err)
+		}
+
+		// SQLite & PostgreSQL 必须同时允许多个 redeem_idempotency_key=NULL 且 order_id=NULL 的未核销卡密共存
+		v1 := &redemptiondomain.RedemptionVoucher{
+			BatchID:            batch.ID,
+			BatchNo:            batch.BatchNo,
+			CodeHash:           redemptiondomain.HashCode("NTCD-2222-3333-4444"),
+			CodeMasked:         "NTCD-2222-****-4444",
+			ProductID:          10,
+			SKUID:              20,
+			PaymentEnvironment: "live",
+			Status:             redemptiondomain.VoucherStatusUnused,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		v2 := &redemptiondomain.RedemptionVoucher{
+			BatchID:            batch.ID,
+			BatchNo:            batch.BatchNo,
+			CodeHash:           redemptiondomain.HashCode("NTCD-5555-6666-7777"),
+			CodeMasked:         "NTCD-5555-****-7777",
+			ProductID:          10,
+			SKUID:              20,
+			PaymentEnvironment: "live",
+			Status:             redemptiondomain.VoucherStatusUnused,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		if err := db.Create(v1).Error; err != nil {
+			t.Fatalf("%s: insert voucher 1 with NULL nullable unique columns failed: %v", driver, err)
+		}
+		if err := db.Create(v2).Error; err != nil {
+			t.Fatalf("%s: insert voucher 2 with NULL nullable unique columns failed: %v", driver, err)
+		}
+
+		// 重复 code_hash 必须触发唯一约束错误
+		dupHash := &redemptiondomain.RedemptionVoucher{
+			BatchID:            batch.ID,
+			BatchNo:            batch.BatchNo,
+			CodeHash:           v1.CodeHash,
+			CodeMasked:         v1.CodeMasked,
+			ProductID:          10,
+			SKUID:              20,
+			PaymentEnvironment: "live",
+			Status:             redemptiondomain.VoucherStatusUnused,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		if err := db.Create(dupHash).Error; err == nil {
+			t.Fatalf("%s: expected unique constraint error on duplicate code_hash", driver)
+		}
+
+		// 非空 redeem_idempotency_key 必须唯一
+		idemKey := prefix + "-idem-1"
+		orderID := uint(9001)
+		if err := db.Model(&redemptiondomain.RedemptionVoucher{}).Where("id = ?", v1.ID).Updates(map[string]interface{}{
+			"redeem_idempotency_key": idemKey,
+			"order_id":               orderID,
+			"order_no":               "DJ-MIG-001",
+			"status":                 redemptiondomain.VoucherStatusRedeemed,
+		}).Error; err != nil {
+			t.Fatalf("%s: update v1 with idem key & order_id failed: %v", driver, err)
+		}
+		if err := db.Model(&redemptiondomain.RedemptionVoucher{}).Where("id = ?", v2.ID).Update("redeem_idempotency_key", idemKey).Error; err == nil {
+			t.Fatalf("%s: expected unique constraint error on duplicate non-null redeem_idempotency_key", driver)
+		}
+		if err := db.Model(&redemptiondomain.RedemptionVoucher{}).Where("id = ?", v2.ID).Update("order_id", orderID).Error; err == nil {
+			t.Fatalf("%s: expected unique constraint error on duplicate non-null order_id", driver)
+		}
+	}
+
+	t.Run(driver+"_fresh_install", func(t *testing.T) {
+		db := openDB("fresh")
+		gormdb.DB = db
+		if err := AutoMigrate(); err != nil {
+			t.Fatalf("fresh AutoMigrate #1 failed: %v", err)
+		}
+		if err := AutoMigrate(); err != nil {
+			t.Fatalf("fresh AutoMigrate #2 failed: %v", err)
+		}
+		verifyNullUniqueAndConstraints(t, db, "FRESH")
+	})
+
+	t.Run(driver+"_upgrade_from_pre_redemption_schema", func(t *testing.T) {
+		db := openDB("upgrade")
+		gormdb.DB = db
+		// 模拟旧库：先迁移不含 redemption 两表的存量核心表并写入存量数据
+		if err := db.AutoMigrate(
+			&categorydomain.Category{},
+			&productdomain.Product{},
+			&productdomain.ProductSKU{},
+			&orderdomain.Order{},
+			&paymentdomain.Payment{},
+			&settingsstore.SettingRecord{},
+		); err != nil {
+			t.Fatalf("seed pre-redemption schema failed: %v", err)
+		}
+		if db.Migrator().HasTable(&redemptiondomain.RedemptionBatch{}) || db.Migrator().HasTable(&redemptiondomain.RedemptionVoucher{}) {
+			t.Fatalf("pre-redemption schema unexpectedly has redemption tables")
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		existingOrder := &orderdomain.Order{
+			OrderNo:     "DJ-PRE-REDEMPTION-001",
+			UserID:      1,
+			Status:      constants.OrderStatusPaid,
+			Currency:    "CNY",
+			TotalAmount: money.FromDecimal(decimal.NewFromInt(99)),
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
+		if err := db.Create(existingOrder).Error; err != nil {
+			t.Fatalf("seed existing order failed: %v", err)
+		}
+
+		// 连续执行两次全量 AutoMigrate，确保增量建表幂等且存量数据无损
+		if err := AutoMigrate(); err != nil {
+			t.Fatalf("upgrade AutoMigrate #1 failed: %v", err)
+		}
+		if err := AutoMigrate(); err != nil {
+			t.Fatalf("upgrade AutoMigrate #2 failed: %v", err)
+		}
+		var reloadedOrder orderdomain.Order
+		if err := db.First(&reloadedOrder, "order_no = ?", existingOrder.OrderNo).Error; err != nil {
+			t.Fatalf("existing order lost after upgrade: %v", err)
+		}
+		verifyNullUniqueAndConstraints(t, db, "UPG")
+	})
+}
+
+func TestRedemptionTablesMigrationSQLite(t *testing.T) {
+	prev := gormdb.DB
+	t.Cleanup(func() { gormdb.DB = prev })
+	verifyRedemptionTablesMigration(t, "sqlite", func(label string) *gorm.DB {
+		dsn := fmt.Sprintf("file:redemption_tables_%s_%d?mode=memory&cache=shared", label, time.Now().UnixNano())
+		db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open sqlite %s: %v", label, err)
+		}
+		return db
+	})
+}
+
+func TestRedemptionTablesMigrationPostgres(t *testing.T) {
+	baseDSN := strings.TrimSpace(os.Getenv("NEEDTOKEN_STOREFRONT_TEST_POSTGRES_DSN"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+	}
+	if baseDSN == "" {
+		t.Skip("NEEDTOKEN_STOREFRONT_TEST_POSTGRES_DSN / TEST_POSTGRES_DSN not set")
+	}
+	prev := gormdb.DB
+	t.Cleanup(func() { gormdb.DB = prev })
+	verifyRedemptionTablesMigration(t, "postgres", func(label string) *gorm.DB {
+		schema := fmt.Sprintf("nt_redemption_%s_%d", label, time.Now().UnixNano())
 		adminDB, err := gorm.Open(postgres.Open(baseDSN), &gorm.Config{})
 		if err != nil {
 			t.Fatalf("open postgres admin: %v", err)

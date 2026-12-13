@@ -155,6 +155,11 @@ high_risk_cases=(
   "frontend/user/src/views/auth/Login.vue"
   "frontend/user/src/templates/vault/auth/Login.vue"
   "frontend/user/src/templates/atelier/auth/Login.vue"
+  "internal/modules/redemption/domain/voucher.go"
+  "internal/modules/redemption/application/redeem.go"
+  "internal/modules/redemption/transport/http/public_handler.go"
+  "internal/config/config.go"
+  "internal/modules/settings/schema/security/captcha.go"
 )
 
 for path in "${high_risk_cases[@]}" "internal/modules/identity/user/contract/store.go"; do
