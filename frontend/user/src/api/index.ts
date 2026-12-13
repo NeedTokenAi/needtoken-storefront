@@ -69,6 +69,25 @@ export { walletAPI, giftCardAPI } from './wallet'
 export { affiliateAPI } from './affiliate'
 export { resellerAPI } from './reseller'
 export { apiCredentialAPI } from './credential'
+export {
+    redemptionAPI,
+    previewRedemption,
+    submitRedemption,
+    lookupRedemptions,
+    RedemptionApiError,
+} from './redemption'
+export type {
+    RedemptionOrderKind,
+    RedemptionVoucherStatus,
+    RedemptionPreviewProduct,
+    RedemptionPreviewSKU,
+    RedemptionPreviewResult,
+    RedemptionRedeemPayload,
+    RedemptionRedeemResult,
+    RedemptionLookupItem,
+    RedemptionLookupSummary,
+    RedemptionLookupResult,
+} from './redemption'
 
 // Default export for backward compatibility
 export { default } from './client'

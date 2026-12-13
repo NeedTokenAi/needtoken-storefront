@@ -2018,6 +2018,7 @@
       "environment": "Environment check",
       "appleIds": "Free Apple IDs",
       "authEntry": "Sign in / Sign up",
+      "redeem": "Redeem",
       "apiConsole": "API Console"
     },
     "theme": {
@@ -2544,6 +2545,10 @@
         "title": "Already placed an order? Continue here.",
         "description": "Check recharge progress, delivery content and support updates from your order.",
         "action": "Find my order"
+      },
+      "redeemBanner": {
+        "hint": "Have a NeedToken redemption code? Skip checkout and go straight to top-up or delivery.",
+        "action": "Redeem code"
       },
       "faq": {
         "eyebrow": "Before you buy",
@@ -4139,6 +4144,145 @@
           "s1": "Pay",
           "s2": "Auto-issued / credited",
           "s3": "View receipt on order page"
+        }
+      }
+    },
+    "redeem": {
+      "seoTitle": "Redemption Center · NeedToken",
+      "seoDescription": "Enter your NeedToken voucher code to skip checkout and go straight to automatic top-up or delivery.",
+      "title": "Voucher Redemption Center",
+      "subtitle": "Enter your NeedToken voucher code to skip checkout and go straight to automatic top-up or delivery",
+      "trust": {
+        "official": "Official fulfillment channel",
+        "encrypted": "End-to-end encrypted, zero credential retention",
+        "instant": "Fast automated delivery"
+      },
+      "stepsLabel": "Redemption steps",
+      "steps": {
+        "verify": "Verify code",
+        "confirm": "Confirm redeem",
+        "deliver": "Authorize / deliver"
+      },
+      "codeLabel": "Voucher code",
+      "codePlaceholder": "NTCD-XXXX-XXXX-XXXX",
+      "codeHint": "Spaces and casing are normalized automatically. Each voucher entitles 1 fulfillment for its bound plan.",
+      "verifyAction": "Verify code",
+      "verifying": "Verifying...",
+      "changeCode": "Change code",
+      "confirmAction": "Confirm & continue",
+      "submitting": "Redeeming...",
+      "validBadge": "Valid · 1 entitlement",
+      "faceValueLabel": "Reference value",
+      "expiresAtLabel": "Expires",
+      "deliveryLabel": "Delivery",
+      "delivery": {
+        "recharge_authorization": "Submit short-lived authorization after redeeming to activate automatically with auto-renewal disabled",
+        "recharge_progress": "Enters the official top-up queue automatically with live progress tracking",
+        "asset_vault_claim": "Claim your encrypted ready-to-use account securely on the order page",
+        "api_plan_grant": "Activates and credits directly to your NeedToken API Gateway account",
+        "auto_card_secret": "Issues your digital code automatically with a receipt on the order page",
+        "manual_fulfillment": "Enters the fulfillment queue with live updates on the order page"
+      },
+      "giftCardNotice": {
+        "title": "This is a balance gift card (NTGC-)",
+        "description": "Balance gift cards top up your unified wallet balance. Redeem it in your Personal Center gift card section.",
+        "action": "Go to balance gift cards"
+      },
+      "redeemedNotice": {
+        "resumeTitle": "This code is linked to your order",
+        "resumeDescription": "Already redeemed as order {orderNo}. No need to redeem again—open your order to submit authorization or view delivery.",
+        "resumeAction": "Continue authorization / delivery",
+        "guestTitle": "This code has already been redeemed",
+        "guestDescription": "Linked order: {orderNo}. To continue authorization or view delivery, look up your order with your email and guest password.",
+        "guestAction": "Go to guest order lookup"
+      },
+      "loginGate": {
+        "title": "Sign in to NeedToken to redeem",
+        "description": "This voucher is for an API Gateway or member-only plan and requires signing in so entitlements can be credited to your account.",
+        "action": "Sign in & return"
+      },
+      "guestForm": {
+        "emailLabel": "Order notification email",
+        "emailPlaceholder": "you{'@'}example.com",
+        "emailHint": "Used for order confirmation, authorization codes and order recovery—no registration required.",
+        "emailInvalid": "Please enter a valid email address",
+        "optionalPasswordToggle": "Set a custom order lookup password (optional)",
+        "passwordLabel": "Custom lookup password",
+        "passwordPlaceholder": "At least 6 characters (leave blank to auto-generate)",
+        "passwordTooShort": "Custom lookup password must be at least 6 characters"
+      },
+      "errors": {
+        "emptyCode": "Please enter a voucher code",
+        "voided": "This voucher has been voided and can no longer be redeemed.",
+        "expired": "This voucher has expired and can no longer be redeemed.",
+        "unavailable": "Voucher code is invalid or unavailable. Please double-check and try again.",
+        "productUnavailable": "The bound plan is temporarily unavailable. Your voucher was not consumed—please try again later.",
+        "stockInsufficient": "Fulfillment stock is temporarily unavailable. Your voucher was not consumed—please try again later.",
+        "conflict": "This voucher is currently being processed. Please wait a moment and try again.",
+        "captchaRequired": "Please complete the verification challenge first.",
+        "lookupEmpty": "Enter at least one voucher code (one per line)",
+        "lookupLimit": "You can check up to {max} codes at once"
+      },
+      "step3": {
+        "successTitle": "Redeemed successfully",
+        "orderNoLabel": "Order No.",
+        "viewFullOrder": "Open full order details",
+        "redeemAnother": "Redeem another code",
+        "guestCredTitle": "Save your guest order credentials",
+        "guestCredHint": "Saved to your current browser session automatically. Keep these details to resume on another device:",
+        "guestEmailLabel": "Email",
+        "guestPasswordLabel": "Order password",
+        "copyCredentials": "Copy credentials",
+        "copied": "Copied",
+        "preparingAuthTitle": "Preparing secure authorization channel...",
+        "preparingAuthHint": "Connecting to the official fulfillment channel—this usually takes 1–2 seconds without refreshing.",
+        "authFallbackHint": "Still initializing the channel. You can also open the full order page to continue.",
+        "assetReadyHint": "You can securely reveal your account below or open the full order page.",
+        "redirectHint": "Delivery is ready. Redirecting to your order page in {seconds}s...",
+        "goOrderNow": "Open order page now",
+        "cancelAutoRedirect": "Stay here"
+      },
+      "selfService": {
+        "title": "Self-service tools",
+        "lookupToggle": "Check voucher status / batch lookup",
+        "lookupHint": "Enter one code per line (up to 10). Only masked statuses and order numbers are returned; nothing is stored locally.",
+        "lookupPlaceholder": "NTCD-XXXX-XXXX-XXXX\nNTCD-YYYY-YYYY-YYYY",
+        "lookupAction": "Check status",
+        "lookupBusy": "Checking...",
+        "lookupSummary": {
+          "total": "Total {count}",
+          "unused": "Unused {count}",
+          "redeemed": "Redeemed {count}",
+          "invalid": "Unavailable {count}"
+        },
+        "status": {
+          "unused": "Unused",
+          "locked": "Processing",
+          "redeemed": "Redeemed",
+          "voided": "Voided",
+          "expired": "Expired",
+          "invalid": "Invalid",
+          "gift_card": "Balance gift card"
+        },
+        "orderPrefix": "Order",
+        "faqToggle": "Frequently asked questions",
+        "faq": {
+          "q1": {
+            "question": "What is the difference between a voucher (NTCD-) and a balance gift card (NTGC-)?",
+            "answer": "NTCD- vouchers unlock one direct fulfillment for a specific plan with no checkout required. NTGC- gift cards credit your unified wallet balance via the Personal Center."
+          },
+          "q2": {
+            "question": "Is subscription top-up authorization safe? Do you ask for my password?",
+            "answer": "We never ask for your account password. You submit a short-lived authorization credential inside the encrypted panel; subscriptions activate automatically with auto-renewal disabled and credentials are not retained."
+          },
+          "q3": {
+            "question": "What if I close the page or my authorization expires?",
+            "answer": "Redeemed vouchers stay permanently linked to your order. Signed-in members can re-enter the code or open My Orders; guests can recover the order via Guest Orders using their email and order password."
+          },
+          "q4": {
+            "question": "Will a failed check consume my voucher?",
+            "answer": "No. If a plan is unavailable, out of stock, or verification fails, your voucher remains unused."
+          }
         }
       }
     },

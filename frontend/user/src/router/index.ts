@@ -56,7 +56,7 @@ const shouldWarmupRoutes = () => {
 
 const warmedRouteLoaders = new WeakSet<Function>()
 const intentRouteNames = new Set([
-    'home', 'products', 'category-products', 'product-detail', 'cart',
+    'home', 'products', 'category-products', 'product-detail', 'cart', 'redemption-center',
     'model-square', 'api-rankings', 'api-services', 'plans', 'api-docs', 'faq', 'blog', 'blog-detail',
     'environment-tools', 'reset-radar', 'codex-account-check', 'user-login',
 ])
@@ -364,6 +364,11 @@ const router = createRouter({
             component: templateView('BlogDetail', () => import('../views/BlogDetail.vue')),
         },
         // needtoken 模板专属页面；其他模板下这些路径回落到 404 页
+        {
+            path: '/redeem',
+            name: 'redemption-center',
+            component: templateView('Redeem', () => import('../views/NotFound.vue')),
+        },
         {
             path: '/models',
             name: 'model-square',

@@ -66,7 +66,7 @@ is_high_risk_path() {
       frontend/user/public/dj.svg | frontend/user/src/main.ts | \
       frontend/user/src/stores/app.ts | frontend/user/src/utils/storefrontStartup.ts | \
       frontend/user/src/router/index.ts | frontend/user/src/api/order.ts | frontend/user/src/api/auth.ts | frontend/user/src/api/user.ts | \
-      frontend/user/src/api/radar.ts | frontend/user/src/api/wallet.ts | frontend/user/src/api/types.ts | frontend/user/src/api/index.ts | \
+      frontend/user/src/api/radar.ts | frontend/user/src/api/wallet.ts | frontend/user/src/api/redemption.ts | frontend/user/src/api/types.ts | frontend/user/src/api/index.ts | \
       frontend/user/src/style.css | frontend/user/src/components/ui/select/SelectContent.vue | \
       frontend/user/src/composables/useCheckout.ts | \
       frontend/user/src/composables/useProductDetail.ts | \

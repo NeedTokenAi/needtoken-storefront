@@ -2018,6 +2018,7 @@
       "environment": "检测工具",
       "appleIds": "免费苹果 ID",
       "authEntry": "登录 / 注册",
+      "redeem": "卡密核销",
       "apiConsole": "API 控制台"
     },
     "theme": {
@@ -2544,6 +2545,10 @@
         "title": "已有订单？从这里继续",
         "description": "充值进度、交付内容与售后记录，在订单里继续查看。",
         "action": "查询我的订单"
+      },
+      "redeemBanner": {
+        "hint": "已有 NeedToken 兑换卡密？免选品免付款，直达自动充值或领号交付。",
+        "action": "直达卡密核销"
       },
       "faq": {
         "eyebrow": "购买前了解",
@@ -4139,6 +4144,145 @@
           "s1": "付款",
           "s2": "自动发放 / 入账",
           "s3": "订单页查看回执"
+        }
+      }
+    },
+    "redeem": {
+      "seoTitle": "卡密核销中心 · NeedToken",
+      "seoDescription": "输入 NeedToken 专属兑换卡密，免选品免付款，直达自动充值或领号交付。",
+      "title": "卡密核销中心",
+      "subtitle": "输入 NeedToken 专属兑换卡密，免选品免付款，直达自动充值或领号交付",
+      "trust": {
+        "official": "官方履约通道",
+        "encrypted": "凭据端到端加密不留存",
+        "instant": "极速自动到账"
+      },
+      "stepsLabel": "卡密核销步骤",
+      "steps": {
+        "verify": "验证卡密",
+        "confirm": "确认核销",
+        "deliver": "授权 / 交付"
+      },
+      "codeLabel": "兑换卡密",
+      "codePlaceholder": "NTCD-XXXX-XXXX-XXXX",
+      "codeHint": "支持自动去除空格与大小写转换，每张卡密对应 1 次指定商品履约权益。",
+      "verifyAction": "验证卡密",
+      "verifying": "验证中...",
+      "changeCode": "更换卡密",
+      "confirmAction": "确认核销并进入下一步",
+      "submitting": "正在核销...",
+      "validBadge": "有效 · 1 次权益",
+      "faceValueLabel": "参考价值",
+      "expiresAtLabel": "有效期至",
+      "deliveryLabel": "交付方式",
+      "delivery": {
+        "recharge_authorization": "核销后提交短期授权，系统自动开通订阅并关闭自动续费",
+        "recharge_progress": "核销后自动进入官方充值队列，进度全程可查",
+        "asset_vault_claim": "核销后在订单页一次性加密安全领取成品账号",
+        "api_plan_grant": "核销后立即开通并入账至您的 NeedToken API 网关账户",
+        "auto_card_secret": "核销后自动发放数字卡密并在订单页查看回执",
+        "manual_fulfillment": "核销后进入履约队列，可在订单页追踪处理结果"
+      },
+      "giftCardNotice": {
+        "title": "您输入的是余额礼品卡（NTGC-）",
+        "description": "余额礼品卡用于充值统一账户余额，请前往个人中心礼品卡兑换入口入账。",
+        "action": "前往余额礼品卡兑换"
+      },
+      "redeemedNotice": {
+        "resumeTitle": "该卡密已关联您的订单",
+        "resumeDescription": "卡密已核销并生成订单 {orderNo}，无需重复核销，点击即可继续提交授权或查看交付。",
+        "resumeAction": "继续提交授权 / 查看交付",
+        "guestTitle": "该卡密已完成核销",
+        "guestDescription": "关联订单号：{orderNo}。若您尚未完成授权或需要重新查看交付内容，请凭核销邮箱与查单密码在游客订单查询页找回原单。",
+        "guestAction": "前往游客订单查询"
+      },
+      "loginGate": {
+        "title": "需登录 NeedToken 账号后核销",
+        "description": "该卡密为 API 网关 / 会员专属权益，需先登录您的 NeedToken 账号以便自动入账。",
+        "action": "登录并返回核销"
+      },
+      "guestForm": {
+        "emailLabel": "接收订单通知邮箱",
+        "emailPlaceholder": "you{'@'}example.com",
+        "emailHint": "用于接收订单凭证、授权验证码与后续查单找回，免注册即可完成核销。",
+        "emailInvalid": "请输入有效的邮箱地址",
+        "optionalPasswordToggle": "自定义查单密码（可选，留空将自动签发）",
+        "passwordLabel": "自定义查单密码",
+        "passwordPlaceholder": "至少 6 位字符（留空由系统自动生成）",
+        "passwordTooShort": "自定义查单密码至少需要 6 位字符"
+      },
+      "errors": {
+        "emptyCode": "请输入兑换卡密",
+        "voided": "该卡密已作废，无法继续核销，请联系发卡渠道核实。",
+        "expired": "该卡密已超过有效期，无法继续核销。",
+        "unavailable": "卡密无效或暂不可用，请核对输入字符后重试。",
+        "productUnavailable": "卡密绑定的商品或档位暂不可用，卡密未被消耗，请稍后重试或联系客服。",
+        "stockInsufficient": "当前履约库存紧张，卡密未被消耗，请稍后重试。",
+        "conflict": "当前核销请求正在处理中，请稍候再试。",
+        "captchaRequired": "请先完成人机验证后再提交核销。",
+        "lookupEmpty": "请至少输入 1 个卡密（每行 1 个）",
+        "lookupLimit": "单次最多查询 {max} 个卡密，请精简后再试"
+      },
+      "step3": {
+        "successTitle": "核销成功，订单已生成",
+        "orderNoLabel": "订单号",
+        "viewFullOrder": "查看完整订单详情",
+        "redeemAnother": "继续核销下一张",
+        "guestCredTitle": "请妥善保存您的游客查单凭证",
+        "guestCredHint": "系统已自动写入当前浏览器会话；如需在其他设备继续查看订单或重新提交授权，请使用以下信息：",
+        "guestEmailLabel": "查单邮箱",
+        "guestPasswordLabel": "查询密码",
+        "copyCredentials": "复制查单凭证",
+        "copied": "已复制",
+        "preparingAuthTitle": "正在为您准备安全授权通道...",
+        "preparingAuthHint": "系统正在对接官方履约通道，通常仅需 1~2 秒，无需手动刷新页面。",
+        "authFallbackHint": "授权通道仍在准备中，您也可以先进入完整订单页自动等待就绪。",
+        "assetReadyHint": "您可直接在下方安全解密领号，或进入完整订单页留存凭据。",
+        "redirectHint": "交付已就绪，将在 {seconds} 秒后自动前往订单详情页查看回执。",
+        "goOrderNow": "立即前往订单页",
+        "cancelAutoRedirect": "留在当前页"
+      },
+      "selfService": {
+        "title": "自助服务",
+        "lookupToggle": "查询卡密状态 / 批量查卡",
+        "lookupHint": "每行输入 1 个卡密（单次最多 10 个），仅展示脱敏状态与脱敏订单号，不留存任何明文记录。",
+        "lookupPlaceholder": "NTCD-XXXX-XXXX-XXXX\nNTCD-YYYY-YYYY-YYYY",
+        "lookupAction": "查询状态",
+        "lookupBusy": "查询中...",
+        "lookupSummary": {
+          "total": "总数 {count}",
+          "unused": "未使用 {count}",
+          "redeemed": "已核销 {count}",
+          "invalid": "失效 {count}"
+        },
+        "status": {
+          "unused": "未使用",
+          "locked": "处理中",
+          "redeemed": "已核销",
+          "voided": "已作废",
+          "expired": "已过期",
+          "invalid": "无效卡密",
+          "gift_card": "余额礼品卡"
+        },
+        "orderPrefix": "订单",
+        "faqToggle": "常见问题（FAQ）",
+        "faq": {
+          "q1": {
+            "question": "兑换卡密（NTCD-）与余额礼品卡（NTGC-）有什么区别？",
+            "answer": "NTCD- 卡密直接绑定指定商品与档位的 1 次履约权，输入核销后免选品免付款直达充值或领号；NTGC- 礼品卡用于充入统一账户余额，请在个人中心余额礼品卡入口兑换。"
+          },
+          "q2": {
+            "question": "订阅代充授权安全吗？需要提供账号密码吗？",
+            "answer": "全程无需账号密码。您在核销后的安全授权面板提交短期授权凭据，系统端到端加密传输并自动完成官方订阅与关闭自动续费，完成后不留存凭据。"
+          },
+          "q3": {
+            "question": "如果中途关闭页面或授权凭据过期怎么办？",
+            "answer": "已核销的卡密会永久关联您的订单，不会丢失权益。已登录用户可再次输入卡密或前往「我的订单」继续提交新授权；游客用户凭查单邮箱与密码在「游客订单查询」即可无缝续传。"
+          },
+          "q4": {
+            "question": "核销校验失败会消耗我的卡密吗？",
+            "answer": "不会。在商品下架、库存暂缺或验证码未通过时，系统不会锁定或消耗卡密，卡密仍保持未使用状态。"
+          }
         }
       }
     },

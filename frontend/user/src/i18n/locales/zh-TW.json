@@ -2018,6 +2018,7 @@
       "environment": "檢測工具",
       "appleIds": "免費 Apple ID",
       "authEntry": "登入 / 註冊",
+      "redeem": "卡密核銷",
       "apiConsole": "API 控制台"
     },
     "theme": {
@@ -2544,6 +2545,10 @@
         "title": "已有訂單？從這裡繼續",
         "description": "儲值進度、交付內容與售後紀錄，在訂單裡繼續查看。",
         "action": "查詢我的訂單"
+      },
+      "redeemBanner": {
+        "hint": "已有 NeedToken 兌換卡密？免選品免付款，直達自動儲值或領號交付。",
+        "action": "直達卡密核銷"
       },
       "faq": {
         "eyebrow": "購買前了解",
@@ -4139,6 +4144,145 @@
           "s1": "付款",
           "s2": "自動發放 / 入帳",
           "s3": "訂單頁查看回執"
+        }
+      }
+    },
+    "redeem": {
+      "seoTitle": "卡密核銷中心 · NeedToken",
+      "seoDescription": "輸入 NeedToken 專屬兌換卡密，免選品免付款，直達自動儲值或領號交付。",
+      "title": "卡密核銷中心",
+      "subtitle": "輸入 NeedToken 專屬兌換卡密，免選品免付款，直達自動儲值或領號交付",
+      "trust": {
+        "official": "官方履約通道",
+        "encrypted": "憑據端對端加密不留存",
+        "instant": "極速自動到帳"
+      },
+      "stepsLabel": "卡密核銷步驟",
+      "steps": {
+        "verify": "驗證卡密",
+        "confirm": "確認核銷",
+        "deliver": "授權 / 交付"
+      },
+      "codeLabel": "兌換卡密",
+      "codePlaceholder": "NTCD-XXXX-XXXX-XXXX",
+      "codeHint": "支援自動去除空白與大小寫轉換，每張卡密對應 1 次指定商品履約權益。",
+      "verifyAction": "驗證卡密",
+      "verifying": "驗證中...",
+      "changeCode": "更換卡密",
+      "confirmAction": "確認核銷並進入下一步",
+      "submitting": "正在核銷...",
+      "validBadge": "有效 · 1 次權益",
+      "faceValueLabel": "參考價值",
+      "expiresAtLabel": "有效期限至",
+      "deliveryLabel": "交付方式",
+      "delivery": {
+        "recharge_authorization": "核銷後提交短期授權，系統自動開通訂閱並關閉自動續費",
+        "recharge_progress": "核銷後自動進入官方儲值佇列，進度全程可查",
+        "asset_vault_claim": "核銷後在訂單頁一次性加密安全領取成品帳號",
+        "api_plan_grant": "核銷後立即開通並入帳至您的 NeedToken API 閘道帳戶",
+        "auto_card_secret": "核銷後自動發放數位卡密並在訂單頁查看回執",
+        "manual_fulfillment": "核銷後進入履約佇列，可在訂單頁追蹤處理結果"
+      },
+      "giftCardNotice": {
+        "title": "您輸入的是餘額禮品卡（NTGC-）",
+        "description": "餘額禮品卡用於儲值統一帳戶餘額，請前往個人中心禮品卡兌換入口入帳。",
+        "action": "前往餘額禮品卡兌換"
+      },
+      "redeemedNotice": {
+        "resumeTitle": "該卡密已關聯您的訂單",
+        "resumeDescription": "卡密已核銷並建立訂單 {orderNo}，無需重複核銷，點擊即可繼續提交授權或查看交付。",
+        "resumeAction": "繼續提交授權 / 查看交付",
+        "guestTitle": "該卡密已完成核銷",
+        "guestDescription": "關聯訂單號：{orderNo}。若您尚未完成授權或需要重新查看交付內容，請憑核銷信箱與查單密碼於遊客訂單查詢頁找回原單。",
+        "guestAction": "前往遊客訂單查詢"
+      },
+      "loginGate": {
+        "title": "需登入 NeedToken 帳號後核銷",
+        "description": "該卡密為 API 閘道 / 會員專屬權益，需先登入您的 NeedToken 帳號以便自動入帳。",
+        "action": "登入並返回核銷"
+      },
+      "guestForm": {
+        "emailLabel": "接收訂單通知信箱",
+        "emailPlaceholder": "you{'@'}example.com",
+        "emailHint": "用於接收訂單憑證、授權驗證碼與後續查單找回，免註冊即可完成核銷。",
+        "emailInvalid": "請輸入有效的電子信箱地址",
+        "optionalPasswordToggle": "自訂查單密碼（選填，留空將自動簽發）",
+        "passwordLabel": "自訂查單密碼",
+        "passwordPlaceholder": "至少 6 位字元（留空由系統自動產生）",
+        "passwordTooShort": "自訂查單密碼至少需要 6 位字元"
+      },
+      "errors": {
+        "emptyCode": "請輸入兌換卡密",
+        "voided": "該卡密已作廢，無法繼續核銷，請聯繫發卡管道核實。",
+        "expired": "該卡密已超過有效期限，無法繼續核銷。",
+        "unavailable": "卡密無效或暫不可用，請核對輸入字元後重試。",
+        "productUnavailable": "卡密綁定的商品或方案暫不可用，卡密未被消耗，請稍後重試或聯繫客服。",
+        "stockInsufficient": "目前履約庫存緊張，卡密未被消耗，請稍後重試。",
+        "conflict": "目前核銷請求正在處理中，請稍候再試。",
+        "captchaRequired": "請先完成人機驗證後再提交核銷。",
+        "lookupEmpty": "請至少輸入 1 個卡密（每行 1 個）",
+        "lookupLimit": "單次最多查詢 {max} 個卡密，請精簡後再試"
+      },
+      "step3": {
+        "successTitle": "核銷成功，訂單已建立",
+        "orderNoLabel": "訂單號",
+        "viewFullOrder": "查看完整訂單詳情",
+        "redeemAnother": "繼續核銷下一張",
+        "guestCredTitle": "請妥善保存您的遊客查單憑證",
+        "guestCredHint": "系統已自動寫入目前瀏覽器工作階段；如需在其他裝置繼續查看訂單或重新提交授權，請使用以下資訊：",
+        "guestEmailLabel": "查單信箱",
+        "guestPasswordLabel": "查詢密碼",
+        "copyCredentials": "複製查單憑證",
+        "copied": "已複製",
+        "preparingAuthTitle": "正在為您準備安全授權通道...",
+        "preparingAuthHint": "系統正在對接官方履約通道，通常僅需 1~2 秒，無需手動重新整理頁面。",
+        "authFallbackHint": "授權通道仍在準備中，您也可以先進入完整訂單頁自動等待就緒。",
+        "assetReadyHint": "您可直接於下方安全解密領號，或進入完整訂單頁留存憑據。",
+        "redirectHint": "交付已就緒，將在 {seconds} 秒後自動前往訂單詳情頁查看回執。",
+        "goOrderNow": "立即前往訂單頁",
+        "cancelAutoRedirect": "留在目前頁面"
+      },
+      "selfService": {
+        "title": "自助服務",
+        "lookupToggle": "查詢卡密狀態 / 批次查卡",
+        "lookupHint": "每行輸入 1 個卡密（單次最多 10 個），僅展示脫敏狀態與脫敏訂單號，不留存任何明文紀錄。",
+        "lookupPlaceholder": "NTCD-XXXX-XXXX-XXXX\nNTCD-YYYY-YYYY-YYYY",
+        "lookupAction": "查詢狀態",
+        "lookupBusy": "查詢中...",
+        "lookupSummary": {
+          "total": "總數 {count}",
+          "unused": "未使用 {count}",
+          "redeemed": "已核銷 {count}",
+          "invalid": "失效 {count}"
+        },
+        "status": {
+          "unused": "未使用",
+          "locked": "處理中",
+          "redeemed": "已核銷",
+          "voided": "已作廢",
+          "expired": "已過期",
+          "invalid": "無效卡密",
+          "gift_card": "餘額禮品卡"
+        },
+        "orderPrefix": "訂單",
+        "faqToggle": "常見問題（FAQ）",
+        "faq": {
+          "q1": {
+            "question": "兌換卡密（NTCD-）與餘額禮品卡（NTGC-）有什麼差別？",
+            "answer": "NTCD- 卡密直接綁定指定商品與方案的 1 次履約權，輸入核銷後免選品免付款直達儲值或領號；NTGC- 禮品卡用於儲值統一帳戶餘額，請在個人中心餘額禮品卡入口兌換。"
+          },
+          "q2": {
+            "question": "訂閱代充授權安全嗎？需要提供帳號密碼嗎？",
+            "answer": "全程無需帳號密碼。您在核銷後的安全授權面板提交短期授權憑據，系統端對端加密傳輸並自動完成官方訂閱與關閉自動續費，完成後不留存憑據。"
+          },
+          "q3": {
+            "question": "如果中途關閉頁面或授權憑據過期怎麼辦？",
+            "answer": "已核銷的卡密會永久關聯您的訂單，不會遺失權益。已登入用戶可再次輸入卡密或前往「我的訂單」繼續提交新授權；遊客用戶憑查單信箱與密碼於「遊客訂單查詢」即可無縫續傳。"
+          },
+          "q4": {
+            "question": "核銷校驗失敗會消耗我的卡密嗎？",
+            "answer": "不會。在商品下架、庫存暫缺或驗證碼未通過時，系統不會鎖定或消耗卡密，卡密仍保持未使用狀態。"
+          }
         }
       }
     },
