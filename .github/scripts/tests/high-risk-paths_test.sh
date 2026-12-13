@@ -93,6 +93,8 @@ high_risk_cases=(
   "internal/app/paid_fulfillment_service.go"
   "frontend/user/src/api/radar.ts"
   "frontend/user/src/api/wallet.ts"
+  "frontend/user/src/api/redemption.ts"
+  "frontend/user/src/templates/needtoken/Redeem.vue"
   "frontend/user/src/style.css"
   "frontend/user/src/components/ui/select/SelectContent.vue"
   "internal/shared/fulfillmentterms/terms.go"

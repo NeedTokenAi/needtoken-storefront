@@ -14,6 +14,7 @@ import {
   isGeminiAuthorizationPlatform,
   isGrokAuthorizationPlatform,
   requestGoogleSessionSlot,
+  resolveFulfillmentActionMessageKey,
   resolveFulfillmentStageNotice,
   resolveGoogleExtensionPanelMode,
   shouldPollFulfillmentOrder,
@@ -72,6 +73,7 @@ const cookieFailure = ref('')
 const receivedGoogleEmailMasked = ref('')
 
 const fulfillmentProgress = computed(() => eligibility.value?.fulfillment_progress ?? null)
+const nextActionMessageKey = computed(() => resolveFulfillmentActionMessageKey(fulfillmentProgress.value?.next_action))
 const effectiveSubmitted = computed(() => submitted.value || fulfillmentProgress.value?.authorization_submitted === true)
 const usesAuthorization = computed(() => supportsSubscriptionAuthorization(eligibility.value))
 const isGrok = computed(() => isGrokAuthorizationPlatform(eligibility.value?.platform))
@@ -565,9 +567,9 @@ onBeforeUnmount(reset)
       </span>
     </div>
     <p v-if="usesAuthorization" class="mt-2 text-sm text-muted-foreground">{{ t('subscriptionAuthorization.description', { order: order.order_no }) }}</p>
-    <p v-if="fulfillmentProgress" class="mt-1 text-xs text-muted-foreground">
-      {{ t(`subscriptionAuthorization.actions.${fulfillmentProgress.next_action}`, '') }}
-      <span v-if="fulfillmentProgress.updated_at" class="ml-2 font-mono">
+    <p v-if="fulfillmentProgress && (nextActionMessageKey || fulfillmentProgress.updated_at)" class="mt-1 text-xs text-muted-foreground">
+      <template v-if="nextActionMessageKey">{{ t(nextActionMessageKey) }}</template>
+      <span v-if="fulfillmentProgress.updated_at" :class="nextActionMessageKey ? 'ml-2 font-mono' : 'font-mono'">
         {{ t('subscriptionAuthorization.updatedAt', { time: new Date(fulfillmentProgress.updated_at).toLocaleString() }) }}
       </span>
     </p>

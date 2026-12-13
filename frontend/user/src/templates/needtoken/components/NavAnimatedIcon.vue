@@ -143,6 +143,25 @@
       />
     </svg>
 
+    <!-- Redeem: voucher ticket with crisp checkmark -->
+    <svg v-else-if="name === 'redeem'" viewBox="0 0 24 24" fill="none">
+      <path
+        class="nt-ai-ticket"
+        d="M4 8.25A2.25 2.25 0 0 1 6.25 6h11.5A2.25 2.25 0 0 1 20 8.25v1.6a2.15 2.15 0 0 0 0 4.3v1.6A2.25 2.25 0 0 1 17.75 18H6.25A2.25 2.25 0 0 1 4 15.75v-1.6a2.15 2.15 0 0 0 0-4.3v-1.6Z"
+        stroke="currentColor"
+        stroke-width="1.75"
+        stroke-linejoin="round"
+      />
+      <path
+        class="nt-ai-check"
+        d="M9.2 12.1l1.9 1.9 3.8-3.8"
+        stroke="currentColor"
+        stroke-width="1.85"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+
     <!-- Telegram paper plane -->
     <svg v-else viewBox="0 0 24 24" fill="none">
       <path
@@ -172,6 +191,7 @@ export type NavIconName =
   | 'help'
   | 'recharge'
   | 'rental'
+  | 'redeem'
   | 'telegram'
 
 defineProps<{
@@ -204,6 +224,7 @@ defineProps<{
 .nt-ai-bubble,
 .nt-ai-bolt,
 .nt-ai-box,
+.nt-ai-ticket,
 .nt-ai-plane {
   fill: transparent;
   transition: fill 220ms var(--nt-motion-ease, ease-out), transform 380ms var(--nt-ease-spring, ease-out), opacity 200ms ease;
@@ -216,6 +237,7 @@ defineProps<{
 .nt-anim-icon.is-active .nt-ai-bubble,
 .nt-anim-icon.is-active .nt-ai-bolt,
 .nt-anim-icon.is-active .nt-ai-box,
+.nt-anim-icon.is-active .nt-ai-ticket,
 .nt-anim-icon.is-active .nt-ai-plane {
   fill: color-mix(in srgb, currentColor 20%, transparent);
 }

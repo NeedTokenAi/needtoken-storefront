@@ -378,6 +378,7 @@ const navNodes = computed<(NavTopLink | NavGroup)[]>(() => [
     link('rental', `/categories/${CATEGORY_SLUGS.rental}`, t('needtoken.nav.rental')),
     link('workstation', '', t('needtoken.nav.workstation'), { disabled: true, badge: t('needtoken.nav.comingSoon') }),
   ] },
+  { kind: 'link', key: 'redeem', path: '/redeem', label: t('needtoken.nav.redeem'), icon: 'redeem' },
   { kind: 'group', key: 'gateway', label: t('needtoken.nav.gateway'), icon: 'gateway', items: [
     link('plans', API_SERVICES_PATH, t('needtoken.nav.plans')),
     link('models', '/models', t('needtoken.nav.models')),

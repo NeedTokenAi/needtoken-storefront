@@ -46,6 +46,10 @@
           </div>
           <div class="hero-benefit hero-benefit--rate"><StandardExchangeRate /></div>
         </div>
+        <div class="hero-redeem-strip">
+          <span class="hero-redeem-copy"><Ticket :size="15" aria-hidden="true" />{{ t('needtoken.homeServices.redeemBanner.hint') }}</span>
+          <RouterLink to="/redeem" class="hero-redeem-link">{{ t('needtoken.homeServices.redeemBanner.action') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+        </div>
       </div>
     </section>
 
@@ -114,7 +118,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowRight, ArrowUpRight, BadgeCheck, ClipboardList, Clock3, Pause, Play, Plus, ReceiptText, ShieldCheck } from 'lucide-vue-next'
+import { ArrowRight, ArrowUpRight, BadgeCheck, ClipboardList, Clock3, Pause, Play, Plus, ReceiptText, ShieldCheck, Ticket } from 'lucide-vue-next'
 import { useLocalized } from '../../composables/useProduct'
 import { usePageSeo } from '../../composables/usePageSeo'
 import { API_SERVICES_PATH } from './config'
@@ -262,6 +266,11 @@ onUnmounted(() => {
 .hero-benefit:hover { border-color: var(--nt-benefit-border-hover); background: var(--nt-benefit-bg-hover); box-shadow: var(--nt-benefit-shadow-hover); transform: translateY(-2px); }
 .hero-benefit svg, .hero-benefit :deep(.nt-standard-rate__trigger > svg) { flex: none; color: var(--nt-benefit-icon); opacity: 1; }
 .hero-benefit--rate { position: relative; z-index: 3; }
+.hero-redeem-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-top: 14px; padding: 10px 16px; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--nt-surface-translucent); font-size: 12.5px; color: var(--home-secondary); }
+.hero-redeem-copy { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.hero-redeem-copy svg { color: var(--ui-accent); flex: none; }
+.hero-redeem-link { display: inline-flex; align-items: center; gap: 5px; flex: none; font-weight: 600; color: var(--ui-accent); white-space: nowrap; }
+.hero-redeem-link:hover { text-decoration: underline; text-underline-offset: 4px; }
 @keyframes slogan-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .purchase-section { padding-top: 64px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; }

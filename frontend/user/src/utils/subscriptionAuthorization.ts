@@ -584,6 +584,29 @@ export function resolveFulfillmentStageNotice(stage?: string | null): Fulfillmen
   }
 }
 
+const KNOWN_FULFILLMENT_ACTIONS = new Set([
+  'submit_authorization',
+  'submit_google_session',
+  'awaiting_google_session',
+  'resubmit_authorization',
+  'wait',
+  'processing',
+  'awaiting_captcha',
+  'captcha_submitted',
+  'awaiting_3ds',
+  'awaiting_region_confirm',
+  'delivered',
+  'contact_support',
+])
+
+export function resolveFulfillmentActionMessageKey(nextAction?: string | null): string | null {
+  const action = String(nextAction || '').trim().toLowerCase()
+  if (!action || action === 'none' || !KNOWN_FULFILLMENT_ACTIONS.has(action)) {
+    return null
+  }
+  return `subscriptionAuthorization.actions.${action}`
+}
+
 export interface SubscriptionProgressStep {
   key: 'paid' | 'authorize' | 'checkout' | 'verified'
   state: SubscriptionProgressStepState
