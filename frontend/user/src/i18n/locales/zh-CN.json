@@ -4101,6 +4101,47 @@
       "previewFailed": "卡密无效或暂不可兑换",
       "redeemSuccess": "已入账 {amount} 至统一余额，并自动开启余额抵扣"
     },
+    "checkoutVouchers": {
+      "summaryBoth": "使用优惠券或礼品卡抵扣",
+      "summaryCouponOnly": "使用优惠券（可选）",
+      "tabCoupon": "优惠券",
+      "tabGiftCard": "礼品卡充余额",
+      "tabsLabel": "优惠券与礼品卡切换",
+      "applyAction": "应用",
+      "clearAction": "清除",
+      "appliedBadge": "已应用",
+      "savedBadge": "已抵扣 {amount}"
+    },
+    "purchaseCompact": {
+      "confirmAndCheckout": "确认方案并结算",
+      "payNow": "立即安全支付",
+      "stepPayShort": "确认付款",
+      "stepDeliveryShort": "授权 / 交付",
+      "highlightsTitle": "核心权益",
+      "fulfillmentPreviewTitle": "下单流程",
+      "detailsToggle": "商品说明、使用须知与购买公告",
+      "checkoutDetailsToggle": "查看下单须知与商品说明",
+      "selectedPlanSummary": "已选：{plan} × {count}",
+      "securePaymentHint": "付款后直达订单交付 · 金额以服务端核验为准",
+      "invoiceRequestShort": "需要电子发票",
+      "fulfillmentSteps": {
+        "recharge": {
+          "s1": "付款",
+          "s2": "订单页提交短期授权",
+          "s3": "自动核验到账"
+        },
+        "account": {
+          "s1": "付款",
+          "s2": "订单页加密一次性领号",
+          "s3": "修改密码独享"
+        },
+        "auto": {
+          "s1": "付款",
+          "s2": "自动发放 / 入账",
+          "s3": "订单页查看回执"
+        }
+      }
+    },
     "radarStats": {
       "title": "重置统计与日历",
       "averageRemaining": "按历史平均间隔，还差",

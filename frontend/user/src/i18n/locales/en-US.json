@@ -4101,6 +4101,47 @@
       "previewFailed": "Invalid or unavailable code",
       "redeemSuccess": "Credited {amount} to your unified balance and enabled balance deduction."
     },
+    "checkoutVouchers": {
+      "summaryBoth": "Use coupon or gift card",
+      "summaryCouponOnly": "Use coupon (optional)",
+      "tabCoupon": "Coupon",
+      "tabGiftCard": "Gift card balance",
+      "tabsLabel": "Coupon and gift card options",
+      "applyAction": "Apply",
+      "clearAction": "Clear",
+      "appliedBadge": "Applied",
+      "savedBadge": "Saved {amount}"
+    },
+    "purchaseCompact": {
+      "confirmAndCheckout": "Confirm & checkout",
+      "payNow": "Pay securely now",
+      "stepPayShort": "Confirm & pay",
+      "stepDeliveryShort": "Authorize / deliver",
+      "highlightsTitle": "Key highlights",
+      "fulfillmentPreviewTitle": "Delivery steps",
+      "detailsToggle": "Product details, notes & notices",
+      "checkoutDetailsToggle": "View order notes & product details",
+      "selectedPlanSummary": "Selected: {plan} × {count}",
+      "securePaymentHint": "Instant handoff to delivery · Final price verified by server",
+      "invoiceRequestShort": "Request e-invoice",
+      "fulfillmentSteps": {
+        "recharge": {
+          "s1": "Pay",
+          "s2": "Submit short-lived auth",
+          "s3": "Auto-verified & delivered"
+        },
+        "account": {
+          "s1": "Pay",
+          "s2": "Claim encrypted account",
+          "s3": "Change password to own"
+        },
+        "auto": {
+          "s1": "Pay",
+          "s2": "Auto-issued / credited",
+          "s3": "View receipt on order page"
+        }
+      }
+    },
     "radarStats": {
       "title": "Reset statistics and calendar",
       "averageRemaining": "Until the historical average interval",
