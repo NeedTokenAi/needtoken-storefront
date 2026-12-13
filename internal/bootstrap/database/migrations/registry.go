@@ -35,6 +35,7 @@ import (
 	promotiondomain "github.com/dujiao-next/internal/modules/promotion/domain"
 	radarsubscriptiondomain "github.com/dujiao-next/internal/modules/radarsubscription/domain"
 	reconciliationdomain "github.com/dujiao-next/internal/modules/reconciliation/domain"
+	redemptiondomain "github.com/dujiao-next/internal/modules/redemption/domain"
 	resellerstore "github.com/dujiao-next/internal/modules/reseller/infrastructure/gormstore"
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
@@ -112,6 +113,8 @@ func AutoMigrate() error {
 		&usersessiondomain.UserDeviceSession{},
 		&usersessiondomain.UserDevice{},
 		&usersessiondomain.UserLoginNotice{},
+		&redemptiondomain.RedemptionBatch{},
+		&redemptiondomain.RedemptionVoucher{},
 	); err != nil {
 		return err
 	}

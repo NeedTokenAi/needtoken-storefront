@@ -33,6 +33,8 @@ import (
 	paymentapp "github.com/dujiao-next/internal/modules/payment/application"
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
+	redemptionapp "github.com/dujiao-next/internal/modules/redemption/application"
+	redemptioncontract "github.com/dujiao-next/internal/modules/redemption/contract"
 	resellerapp "github.com/dujiao-next/internal/modules/reseller/application"
 	resellercontract "github.com/dujiao-next/internal/modules/reseller/contract"
 	resellerdomain "github.com/dujiao-next/internal/modules/reseller/domain"
@@ -179,6 +181,9 @@ func NewHandler(c *container.Container) *opstransport.Handler {
 		resellerWithdraw: c.ResellerAccountingWithdraw,
 		resellerStore:    c.ResellerStore,
 	})
+	if c.RedemptionService != nil {
+		svc.WithRedemptions(&redemptionStoreAdapter{svc: c.RedemptionService})
+	}
 	return opstransport.New(svc)
 }
 
@@ -2068,6 +2073,71 @@ func mapGrowthError(err error) error {
 		if strings.Contains(msg, "invalid") {
 			return opscontract.ErrInvalidInput
 		}
+		return err
+	}
+}
+
+type redemptionStoreAdapter struct {
+	svc *redemptionapp.Service
+}
+
+func (a *redemptionStoreAdapter) ListRedemptions(filter redemptioncontract.VoucherListFilter) (*redemptioncontract.VoucherListResult, error) {
+	if a.svc == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	res, err := a.svc.ListVouchers(filter)
+	return res, mapRedemptionOpsError(err)
+}
+
+func (a *redemptionStoreAdapter) ListRedemptionBatches(filter redemptioncontract.BatchListFilter) (*redemptioncontract.BatchListResult, error) {
+	if a.svc == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	res, err := a.svc.ListBatches(filter)
+	return res, mapRedemptionOpsError(err)
+}
+
+func (a *redemptionStoreAdapter) GenerateRedemptions(input redemptioncontract.GenerateInput) (*redemptioncontract.GenerateResult, error) {
+	if a.svc == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	res, err := a.svc.Generate(input)
+	return res, mapRedemptionOpsError(err)
+}
+
+func (a *redemptionStoreAdapter) VoidRedemption(id uint, reason string) (*redemptioncontract.VoucherSummary, error) {
+	if a.svc == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	res, err := a.svc.VoidVoucher(id, reason)
+	return res, mapRedemptionOpsError(err)
+}
+
+func (a *redemptionStoreAdapter) VoidRedemptionBatch(batchNo, reason string) (*redemptioncontract.VoidBatchResult, error) {
+	if a.svc == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	res, err := a.svc.VoidBatch(batchNo, reason)
+	return res, mapRedemptionOpsError(err)
+}
+
+func mapRedemptionOpsError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, redemptioncontract.ErrNotConfigured):
+		return opscontract.ErrNotConfigured
+	case errors.Is(err, redemptioncontract.ErrInvalidInput):
+		return opscontract.ErrInvalidInput
+	case errors.Is(err, redemptioncontract.ErrNotFound):
+		return opscontract.ErrNotFound
+	case errors.Is(err, redemptioncontract.ErrNotVoidable):
+		return &opscontract.ConflictError{
+			Code:    "voucher_not_voidable",
+			Message: "Only unused redemption vouchers can be voided.",
+		}
+	default:
 		return err
 	}
 }

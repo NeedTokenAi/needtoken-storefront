@@ -72,6 +72,8 @@ import (
 	radarsubscriptioncontract "github.com/dujiao-next/internal/modules/radarsubscription/contract"
 	reconciliationapp "github.com/dujiao-next/internal/modules/reconciliation/application"
 	reconciliationcontract "github.com/dujiao-next/internal/modules/reconciliation/contract"
+	redemptionapp "github.com/dujiao-next/internal/modules/redemption/application"
+	redemptiongormstore "github.com/dujiao-next/internal/modules/redemption/infrastructure/gormstore"
 	reseller "github.com/dujiao-next/internal/modules/reseller/application"
 	resellergormstore "github.com/dujiao-next/internal/modules/reseller/infrastructure/gormstore"
 	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
@@ -142,6 +144,7 @@ type Container struct {
 	UserProductPriceRepo   *memberlevelgormstore.UserPriceStore
 	RadarSubscriptionRepo  radarsubscriptioncontract.Store
 	UserSessionRepo        usersessioncontract.Store
+	RedemptionRepo         *redemptiongormstore.Store
 
 	// Services
 	AuthzService                  *authz.Service
@@ -208,6 +211,7 @@ type Container struct {
 	ResetFeed                     diagnosticscontract.ChannelResetFeedReader
 	RadarSubscriptionService      *radarsubscriptionapp.Service
 	UserSessionService            *usersessionapp.Service
+	RedemptionService             *redemptionapp.Service
 
 	PaymentProviderRegistry *paymentprovider.Registry
 }

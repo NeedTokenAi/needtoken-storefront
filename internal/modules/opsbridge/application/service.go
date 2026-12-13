@@ -59,6 +59,7 @@ type Service struct {
 	unifiedOps            opscontract.UnifiedOpReader
 	growth                opscontract.GrowthStore
 	userDevices           opscontract.UserDeviceStore
+	redemptions           opscontract.RedemptionStore
 }
 
 func New(orders ordercontract.Store, payments paymentcontract.Store, procurements procurementcontract.Repository) *Service {

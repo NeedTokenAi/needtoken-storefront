@@ -53,6 +53,7 @@ is_high_risk_path() {
       internal/modules/diagnostics/* | internal/modules/radarsubscription/* | \
       internal/modules/notification/infrastructure/smtp/radar_reset_template.go | \
       internal/modules/opsbridge/* | internal/modules/apipublic/* | internal/modules/usersession/* | \
+      internal/modules/redemption/* | internal/config/config.go | internal/modules/settings/schema/security/captcha.go | \
       internal/modules/identity/user/domain/* | internal/modules/identity/userauth/* | \
       internal/modules/identity/telegramauth/application/service.go | \
       internal/modules/captcha/application/service.go | \

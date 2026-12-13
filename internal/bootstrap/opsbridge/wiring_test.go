@@ -15,6 +15,7 @@ import (
 	"github.com/dujiao-next/internal/app/container"
 	catalogmappingbootstrap "github.com/dujiao-next/internal/bootstrap/catalogmapping"
 	catalogproductbootstrap "github.com/dujiao-next/internal/bootstrap/catalogproduct"
+	redemptionbootstrap "github.com/dujiao-next/internal/bootstrap/redemption"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
 	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
@@ -43,6 +44,9 @@ import (
 	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 	paymentgormstore "github.com/dujiao-next/internal/modules/payment/infrastructure/gormstore"
+	redemptioncontract "github.com/dujiao-next/internal/modules/redemption/contract"
+	redemptiondomain "github.com/dujiao-next/internal/modules/redemption/domain"
+	redemptiongormstore "github.com/dujiao-next/internal/modules/redemption/infrastructure/gormstore"
 	resellerapp "github.com/dujiao-next/internal/modules/reseller/application"
 	resellerdomain "github.com/dujiao-next/internal/modules/reseller/domain"
 	resellergormstore "github.com/dujiao-next/internal/modules/reseller/infrastructure/gormstore"
@@ -1484,5 +1488,209 @@ func TestOpsBridgeInplaceUpstreamBindUnbindSyncHTTPFlowOnSQLite(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &bindResp)
 	if bindResp.Data.UpstreamProductID != 3000002 || bindResp.Data.EntitlementContractHash != hash2 {
 		t.Fatalf("unexpected rebind response: %+v", bindResp.Data)
+	}
+}
+
+func TestOpsBridgeRedemptionsLifecycle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dsn := fmt.Sprintf("file:opsbridge_redemptions_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql.DB: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	if err := db.AutoMigrate(
+		&categorydomain.Category{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&cardsecretdomain.Secret{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&paymentdomain.Payment{},
+		&paymentdomain.PaidFulfillmentEvent{},
+		&redemptiondomain.RedemptionBatch{},
+		&redemptiondomain.RedemptionVoucher{},
+	); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+
+	cat := &categorydomain.Category{Slug: "cdk-cat", NameJSON: jsonmap.JSON{"zh-CN": "代充服务"}, IsActive: true}
+	if err := db.Create(cat).Error; err != nil {
+		t.Fatalf("seed category: %v", err)
+	}
+	prod := &productdomain.Product{
+		CategoryID:      cat.ID,
+		Slug:            "chatgpt-plus-cdk",
+		TitleJSON:       jsonmap.JSON{"zh-CN": "ChatGPT Plus 代充", "en-US": "ChatGPT Plus"},
+		PriceAmount:     money.FromDecimal(decimal.RequireFromString("158.00")),
+		PurchaseType:    constants.ProductPurchaseGuest,
+		FulfillmentType: constants.FulfillmentTypeManual,
+		IsActive:        true,
+	}
+	if err := db.Create(prod).Error; err != nil {
+		t.Fatalf("seed product: %v", err)
+	}
+	sku := &productdomain.ProductSKU{
+		ProductID:        prod.ID,
+		SKUCode:          "PLUS-1M",
+		PriceAmount:      money.FromDecimal(decimal.RequireFromString("158.00")),
+		ManualStockTotal: -1,
+		IsActive:         true,
+	}
+	if err := db.Create(sku).Error; err != nil {
+		t.Fatalf("seed sku: %v", err)
+	}
+
+	redemptionRepo := redemptiongormstore.New(db)
+	redemptionSvc := redemptionbootstrap.NewService(redemptionbootstrap.Dependencies{
+		RedemptionRepo:        redemptionRepo,
+		GuestCredentialSecret: "test-opsbridge-redemption-secret-32b",
+		Products:              productgormstore.NewProductStore(db),
+		ProductSKUs:           productgormstore.NewSKUStore(db),
+		CardSecrets:           cardsecretgormstore.New(db),
+	})
+
+	c := &container.Container{
+		RedemptionRepo:    redemptionRepo,
+		RedemptionService: redemptionSvc,
+	}
+	h := NewHandler(c)
+	r := gin.New()
+	g := r.Group("/api/v1/channel/needtoken-ops")
+	g.GET("/redemptions", h.Redemptions)
+	g.GET("/redemptions/batches", h.RedemptionBatches)
+	g.POST("/redemptions/generate", h.GenerateRedemptions)
+	g.POST("/redemptions/:id/void", h.VoidRedemption)
+	g.POST("/redemptions/batches/:batch_no/void", h.VoidRedemptionBatch)
+
+	// 1. 非法 payment_environment 必须返回 400
+	w := doOpsJSON(t, r, http.MethodPost, "/api/v1/channel/needtoken-ops/redemptions/generate", map[string]any{
+		"product_id":          prod.ID,
+		"sku_id":              sku.ID,
+		"quantity":            2,
+		"payment_environment": "prod",
+	})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid payment_environment, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 2. 制卡 3 张（live），响应一次性返回明文 codes[] 与脱敏 vouchers[]，数据库不落明文
+	w = doOpsJSON(t, r, http.MethodPost, "/api/v1/channel/needtoken-ops/redemptions/generate", map[string]any{
+		"product_id":          prod.ID,
+		"sku_id":              sku.ID,
+		"quantity":            3,
+		"payment_environment": "live",
+		"name":                "小红书双十二批次",
+		"channel_tag":         "xiaohongshu",
+		"note":                "代理采购",
+		"created_by":          "ops-admin@needtoken.ai",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("generate redemptions failed: %d %s", w.Code, w.Body.String())
+	}
+	var genResp struct {
+		StatusCode int                               `json:"status_code"`
+		Data       redemptioncontract.GenerateResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &genResp); err != nil {
+		t.Fatalf("decode generate response: %v", err)
+	}
+	if genResp.StatusCode != 0 || len(genResp.Data.Codes) != 3 || len(genResp.Data.Vouchers) != 3 {
+		t.Fatalf("unexpected generate response: %+v", genResp)
+	}
+	if genResp.Data.Batch.PaymentEnvironment != "live" || genResp.Data.Batch.ChannelTag != "xiaohongshu" || !strings.HasPrefix(genResp.Data.Codes[0], "NTCD-") {
+		t.Fatalf("unexpected batch or code: %+v", genResp.Data)
+	}
+	batchNo := genResp.Data.Batch.BatchNo
+
+	// 3. 核销其中第 1 张，验证台账统计与已核销不可作废 (409)
+	if _, err := redemptionSvc.Redeem(context.Background(), redemptioncontract.RedeemInput{
+		Code:   genResp.Data.Codes[0],
+		UserID: 1,
+	}); err != nil {
+		t.Fatalf("redeem first voucher: %v", err)
+	}
+
+	w = doOpsJSON(t, r, http.MethodPost, fmt.Sprintf("/api/v1/channel/needtoken-ops/redemptions/%d/void", genResp.Data.Vouchers[0].ID), map[string]any{
+		"void_reason": "attempt void redeemed",
+	})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "voucher_not_voidable") {
+		t.Fatalf("expected 409 voucher_not_voidable for redeemed voucher, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 4. 单张作废第 2 张
+	w = doOpsJSON(t, r, http.MethodPost, fmt.Sprintf("/api/v1/channel/needtoken-ops/redemptions/%d/void", genResp.Data.Vouchers[1].ID), map[string]any{
+		"void_reason": "客户退货",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("void single voucher failed: %d %s", w.Code, w.Body.String())
+	}
+	var voidOneResp struct {
+		Data redemptioncontract.VoucherSummary `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &voidOneResp); err != nil {
+		t.Fatalf("decode void single voucher: %v", err)
+	}
+	if voidOneResp.Data.Status != redemptiondomain.VoucherStatusVoided || voidOneResp.Data.VoidReason != "客户退货" {
+		t.Fatalf("unexpected void single voucher result: %+v", voidOneResp.Data)
+	}
+
+	// 5. GET /redemptions 筛选与统计
+	w = doOpsJSON(t, r, http.MethodGet, "/api/v1/channel/needtoken-ops/redemptions?batch_no="+batchNo+"&channel_tag=xiaohongshu&payment_environment=live", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list redemptions failed: %d %s", w.Code, w.Body.String())
+	}
+	var listResp struct {
+		Data redemptioncontract.VoucherListResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list redemptions: %v", err)
+	}
+	if listResp.Data.Summary.TotalCount != 3 || listResp.Data.Summary.UnusedCount != 1 || listResp.Data.Summary.RedeemedCount != 1 || listResp.Data.Summary.VoidedCount != 1 {
+		t.Fatalf("unexpected redemption summary: %+v", listResp.Data.Summary)
+	}
+	// 确认列表接口绝不包含任何卡密明文
+	for _, code := range genResp.Data.Codes {
+		if strings.Contains(w.Body.String(), code) {
+			t.Fatalf("list redemptions leaked plaintext code %s", code)
+		}
+	}
+
+	// 6. GET /redemptions/batches 批次列表与进度
+	w = doOpsJSON(t, r, http.MethodGet, "/api/v1/channel/needtoken-ops/redemptions/batches?channel_tag=xiaohongshu", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list batches failed: %d %s", w.Code, w.Body.String())
+	}
+	var batchResp struct {
+		Data redemptioncontract.BatchListResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &batchResp); err != nil {
+		t.Fatalf("decode batches: %v", err)
+	}
+	if batchResp.Data.Pagination.Total != 1 || len(batchResp.Data.Items) != 1 || batchResp.Data.Items[0].UnusedCount != 1 || batchResp.Data.Items[0].RedeemedCount != 1 || batchResp.Data.Items[0].VoidedCount != 1 {
+		t.Fatalf("unexpected batches payload: %+v", batchResp.Data)
+	}
+
+	// 7. 批量作废批次中剩余 1 张 unused
+	w = doOpsJSON(t, r, http.MethodPost, "/api/v1/channel/needtoken-ops/redemptions/batches/"+batchNo+"/void", map[string]any{
+		"void_reason": "渠道下架清空",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("void batch failed: %d %s", w.Code, w.Body.String())
+	}
+	var voidBatchResp struct {
+		Data redemptioncontract.VoidBatchResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &voidBatchResp); err != nil {
+		t.Fatalf("decode void batch: %v", err)
+	}
+	if voidBatchResp.Data.VoidedCount != 1 || voidBatchResp.Data.BatchNo != batchNo {
+		t.Fatalf("unexpected void batch result: %+v", voidBatchResp.Data)
 	}
 }

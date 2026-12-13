@@ -31,6 +31,7 @@ import (
 	promotiongormstore "github.com/dujiao-next/internal/modules/promotion/infrastructure/gormstore"
 	radarsubscriptiongormstore "github.com/dujiao-next/internal/modules/radarsubscription/infrastructure/gormstore"
 	reconciliationgormstore "github.com/dujiao-next/internal/modules/reconciliation/infrastructure/gormstore"
+	redemptiongormstore "github.com/dujiao-next/internal/modules/redemption/infrastructure/gormstore"
 	resellergormstore "github.com/dujiao-next/internal/modules/reseller/infrastructure/gormstore"
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
 	siteconnectiongormstore "github.com/dujiao-next/internal/modules/siteconnection/infrastructure/gormstore"
@@ -91,5 +92,6 @@ func (c *Container) initRepositories() error {
 	c.MemberLevelUserRepo = memberlevelgormstore.NewUserStore(db)
 	c.RadarSubscriptionRepo = radarsubscriptiongormstore.New(db)
 	c.UserSessionRepo = usersessiongormstore.New(db)
+	c.RedemptionRepo = redemptiongormstore.New(db)
 	return nil
 }

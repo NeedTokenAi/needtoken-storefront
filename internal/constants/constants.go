@@ -56,15 +56,16 @@ const (
 
 // 支付提供方常量
 const (
-	PaymentProviderOfficial  = "official"
-	PaymentProviderEpay      = "epay"
-	PaymentProviderEpusdt    = "epusdt"
-	PaymentProviderBepusdt   = "bepusdt"
-	PaymentProviderDujiaoPay = "dujiaopay"
-	PaymentProviderOkpay     = "okpay"
-	PaymentProviderTokenpay  = "tokenpay"
-	PaymentProviderMoinCash  = "moincash"
-	PaymentProviderWallet    = "wallet"
+	PaymentProviderOfficial          = "official"
+	PaymentProviderEpay              = "epay"
+	PaymentProviderEpusdt            = "epusdt"
+	PaymentProviderBepusdt           = "bepusdt"
+	PaymentProviderDujiaoPay         = "dujiaopay"
+	PaymentProviderOkpay             = "okpay"
+	PaymentProviderTokenpay          = "tokenpay"
+	PaymentProviderMoinCash          = "moincash"
+	PaymentProviderWallet            = "wallet"
+	PaymentProviderRedemptionVoucher = "redemption_voucher"
 )
 
 // 支付渠道类型常量
@@ -80,6 +81,7 @@ const (
 	PaymentChannelTypeUsdcTrc20 = "usdc-trc20"
 	PaymentChannelTypeTrx       = "trx"
 	PaymentChannelTypeBalance   = "balance"
+	PaymentChannelTypeCDK       = "cdk"
 )
 
 // 支付渠道付款角色常量
@@ -101,6 +103,7 @@ const (
 	PaymentInteractionWAP      = "wap"
 	PaymentInteractionPage     = "page"
 	PaymentInteractionBalance  = "balance"
+	PaymentInteractionCDK      = "cdk"
 )
 
 // BEpusdt 订单接口模式常量
@@ -367,6 +370,7 @@ const (
 	CaptchaSceneResetSendCode    = "reset_send_code"
 	CaptchaSceneGuestCreateOrder = "guest_create_order"
 	CaptchaSceneGiftCardRedeem   = "gift_card_redeem"
+	CaptchaSceneRedemptionRedeem = "redemption_redeem"
 )
 
 // 通知中心事件常量

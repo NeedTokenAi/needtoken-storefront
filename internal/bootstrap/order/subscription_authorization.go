@@ -69,7 +69,15 @@ func (a authorizationDirectory) snapshot(_ context.Context, order *orderdomain.O
 			resolvedEnv := "unknown"
 			for i := range payments {
 				p := &payments[i]
+				// Strictly exclude wallet payments; only verified online gateway payments and
+				// OPS-issued redemption_voucher records (whose payment_environment is frozen
+				// server-side at batch generation/redemption) may supply live/sandbox.
 				if p.Status != constants.PaymentStatusSuccess || p.SupersededAt != nil || p.ExceptionCode != "" || p.ProviderType == constants.PaymentProviderWallet {
+					continue
+				}
+				if p.ProviderType == constants.PaymentProviderRedemptionVoucher {
+					matched++
+					resolvedEnv = p.FrozenPaymentEnvironment()
 					continue
 				}
 				matched++

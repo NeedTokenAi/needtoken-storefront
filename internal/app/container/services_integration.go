@@ -4,6 +4,7 @@ import (
 	"os"
 
 	catalogmappingbootstrap "github.com/dujiao-next/internal/bootstrap/catalogmapping"
+	redemptionbootstrap "github.com/dujiao-next/internal/bootstrap/redemption"
 	telegrambroadcast "github.com/dujiao-next/internal/bootstrap/telegrambroadcast"
 	"github.com/dujiao-next/internal/logger"
 	apicredentialapp "github.com/dujiao-next/internal/modules/apicredential/application"
@@ -103,6 +104,7 @@ func (c *Container) initIntegrationServices() {
 		Queue:       downstreamQueue,
 		Deliverer:   downstreamcallbackclient.New(),
 	})
+	checkoutReservations := checkoutreservation.New(c.PaymentStore, paymentreservations.New(c.SiteConnectionService))
 	c.PaymentService = paymentapp.NewPaymentService(paymentapp.PaymentServiceOptions{
 		OrderStore:              c.OrderStore,
 		ProductRepo:             c.ProductRepo,
@@ -121,7 +123,7 @@ func (c *Container) initIntegrationServices() {
 		NotificationService:     c.NotificationService,
 		PaymentProviderRegistry: c.PaymentProviderRegistry,
 		ResellerAccounting:      c.ResellerAccountingLedger,
-		CheckoutReservations:    checkoutreservation.New(c.PaymentStore, paymentreservations.New(c.SiteConnectionService)),
+		CheckoutReservations:    checkoutReservations,
 		PlanEligibility:         c.ProductMappingService,
 	})
 	c.ProcurementOrderService = procurementapp.NewService(procurementapp.Options{
@@ -151,6 +153,23 @@ func (c *Container) initIntegrationServices() {
 		telegrambroadcast.NewDispatcher(c.QueueClient),
 		telegramNotifyService,
 	)
+	c.RedemptionService = redemptionbootstrap.NewService(redemptionbootstrap.Dependencies{
+		RedemptionRepo:        c.RedemptionRepo,
+		GuestCredentialSecret: c.Config.App.SecretKey,
+		Products:              c.ProductRepo,
+		ProductSKUs:           c.ProductSKURepo,
+		CardSecrets:           c.CardSecretRepo,
+		Settings:              c.SettingService,
+		DefaultEmailConfig:    c.Config.Email,
+		ProductMappings:       c.ProductMappingService,
+		OrderStore:            c.OrderStore,
+		PaymentStore:          c.PaymentStore,
+		PaymentService:        c.PaymentService,
+		ProcurementService:    c.ProcurementOrderService,
+		FulfillmentService:    c.FulfillmentService,
+		QueueClient:           c.QueueClient,
+		Reservations:          checkoutReservations,
+	})
 }
 
 // OrderAuthorizationConfig keeps the pre-payment gate and the paid-order handler in sync.
