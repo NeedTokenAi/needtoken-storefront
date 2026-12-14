@@ -541,6 +541,7 @@ const (
 	DefaultDujiaoPayWebhookPath = "/api/v1/payments/webhook/dujiaopay"
 	DefaultPaypalWebhookPath    = "/api/v1/payments/webhook/paypal"
 	DefaultStripeWebhookPath    = "/api/v1/payments/webhook/stripe"
+	DefaultMoinCashWebhookPath  = "/api/v1/payments/webhook/moincash"
 	DefaultUpstreamCallbackPath = "/api/v1/upstream/callback"
 )
 

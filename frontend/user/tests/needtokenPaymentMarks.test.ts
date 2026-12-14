@@ -96,3 +96,18 @@ test('display metadata is authoritative while older servers retain channel compa
   }
   assert.equal(displayPaymentChannels(null), undefined)
 })
+
+test('moincash channels map cleanly to crypto marks without guessing from display names', () => {
+  assert.deepEqual(paymentMarks([
+    { id: 1, name: 'MoinCash Checkout', provider_type: 'moincash', channel_type: 'moincash' },
+  ]), ['crypto'])
+  assert.deepEqual(paymentMarks([
+    { id: 2, name: 'MoinCash USDC', provider_type: 'moincash', channel_type: 'usdc' },
+  ]), ['crypto'])
+  assert.deepEqual(paymentMarks([
+    { id: 3, name: 'MoinCash Unified', provider_type: 'moincash', channel_type: 'unified' },
+  ]), ['crypto'])
+  assert.deepEqual(paymentMarks([
+    { id: 4, name: 'MoinCash USDT TRC20', provider_type: 'moincash', channel_type: 'usdt-trc20' },
+  ]), ['usdt'])
+})

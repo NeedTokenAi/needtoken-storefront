@@ -931,9 +931,20 @@ export function useCheckout(options: {
       invoiceStore.clear()
 
       // Redirect to the existing Payment page which handles all payment display
+      let payErrParam = ''
+      if (typeof responseData?.payment_error === 'string' && responseData.payment_error.trim() !== '') {
+        const upperErr = responseData.payment_error.toUpperCase()
+        if (upperErr.includes('NO_METHODS') || upperErr.includes('NO_MATCHING_METHODS') || upperErr.includes('NO MATCHING METHODS')) {
+          payErrParam = '&pay_err=no_methods'
+        } else if (upperErr.includes('SANDBOX_NOT_CONFIGURED') || upperErr.includes('KYC_REQUIRED') || upperErr.includes('UNAVAILABLE') || upperErr.includes('CONFIG INVALID')) {
+          payErrParam = '&pay_err=unavailable'
+        } else {
+          payErrParam = '&pay_err=failed'
+        }
+      }
       const query = userAuthStore.isAuthenticated
-        ? `order_no=${encodeURIComponent(responseData.order_no)}`
-        : `guest=1&order_no=${encodeURIComponent(responseData.order_no)}`
+        ? `order_no=${encodeURIComponent(responseData.order_no)}${payErrParam}`
+        : `guest=1&order_no=${encodeURIComponent(responseData.order_no)}${payErrParam}`
       paymentTarget.value = `/pay?${query}`
       await openCreatedPayment()
     } catch (err: any) {

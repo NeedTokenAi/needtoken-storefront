@@ -32,6 +32,10 @@ var (
 	ErrPaymentChannelConfigInvalid         = errors.New("payment channel config invalid")
 	ErrPaymentGatewayRequestFailed         = errors.New("payment gateway request failed")
 	ErrPaymentGatewayResponseInvalid       = errors.New("payment gateway response invalid")
+	ErrPaymentGatewayUnavailable           = errors.New("payment gateway unavailable")
+	ErrPaymentChannelNoMethods             = errors.New("payment channel has no matching methods")
+	ErrPaymentWebhookEnvMismatch           = errors.New("payment webhook environment mismatch")
+	ErrPaymentWebhookSignatureInvalid      = errors.New("payment webhook signature invalid")
 	ErrPaymentCurrencyMismatch             = errors.New("payment currency mismatch")
 	ErrWalletNotSupportedForGuest          = errors.New("wallet not supported for guest")
 	ErrPaymentChannelNotAllowedForProduct  = errors.New("payment channel not allowed for product")
@@ -332,6 +336,10 @@ func respondPaymentCaptureError(c *gin.Context, err error) {
 
 var paymentProviderGatewayErrorRules = []mappedError{
 	{target: ErrPaymentProviderNotSupported, code: response.CodeBadRequest, key: "error.payment_provider_not_supported"},
+	{target: ErrPaymentGatewayUnavailable, code: response.CodeBadRequest, key: "error.payment_gateway_unavailable"},
+	{target: ErrPaymentChannelNoMethods, code: response.CodeBadRequest, key: "error.payment_channel_no_matching_methods"},
+	{target: ErrPaymentWebhookEnvMismatch, code: response.CodeBadRequest, key: "error.payment_webhook_env_mismatch"},
+	{target: ErrPaymentWebhookSignatureInvalid, code: response.CodeBadRequest, key: "error.payment_webhook_signature_invalid"},
 	{target: ErrPaymentChannelConfigInvalid, code: response.CodeBadRequest, key: "error.payment_channel_config_invalid"},
 	{target: ErrPaymentGatewayRequestFailed, code: response.CodeBadRequest, key: "error.payment_gateway_request_failed"},
 	{target: ErrPaymentGatewayResponseInvalid, code: response.CodeBadRequest, key: "error.payment_gateway_response_invalid"},

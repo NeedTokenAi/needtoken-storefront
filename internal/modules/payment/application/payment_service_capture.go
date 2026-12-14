@@ -51,7 +51,7 @@ func (s *PaymentService) CapturePayment(input CapturePaymentInput) (*paymentdoma
 	}
 
 	providerType := strings.ToLower(strings.TrimSpace(channel.ProviderType))
-	if providerType != constants.PaymentProviderOfficial {
+	if providerType != constants.PaymentProviderOfficial && providerType != constants.PaymentProviderMoinCash {
 		return nil, ErrPaymentProviderNotSupported
 	}
 	if strings.TrimSpace(payment.ProviderRef) == "" {
@@ -90,9 +90,13 @@ func (s *PaymentService) captureViaRegistry(input CapturePaymentInput, payment *
 		return nil, ErrPaymentProviderNotSupported
 	}
 
-	// 第二参数是 interactionMode,不是 channelType。stripe/wechat adapter
-	// 会拒绝任何非法 mode,传 channelType 会导致  一律 ErrConfigInvalid。
-	if err := capturer.ValidateConfig(channel.ConfigJSON, channel.InteractionMode); err != nil {
+	// official provider（stripe/wechat/paypal）ValidateConfig 第二参数为 interactionMode；
+	// moincash 等非 official provider 的 ValidateConfig 第二参数为 channelType（与 ValidateChannel 保持一致）。
+	validateParam := channel.InteractionMode
+	if strings.EqualFold(strings.TrimSpace(channel.ProviderType), constants.PaymentProviderMoinCash) {
+		validateParam = strings.ToLower(strings.TrimSpace(channel.ChannelType))
+	}
+	if err := capturer.ValidateConfig(channel.ConfigJSON, validateParam); err != nil {
 		return nil, mapProviderErrorToService(err)
 	}
 
@@ -102,6 +106,25 @@ func (s *PaymentService) captureViaRegistry(input CapturePaymentInput, payment *
 	queryResult, err := capturer.QueryPayment(ctx, channel.ConfigJSON, payment.ProviderRef)
 	if err != nil {
 		return nil, mapProviderErrorToService(err)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(channel.ProviderType), constants.PaymentProviderMoinCash) {
+		frozenEnv := payment.FrozenPaymentEnvironment()
+		if frozenEnv == "live" || frozenEnv == "sandbox" {
+			if channelEnv := channel.ResolvePaymentEnvironment(); channelEnv == "live" || channelEnv == "sandbox" {
+				if channelEnv != frozenEnv {
+					return nil, ErrPaymentWebhookEnvMismatch
+				}
+			}
+			if queryResult.Payload != nil {
+				if rawEnv, exists := queryResult.Payload["moincash_response_env"]; exists && rawEnv != nil {
+					respEnv := strings.ToLower(strings.TrimSpace(fmt.Sprint(rawEnv)))
+					if respEnv != "" && respEnv != frozenEnv {
+						return nil, ErrPaymentWebhookEnvMismatch
+					}
+				}
+			}
+		}
 	}
 
 	payload := jsonmap.JSON{}
@@ -132,11 +155,21 @@ func mapProviderErrorToService(err error) error {
 		return nil
 	}
 	switch {
+	case errors.Is(err, paymentcontract.ErrGatewayUnavailable):
+		return fmt.Errorf("%w: %v", ErrPaymentGatewayUnavailable, err)
+	case errors.Is(err, paymentcontract.ErrGatewayKYCRequired):
+		return fmt.Errorf("%w: %v", ErrPaymentChannelConfigInvalid, err)
+	case errors.Is(err, paymentcontract.ErrGatewayNoMatchingMethods):
+		return fmt.Errorf("%w: %v", ErrPaymentChannelNoMethods, err)
+	case errors.Is(err, paymentcontract.ErrGatewayEnvMismatch):
+		return fmt.Errorf("%w: %v", ErrPaymentWebhookEnvMismatch, err)
 	case errors.Is(err, paymentcontract.ErrGatewayConfigInvalid):
 		return fmt.Errorf("%w: %v", ErrPaymentChannelConfigInvalid, err)
 	case errors.Is(err, paymentcontract.ErrGatewayRequestFailed), errors.Is(err, paymentcontract.ErrGatewayAuthFailed):
 		return fmt.Errorf("%w: %v", ErrPaymentGatewayRequestFailed, err)
-	case errors.Is(err, paymentcontract.ErrGatewayResponseInvalid), errors.Is(err, paymentcontract.ErrGatewaySignatureInvalid):
+	case errors.Is(err, paymentcontract.ErrGatewaySignatureInvalid):
+		return fmt.Errorf("%w: %w", ErrPaymentWebhookSignatureInvalid, ErrPaymentGatewayResponseInvalid)
+	case errors.Is(err, paymentcontract.ErrGatewayResponseInvalid):
 		return fmt.Errorf("%w: %v", ErrPaymentGatewayResponseInvalid, err)
 	case errors.Is(err, paymentcontract.ErrGatewayUnsupportedChannel), errors.Is(err, paymentcontract.ErrGatewayProviderNotFound):
 		return ErrPaymentProviderNotSupported

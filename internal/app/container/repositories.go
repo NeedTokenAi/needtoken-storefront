@@ -56,6 +56,7 @@ func (c *Container) initRepositories() error {
 	c.OrderAuthStore = subscriptionauthorizationstore.NewSubscriptionAuthorizationStore(db)
 	c.PaymentStore = paymentgormstore.New(db, c.Config.App.SecretKey)
 	c.PaymentChannelStore = paymentgormstore.NewChannelStore(db)
+	c.PaymentWebhookLogStore = paymentgormstore.NewWebhookLogStore(db)
 	c.CardSecretRepo = cardsecretgormstore.New(db)
 	c.CardSecretBatchRepo = cardsecretgormstore.NewBatch(db)
 	c.GiftCardRepo = giftcardgormstore.New(db)

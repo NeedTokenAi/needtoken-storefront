@@ -12,8 +12,9 @@ const types: Record<string, PaymentMark> = {
   alipay: 'alipay', wechat: 'wechat', wxpay: 'wechat',
   unionpay: 'unionpay', union_pay: 'unionpay',
   usdt: 'usdt', 'usdt-trc20': 'usdt', 'usdt-bep20': 'usdt',
-  'usdc-trc20': 'crypto', trx: 'crypto', bepusdt: 'crypto', epusdt: 'crypto',
-  dujiaopay: 'crypto', tokenpay: 'crypto',
+  usdc: 'crypto', 'usdc-trc20': 'crypto', trx: 'crypto', crypto: 'crypto',
+  bepusdt: 'crypto', epusdt: 'crypto',
+  dujiaopay: 'crypto', tokenpay: 'crypto', moincash: 'crypto', moin_cash: 'crypto',
   stripe: 'card', card: 'card', credit_card: 'card', paypal: 'paypal',
   // DujiaoPay transaction channels expose token_id as channel_type. These
   // explicit IDs come from the gateway's supportedTokenChains contract.
@@ -29,6 +30,17 @@ const types: Record<string, PaymentMark> = {
 const channelType = (row: Record<string, unknown>): string =>
   typeof row.channel_type === 'string' ? row.channel_type.trim().toLowerCase() : ''
 
+const providerType = (row: Record<string, unknown>): string =>
+  typeof row.provider_type === 'string' ? row.provider_type.trim().toLowerCase() : ''
+
+const resolveChannelMark = (row: Record<string, unknown>): PaymentMark | undefined => {
+  const type = channelType(row)
+  if (type && types[type]) return types[type]
+  const provider = providerType(row)
+  if (provider === 'moincash') return 'crypto'
+  return undefined
+}
+
 const publicChannels = (channels: unknown): Record<string, unknown>[] =>
   Array.isArray(channels) ? channels.filter((row): row is Record<string, unknown> =>
     !!row && typeof row === 'object' && !Array.isArray(row) &&
@@ -38,7 +50,7 @@ const publicChannels = (channels: unknown): Record<string, unknown>[] =>
 export function paymentMarks(channels: unknown): PaymentMark[] {
   const found = new Set<PaymentMark>()
   for (const row of publicChannels(channels)) {
-    const mark = types[channelType(row)]
+    const mark = resolveChannelMark(row)
     if (mark) found.add(mark)
   }
   return order.filter(mark => found.has(mark))
@@ -50,7 +62,7 @@ export function publicPaymentMethods(channels: unknown): PublicPaymentMethod[] {
   const labels = new Set<string>()
   for (const row of publicChannels(channels)) {
     const type = channelType(row)
-    if (!type || type === 'balance' || types[type] || !Number.isSafeInteger(row.id) || Number(row.id) <= 0 || typeof row.name !== 'string') continue
+    if (!type || type === 'balance' || resolveChannelMark(row) || !Number.isSafeInteger(row.id) || Number(row.id) <= 0 || typeof row.name !== 'string') continue
     const name = row.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
     if (!name || labels.has(name)) continue
     labels.add(name)

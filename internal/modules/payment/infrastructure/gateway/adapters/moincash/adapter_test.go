@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,36 +20,115 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMoinCashCreateQueryAndCallbackVerification(t *testing.T) {
-	fixedNow := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
-	secret := "whsec_moin_test_secret_123456"
+func TestMoinCashConfigValidationAndEnvResolution(t *testing.T) {
+	t.Setenv("MOINCASH_TEST_API_KEY", "ck_test_secret_api_key_value_999")
+	t.Setenv("MOINCASH_TEST_WH_SECRET", "whsec_env_test_secret_1234567890")
+	t.Setenv("MOINCASH_LIVE_API_KEY", "ck_live_secret_api_key_value_888")
+
+	adapter := NewMoinCashAdapter()
+
+	// 合法双模 env 引用配置（无需 merchant_id）
+	require.NoError(t, adapter.ValidateConfig(jsonmap.JSON{
+		"api_url":               "https://api.moin.cash",
+		"api_key":               "env:MOINCASH_TEST_API_KEY",
+		"webhook_secret":        "env:MOINCASH_TEST_WH_SECRET",
+		"payment_environment":   "sandbox",
+		"allowed_currencies":    "USD,USDT",
+		"amount_precision":      2,
+		"ui_mode":               "hosted",
+		"payment_method_filter": `{"includeCategories":["crypto"]}`,
+	}, "moincash"))
+
+	// live 填 ck_test_* 必须拦截，且错误文案不得包含明文密钥
+	err := adapter.ValidateConfig(jsonmap.JSON{
+		"api_url":             "https://api.moin.cash",
+		"api_key":             "env:MOINCASH_TEST_API_KEY",
+		"webhook_secret":      "env:MOINCASH_TEST_WH_SECRET",
+		"payment_environment": "live",
+	}, "usdt")
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayConfigInvalid)
+	assert.NotContains(t, err.Error(), "ck_test_secret_api_key_value_999")
+
+	// sandbox 填 ck_live_* 必须拦截
+	err = adapter.ValidateConfig(jsonmap.JSON{
+		"api_url":             "https://api.moin.cash",
+		"api_key":             "env:MOINCASH_LIVE_API_KEY",
+		"webhook_secret":      "env:MOINCASH_TEST_WH_SECRET",
+		"payment_environment": "sandbox",
+	}, "usdt")
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayConfigInvalid)
+	assert.NotContains(t, err.Error(), "ck_live_secret_api_key_value_888")
+
+	// 非法 env 前缀被拒绝
+	err = adapter.ValidateConfig(jsonmap.JSON{
+		"api_url":        "https://api.moin.cash",
+		"api_key":        "env:PATH",
+		"webhook_secret": "whsec_direct_secret_1234567890",
+	}, "moincash")
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayConfigInvalid)
+
+	// 未设置环境变量被拒绝
+	err = adapter.ValidateConfig(jsonmap.JSON{
+		"api_url":        "https://api.moin.cash",
+		"api_key":        "env:MOINCASH_UNSET_KEY_XYZ",
+		"webhook_secret": "whsec_direct_secret_1234567890",
+	}, "moincash")
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayConfigInvalid)
+}
+
+func TestMoinCashCreatePaymentContractAndDualFormatResponse(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	var capturedAuth, capturedIdem string
+	var capturedBody map[string]any
+	responseFormat := "top"
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "Bearer mk_live_123", r.Header.Get("Authorization"))
-		assert.Equal(t, "mch_01", r.Header.Get("X-Moin-Merchant"))
-		assert.NotEmpty(t, r.Header.Get("X-Moin-Signature"))
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/cash/v1/merchant/checkout/sessions", r.URL.Path)
+		capturedAuth = r.Header.Get("Authorization")
+		capturedIdem = r.Header.Get("Idempotency-Key")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &capturedBody)
+
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/checkout/sessions" {
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"trade_id":             "mc_tr_1001",
-				"pay_url":              "https://pay.moin.cash/s/mc_tr_1001",
-				"amount":               "20.00",
-				"currency":             "USD",
-				"display_channel_type": "usdt.trc20",
-			})
-			return
-		}
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/checkout/sessions/mc_tr_1001" {
+		w.WriteHeader(http.StatusCreated)
+		if responseFormat == "top" {
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"trade_id": "mc_tr_1001",
-				"status":   "succeeded",
-				"amount":   "20.00",
-				"currency": "USD",
-				"paid_at":  fixedNow.Format(time.RFC3339),
+				"ok":           true,
+				"mode":         "unified",
+				"sessionId":    "550e8400-e29b-41d4-a716-446655440000",
+				"publicToken":  "0123456789abcdef0123456789abcdef",
+				"uiMode":       "hosted",
+				"checkoutPath": "/checkout/l/0123456789abcdef0123456789abcdef",
+				"checkoutUrl":  "https://moin.cash/checkout/l/0123456789abcdef0123456789abcdef",
+				"session": map[string]any{
+					"id":          "550e8400-e29b-41d4-a716-446655440000",
+					"environment": "sandbox",
+					"status":      "active",
+					"currency":    "USD",
+					"amount":      "19.99",
+				},
 			})
 			return
 		}
-		w.WriteHeader(http.StatusNotFound)
+		// data 包裹格式且缺少 checkoutUrl（验证 checkoutPath 拼接）
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"mode":         "unified",
+				"sessionId":    "660e8400-e29b-41d4-a716-446655440111",
+				"publicToken":  "fedcba9876543210fedcba9876543210",
+				"uiMode":       "embedded",
+				"checkoutPath": "/checkout/l/fedcba9876543210fedcba9876543210",
+				"session": map[string]any{
+					"id":          "660e8400-e29b-41d4-a716-446655440111",
+					"environment": "sandbox",
+					"status":      "active",
+					"currency":    "USD",
+					"amount":      "19.99",
+				},
+			},
+		})
 	}))
 	defer server.Close()
 
@@ -56,63 +137,347 @@ func TestMoinCashCreateQueryAndCallbackVerification(t *testing.T) {
 		now:    func() time.Time { return fixedNow },
 	}
 	cfg := jsonmap.JSON{
+		"api_url":               server.URL,
+		"checkout_base_url":     "https://moin.cash",
+		"api_key":               "ck_test_1234567890",
+		"webhook_secret":        "whsec_test_secret_1234567890",
+		"payment_environment":   "sandbox",
+		"allowed_currencies":    "USD,USDT",
+		"amount_precision":      2,
+		"ui_mode":               "hosted",
+		"return_url":            "https://shop.needtoken.ai/pay",
+		"cancel_url":            "https://shop.needtoken.ai/pay",
+		"payment_method_filter": map[string]any{"includeCategories": []string{"crypto"}},
+	}
+
+	res, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   42,
+		OrderID:     101,
+		OrderNo:     "DJP20261214001",
+		Subject:     "NeedToken Pro Plan",
+		Amount:      money.FromDecimal(decimal.RequireFromString("19.99")),
+		Currency:    "USD",
+		Email:       "buyer@example.com",
+		ChannelType: "moincash",
+		ReturnURLQuery: map[string]string{
+			"biz_type":        "order",
+			"order_no":        "NT20261214001",
+			"moincash_return": "1",
+		},
+		Extra: jsonmap.JSON{
+			"business_order_no":  "NT20261214001",
+			"channel_id":         "7",
+			"expires_in_seconds": 60, // 应被钳位至 180
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer ck_test_1234567890", capturedAuth)
+	assert.Equal(t, "DJP20261214001:42", capturedIdem)
+
+	// 验证 amount 是字符串而非数字
+	amtVal, isStr := capturedBody["amount"].(string)
+	require.True(t, isStr, "amount must be encoded as JSON string")
+	assert.Equal(t, "19.99", amtVal)
+	assert.Equal(t, "USD", capturedBody["currency"])
+	assert.Equal(t, "DJP20261214001", capturedBody["clientReferenceId"])
+	assert.Equal(t, "buyer@example.com", capturedBody["payerEmail"])
+	assert.Equal(t, float64(180), capturedBody["expiresInSeconds"])
+	assert.Equal(t, "hosted", capturedBody["uiMode"])
+	assert.Contains(t, capturedBody["returnUrl"], "moincash_return=1")
+	assert.Contains(t, capturedBody["cancelUrl"], "moincash_cancel=1")
+	meta := capturedBody["metadata"].(map[string]any)
+	assert.Equal(t, "NT20261214001", meta["order_no"])
+	assert.Equal(t, "DJP20261214001", meta["gateway_order_no"])
+	assert.Equal(t, "42", meta["payment_id"])
+	assert.Equal(t, "7", meta["channel_id"])
+
+	assert.Equal(t, "550e8400-e29b-41d4-a716-446655440000", res.ProviderRef)
+	assert.Equal(t, "https://moin.cash/checkout/l/0123456789abcdef0123456789abcdef", res.RedirectURL)
+	assert.Equal(t, "unified", res.Payload["moincash_mode"])
+	assert.Equal(t, "0123456789abcdef0123456789abcdef", res.Payload["moincash_public_token"])
+	assert.Equal(t, "sandbox", res.Payload["moincash_response_env"])
+
+	// 测试 data 双层包裹且拼接 checkoutPath
+	responseFormat = "wrapped"
+	res2, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   43,
+		OrderNo:     "DJP20261214002",
+		Amount:      money.FromDecimal(decimal.RequireFromString("19.99")),
+		Currency:    "USD",
+		ChannelType: "moincash",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "660e8400-e29b-41d4-a716-446655440111", res2.ProviderRef)
+	assert.Equal(t, "https://moin.cash/checkout/l/fedcba9876543210fedcba9876543210", res2.RedirectURL)
+	assert.Equal(t, "embedded", res2.Payload["moincash_ui_mode"])
+
+	// 不允许的币种被拦截
+	_, err = adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   44,
+		OrderNo:     "DJP20261214003",
+		Amount:      money.FromDecimal(decimal.RequireFromString("19.99")),
+		Currency:    "EUR",
+		ChannelType: "moincash",
+	})
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayNoMatchingMethods)
+}
+
+func TestMoinCashCreatePaymentEnvMismatchAndErrorMapping(t *testing.T) {
+	cases := []struct {
+		name       string
+		statusCode int
+		body       map[string]any
+		wantErr    error
+	}{
+		{
+			name:       "env mismatch rejected",
+			statusCode: http.StatusCreated,
+			body: map[string]any{
+				"ok":          true,
+				"mode":        "unified",
+				"sessionId":   "550e8400-e29b-41d4-a716-446655440000",
+				"checkoutUrl": "https://moin.cash/checkout/l/abc",
+				"session":     map[string]any{"id": "550e8400-e29b-41d4-a716-446655440000", "environment": "sandbox"},
+			},
+			wantErr: paymentcontract.ErrGatewayEnvMismatch,
+		},
+		{
+			name:       "503 sandbox not configured",
+			statusCode: http.StatusServiceUnavailable,
+			body:       map[string]any{"ok": false, "error": map[string]any{"code": "CASH_API_SANDBOX_NOT_CONFIGURED", "message": "not ready"}},
+			wantErr:    paymentcontract.ErrGatewayUnavailable,
+		},
+		{
+			name:       "403 personal kyc required",
+			statusCode: http.StatusForbidden,
+			body:       map[string]any{"ok": false, "error": map[string]any{"code": "CASH_PERSONAL_KYC_REQUIRED", "message": "kyc required"}},
+			wantErr:    paymentcontract.ErrGatewayKYCRequired,
+		},
+		{
+			name:       "400 no methods",
+			statusCode: http.StatusBadRequest,
+			body:       map[string]any{"ok": false, "error": map[string]any{"code": "CASH_PAYMENT_REQUEST_NO_METHODS"}},
+			wantErr:    paymentcontract.ErrGatewayNoMatchingMethods,
+		},
+		{
+			name:       "422 no matching methods",
+			statusCode: http.StatusUnprocessableEntity,
+			body:       map[string]any{"ok": false, "error": map[string]any{"code": "CASH_CHECKOUT_NO_MATCHING_METHODS"}},
+			wantErr:    paymentcontract.ErrGatewayNoMatchingMethods,
+		},
+		{
+			name:       "401 auth error",
+			statusCode: http.StatusUnauthorized,
+			body:       map[string]any{"ok": false, "error": map[string]any{"code": "UNAUTHORIZED"}},
+			wantErr:    paymentcontract.ErrGatewayAuthFailed,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				_ = json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer server.Close()
+
+			adapter := &moinCashAdapter{client: server.Client(), now: time.Now}
+			cfg := jsonmap.JSON{
+				"api_url":             server.URL,
+				"api_key":             "ck_live_secret_value_should_not_leak",
+				"webhook_secret":      "whsec_live_secret_should_not_leak",
+				"payment_environment": "live",
+			}
+			_, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+				PaymentID:   1,
+				OrderNo:     "DJP_ERR_1",
+				Amount:      money.FromDecimal(decimal.RequireFromString("10.00")),
+				Currency:    "USD",
+				ChannelType: "moincash",
+			})
+			require.ErrorIs(t, err, tc.wantErr)
+			assert.NotContains(t, err.Error(), "ck_live_secret_value_should_not_leak")
+			assert.NotContains(t, err.Error(), "whsec_live_secret_should_not_leak")
+		})
+	}
+}
+
+func TestMoinCashQueryPaymentUnifiedAndSingleChannel(t *testing.T) {
+	completedAt := "2026-12-14T12:05:00Z"
+	var respBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "Bearer ck_live_query_key", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(respBody)
+	}))
+	defer server.Close()
+
+	adapter := &moinCashAdapter{client: server.Client(), now: time.Now}
+	cfg := jsonmap.JSON{
 		"api_url":             server.URL,
-		"merchant_id":         "mch_01",
-		"api_key":             "mk_live_123",
-		"webhook_secret":      secret,
+		"api_key":             "ck_live_query_key",
+		"webhook_secret":      "whsec_live_query_secret_12345",
 		"payment_environment": "live",
 	}
 
-	require.NoError(t, adapter.ValidateConfig(cfg, "usdt"))
-	require.ErrorIs(t, adapter.ValidateConfig(jsonmap.JSON{"api_url": server.URL}, "usdt"), paymentcontract.ErrGatewayConfigInvalid)
-
-	created, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
-		OrderNo:     "DJP_ORDER_1",
-		Subject:     "NeedToken Plan",
-		Amount:      money.FromDecimal(decimal.NewFromInt(20)),
-		Currency:    "USD",
-		ChannelType: "usdt",
-	})
+	// Unified completed (data wrapped)
+	respBody = map[string]any{
+		"ok": true,
+		"data": map[string]any{
+			"mode":      "unified",
+			"sessionId": "sess-1",
+			"session": map[string]any{
+				"id":          "sess-1",
+				"environment": "live",
+				"status":      "completed",
+				"currency":    "USD",
+				"amount":      "19.99",
+				"paidAmount":  "19.990000000000000000",
+				"paidCount":   1,
+				"completedAt": completedAt,
+			},
+		},
+	}
+	res, err := adapter.QueryPayment(context.Background(), cfg, "sess-1")
 	require.NoError(t, err)
-	assert.Equal(t, "mc_tr_1001", created.ProviderRef)
-	assert.Equal(t, "https://pay.moin.cash/s/mc_tr_1001", created.RedirectURL)
-	assert.Equal(t, "usdt.trc20", created.DisplayChannelType)
+	assert.Equal(t, constants.PaymentStatusSuccess, res.Status)
+	assert.True(t, res.Amount.Decimal.Equal(decimal.RequireFromString("19.99")))
+	assert.Equal(t, "USD", res.Currency)
+	require.NotNil(t, res.PaidAt)
 
-	queried, err := adapter.QueryPayment(context.Background(), cfg, "mc_tr_1001")
+	// Single-channel settled (top-level)
+	respBody = map[string]any{
+		"ok":   true,
+		"mode": "single_channel",
+		"session": map[string]any{
+			"id":          "ord-2",
+			"environment": "live",
+			"status":      "settled",
+			"currency":    "USDT",
+			"amount":      "19.990000000000000000",
+			"quote": map[string]any{
+				"pricingCurrency": "USD",
+				"pricingAmount":   "19.99",
+				"payCurrency":     "USDT",
+				"payAmount":       "19.99",
+			},
+		},
+	}
+	res, err = adapter.QueryPayment(context.Background(), cfg, "ord-2")
 	require.NoError(t, err)
-	assert.Equal(t, constants.PaymentStatusSuccess, queried.Status)
-	assert.Equal(t, "USD", queried.Currency)
+	assert.Equal(t, constants.PaymentStatusSuccess, res.Status)
+	assert.Equal(t, "USD", res.Currency)
+	assert.True(t, res.Amount.Decimal.Equal(decimal.RequireFromString("19.99")))
 
+	// Unified sandbox response on live channel must fail
+	respBody = map[string]any{
+		"ok": true,
+		"data": map[string]any{
+			"mode":      "unified",
+			"sessionId": "sess-3",
+			"session": map[string]any{
+				"id":          "sess-3",
+				"environment": "sandbox",
+				"status":      "completed",
+				"currency":    "USD",
+				"amount":      "19.99",
+				"paidAmount":  "19.99",
+				"paidCount":   1,
+			},
+		},
+	}
+	_, err = adapter.QueryPayment(context.Background(), cfg, "sess-3")
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayEnvMismatch)
+}
+
+func TestMoinCashParseWebhookSecurityAndReconciliation(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	ts := fixedNow.Unix()
-	sig := SignCallback(secret, ts, "mc_tr_1001", "DJP_ORDER_1", "succeeded", "20.00", "USD")
-	rawCallback, _ := json.Marshal(map[string]any{
-		"provider":  "moincash",
-		"trade_id":  "mc_tr_1001",
-		"order_no":  "DJP_ORDER_1",
-		"status":    "succeeded",
-		"amount":    "20.00",
-		"currency":  "USD",
-		"timestamp": ts,
-		"signature": sig,
-	})
-	verified, err := adapter.VerifyCallback(cfg, nil, rawCallback)
-	require.NoError(t, err)
-	assert.Equal(t, constants.PaymentStatusSuccess, verified.Status)
-	assert.Equal(t, "DJP_ORDER_1", verified.OrderNo)
+	secretOld := "whsec_old_rotated_secret_123456"
+	secretNew := "whsec_new_active_secret_987654"
 
-	// Replay outside window must fail closed.
-	staleTS := fixedNow.Add(-10 * time.Minute).Unix()
-	staleSig := SignCallback(secret, staleTS, "mc_tr_1001", "DJP_ORDER_1", "succeeded", "20.00", "USD")
-	staleBody, _ := json.Marshal(map[string]any{
-		"provider":  "moincash",
-		"trade_id":  "mc_tr_1001",
-		"order_no":  "DJP_ORDER_1",
-		"status":    "succeeded",
-		"amount":    "20.00",
-		"currency":  "USD",
-		"timestamp": staleTS,
-		"signature": staleSig,
-	})
-	_, err = adapter.VerifyCallback(cfg, nil, staleBody)
-	assert.True(t, errors.Is(err, paymentcontract.ErrGatewaySignatureInvalid))
+	adapter := &moinCashAdapter{now: func() time.Time { return fixedNow }}
+	liveCfg := jsonmap.JSON{
+		"api_url":             "https://api.moin.cash",
+		"api_key":             "ck_live_abc123456",
+		"webhook_secret":      secretNew,
+		"payment_environment": "live",
+	}
+	sandboxCfg := jsonmap.JSON{
+		"api_url":             "https://api.moin.cash",
+		"api_key":             "ck_test_abc123456",
+		"webhook_secret":      secretNew,
+		"payment_environment": "sandbox",
+	}
+
+	// 1. Live event with 18-decimal amount, cross-currency quote, and multi-v1 signature header
+	liveBody := []byte(`{"id":"evt-1","type":"acquiring.order.paid","createdAt":"2026-12-14T12:00:00Z","dataVersion":1,"data":{"orderId":"attempt-uuid-1","orderNo":"MC1001","paymentRequestId":"sess-uuid-1","status":"paid","amount":"19.990000000000000000","receivedAmount":"19.990000000000000000","currency":"USDT","paymentMethod":"usdt-trc20","quote":{"pricingCurrency":"USD","pricingAmount":"19.99","payCurrency":"USDT","payAmount":"19.99","rate":"1","source":"peg"},"metadata":{"order_no":"NT001","gateway_order_no":"DJP001","payment_id":"11"}}}`)
+	multiV1Header := "t=" + strings.TrimPrefix(SignWebhookHeader(secretOld, ts, liveBody), "t=") + ",v1=" + ComputeWebhookSignature(secretNew, ts, liveBody)
+
+	res, err := adapter.ParseWebhook(context.Background(), liveCfg, map[string]string{
+		"x-cash-signature": multiV1Header,
+	}, liveBody, fixedNow)
+	require.NoError(t, err)
+	assert.Equal(t, constants.PaymentStatusSuccess, res.Status)
+	assert.Equal(t, "sess-uuid-1", res.ProviderRef)
+	assert.Equal(t, "DJP001", res.OrderNo)
+	assert.Equal(t, "USD", res.Currency)
+	assert.True(t, res.Amount.Decimal.Equal(decimal.RequireFromString("19.99")))
+	assert.Equal(t, "attempt-uuid-1", res.Payload["moincash_attempt_order_id"])
+	assert.Equal(t, "USDT", res.Payload["moincash_paid_currency"])
+	assert.Equal(t, "1", res.Payload["moincash_quote_rate"])
+
+	// 2. Timestamp outside 300s replay window rejected
+	staleTS := fixedNow.Add(-301 * time.Second).Unix()
+	_, err = adapter.ParseWebhook(context.Background(), liveCfg, map[string]string{
+		"X-Cash-Signature": SignWebhookHeader(secretNew, staleTS, liveBody),
+	}, liveBody, fixedNow)
+	require.ErrorIs(t, err, paymentcontract.ErrGatewaySignatureInvalid)
+
+	// 3. Invalid signature rejected
+	_, err = adapter.ParseWebhook(context.Background(), liveCfg, map[string]string{
+		"X-Cash-Signature": SignWebhookHeader(secretOld, ts, liveBody),
+	}, liveBody, fixedNow)
+	require.ErrorIs(t, err, paymentcontract.ErrGatewaySignatureInvalid)
+
+	// 4. Sandbox event hitting live channel MUST be rejected with ErrGatewayEnvMismatch
+	sandboxBody := []byte(`{"id":"evt-sbx-1","type":"sandbox.acquiring.order.paid","createdAt":"2026-12-14T12:00:00Z","dataVersion":1,"data":{"environment":"sandbox","orderId":"sbx-attempt-1","orderNo":"MCSBX1","paymentRequestId":"sbx-sess-1","status":"paid","amount":"19.990000000000000000","receivedAmount":"19.990000000000000000","currency":"USD","paymentMethod":"stripe_copy","metadata":{"gateway_order_no":"DJPSBX1"}}}`)
+	_, err = adapter.ParseWebhook(context.Background(), liveCfg, map[string]string{
+		"X-Cash-Signature": SignWebhookHeader(secretNew, ts, sandboxBody),
+	}, sandboxBody, fixedNow)
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayEnvMismatch)
+
+	// 5. Same sandbox event on sandbox channel succeeds
+	sbxRes, err := adapter.ParseWebhook(context.Background(), sandboxCfg, map[string]string{
+		"X-Cash-Signature": SignWebhookHeader(secretNew, ts, sandboxBody),
+	}, sandboxBody, fixedNow)
+	require.NoError(t, err)
+	assert.Equal(t, constants.PaymentStatusSuccess, sbxRes.Status)
+	assert.Equal(t, "sbx-sess-1", sbxRes.ProviderRef)
+	assert.Equal(t, "DJPSBX1", sbxRes.OrderNo)
+	assert.Equal(t, "sbx-attempt-1", sbxRes.Payload["moincash_attempt_order_id"])
+
+	// 6. Live event hitting sandbox channel MUST be rejected
+	_, err = adapter.ParseWebhook(context.Background(), sandboxCfg, map[string]string{
+		"X-Cash-Signature": SignWebhookHeader(secretNew, ts, liveBody),
+	}, liveBody, fixedNow)
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayEnvMismatch)
+
+	// 7. Non-credit events (merchant.test, refund_updated, dispute_updated, payment_request.expired) ignored with Status == ""
+	for _, evType := range []string{"merchant.test", "acquiring.order.refund_updated", "acquiring.order.dispute_updated", "payment_request.expired"} {
+		body := []byte(`{"id":"evt-ign","type":"` + evType + `","createdAt":"2026-12-14T12:00:00Z","dataVersion":1,"data":{"orderId":"ord-x"}}`)
+		ignRes, ignErr := adapter.ParseWebhook(context.Background(), liveCfg, map[string]string{
+			"X-Cash-Signature": SignWebhookHeader(secretNew, ts, body),
+		}, body, fixedNow)
+		require.NoError(t, ignErr, "event %s", evType)
+		assert.Equal(t, "", ignRes.Status, "event %s should be ignored", evType)
+	}
+
+	// 8. Verify MaskCashSignatureHeader hides signature bytes while preserving timestamp and last 4
+	masked := MaskCashSignatureHeader(SignWebhookHeader(secretNew, ts, liveBody))
+	assert.True(t, strings.HasPrefix(masked, "t="))
+	assert.Contains(t, masked, ",v1=****")
+	assert.False(t, errors.Is(nil, paymentcontract.ErrGatewaySignatureInvalid))
 }

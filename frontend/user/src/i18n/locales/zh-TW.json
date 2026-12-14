@@ -1495,6 +1495,9 @@
       "paypal": "PayPal",
       "stripe": "Stripe",
       "usdt": "USDT",
+      "usdc": "USDC",
+      "crypto": "加密貨幣",
+      "moincash": "Moin.Cash 聚合收銀台",
       "usdtTrc20": "USDT (TRC20)",
       "usdcTrc20": "USDC (TRC20)",
       "trx": "TRX"
@@ -1504,7 +1507,8 @@
       "epay": "易支付",
       "bepusdt": "BEpusdt",
       "epusdt": "epusdt",
-      "tokenpay": "TokenPay"
+      "tokenpay": "TokenPay",
+      "moincash": "Moin.Cash"
     },
     "modeQr": "二維碼支付",
     "modeRedirect": "跳轉支付",
@@ -1550,6 +1554,9 @@
     "orderNotFound": "訂單不存在或無法載入",
     "createFailed": "支付建立失敗",
     "captureFailed": "支付確認失敗，請點擊重新整理後再試",
+    "gatewayUnavailable": "該支付渠道暫不可用或正在維護中，請切換其他付款方式或稍後再試",
+    "noMatchingMethods": "目前訂單暫不支援此付款方式，請更換其他付款方式或稍後再試",
+    "moincashCanceled": "您已取消本次收銀台付款，可重新發起付款或切換其他付款方式",
     "redirecting": "支付完成，正在跳轉訂單詳情...",
     "orderExpired": "訂單已過期，請重新下單後支付",
     "orderCanceled": "訂單已取消，無法繼續支付",

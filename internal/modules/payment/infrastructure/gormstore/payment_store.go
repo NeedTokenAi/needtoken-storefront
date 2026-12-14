@@ -180,15 +180,38 @@ func (r *Store) ExpirePendingByOrderIDs(orderIDs []uint, expiredAt time.Time) (i
 // ListAdmin 管理端支付列表
 func (r *Store) ListAdmin(filter paymentcontract.ListFilter) ([]paymentdomain.Payment, int64, error) {
 	query := r.db.Model(&paymentdomain.Payment{}).Where("payments.deleted_at IS NULL")
+	joinedOrders := false
 
 	if filter.UserID != 0 {
 		query = query.
 			Joins("LEFT JOIN orders ON orders.id = payments.order_id AND orders.deleted_at IS NULL").
 			Joins("LEFT JOIN wallet_recharge_orders ON wallet_recharge_orders.payment_id = payments.id").
 			Where("(orders.user_id = ? OR wallet_recharge_orders.user_id = ?)", filter.UserID, filter.UserID)
+		joinedOrders = true
 	}
 	if filter.OrderID != 0 {
 		query = query.Where("payments.order_id = ?", filter.OrderID)
+	}
+	if orderNo := strings.TrimSpace(filter.OrderNo); orderNo != "" {
+		if !joinedOrders {
+			query = query.Joins("LEFT JOIN orders ON orders.id = payments.order_id AND orders.deleted_at IS NULL")
+			joinedOrders = true
+		}
+		query = query.Where("(orders.order_no = ? OR payments.gateway_order_no = ?)", orderNo, orderNo)
+	}
+	if providerRef := strings.TrimSpace(filter.ProviderRef); providerRef != "" {
+		query = query.Where("payments.provider_ref = ?", providerRef)
+	}
+	if env := strings.ToLower(strings.TrimSpace(filter.PaymentEnvironment)); env != "" {
+		envExpr := gormutil.JSONTextExpr(r.db, "payments.provider_payload", paymentcontract.GatewayPayloadPaymentEnvironment)
+		switch env {
+		case "live", "sandbox":
+			query = query.Where("LOWER(COALESCE("+envExpr+", '')) = ?", env)
+		case "unknown":
+			query = query.Where("LOWER(COALESCE("+envExpr+", '')) NOT IN (?, ?)", "live", "sandbox")
+		default:
+			query = query.Where("LOWER(COALESCE("+envExpr+", '')) = ?", env)
+		}
 	}
 	if filter.ChannelID != 0 {
 		query = query.Where("payments.channel_id = ?", filter.ChannelID)

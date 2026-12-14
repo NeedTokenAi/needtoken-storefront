@@ -1495,6 +1495,9 @@
       "paypal": "PayPal",
       "stripe": "Stripe",
       "usdt": "USDT",
+      "usdc": "USDC",
+      "crypto": "Crypto",
+      "moincash": "Moin.Cash Checkout",
       "usdtTrc20": "USDT (TRC20)",
       "usdcTrc20": "USDC (TRC20)",
       "trx": "TRX"
@@ -1504,7 +1507,8 @@
       "epay": "Epay",
       "bepusdt": "BEpusdt",
       "epusdt": "epusdt",
-      "tokenpay": "TokenPay"
+      "tokenpay": "TokenPay",
+      "moincash": "Moin.Cash"
     },
     "modeQr": "QR payment",
     "modeRedirect": "Redirect payment",
@@ -1550,6 +1554,9 @@
     "orderNotFound": "Order not found or failed to load",
     "createFailed": "Failed to create payment",
     "captureFailed": "Failed to confirm payment, please refresh and retry",
+    "gatewayUnavailable": "This payment channel is temporarily unavailable. Please switch to another payment method or try again later",
+    "noMatchingMethods": "This payment channel is not available for this order. Please choose another payment method or try again later",
+    "moincashCanceled": "Checkout was canceled. You can retry or switch to another payment method",
     "redirecting": "Payment confirmed, redirecting to order detail...",
     "orderExpired": "Order expired, please place a new order",
     "orderCanceled": "Order canceled, payment is unavailable",

@@ -105,7 +105,9 @@ export function usePayment() {
     return value === '1' || value === 'true' || value === 'yes'
   }
 
-  const paymentReturnMarkers = ['epay_return', 'alipay_return', 'wechat_return', 'epusdt_return', 'bepusdt_return', 'tokenpay_return', 'okpay_return', 'pp_return', 'stripe_return']
+  const paymentReturnMarkers = ['epay_return', 'alipay_return', 'wechat_return', 'epusdt_return', 'bepusdt_return', 'tokenpay_return', 'okpay_return', 'pp_return', 'stripe_return', 'moincash_return']
+  const isMoinCashReturn = computed(() => readRouteQueryFlag('moincash_return'))
+  const isMoinCashCancel = computed(() => readRouteQueryFlag('moincash_cancel'))
   const rechargeBizType = computed(() => readRouteQueryValue('biz_type').toLowerCase())
   const rechargeNoQuery = computed(() => {
     const rechargeNo = readRouteQueryValue('recharge_no')
@@ -805,8 +807,9 @@ export function usePayment() {
         startPolling()
         void captureCurrentPayment({ silent: true })
         startCountdown()
-        // 对 redirect / WAP / page 跳转类模式自动进入收银台。
-        if (shouldAutoOpenPaymentLink(data)) {
+        // 对 redirect / WAP / page 跳转类模式自动进入收银台；但从 moin.cash 返回或取消回跳时
+        // 禁止自动再跳离，避免打断状态核对或造成取消死循环。
+        if (!isMoinCashReturn.value && !isMoinCashCancel.value && shouldAutoOpenPaymentLink(data)) {
           openPayLinkInCompatibleWindow(true)
         }
       }
@@ -932,16 +935,69 @@ export function usePayment() {
     }
   }
 
-  const syncPaymentReturnIfNeeded = async () => {
-    // 支持所有支付方式的回调同步跳转
-    const hasReturn = paymentReturnMarkers.some(marker => readRouteQueryValue(marker).toLowerCase() === '1')
+  const captureMoinCashIfNeeded = async () => {
+    if (capturing.value) return
+    const paymentID = currentPaymentID()
+    if (!paymentID) return
+    if (paymentProviderType.value !== 'moincash') return
+    if (!isMoinCashReturn.value) return
+    if (!orderNoResolved.value || !order.value || order.value.status !== 'pending_payment') return
 
-    if (!hasReturn) return
+    capturing.value = true
+    error.value = ''
+    try {
+      if (isGuest.value) {
+        if (!hasGuestAuth.value) {
+          guestAuthError.value = t('payment.guestAuthRequired')
+          return
+        }
+        await guestOrderAPI.capturePayment(paymentID, {
+          email: guestAuth.value.email,
+          order_password: guestAuth.value.order_password,
+        })
+      } else {
+        await paymentAPI.capture(paymentID)
+      }
+      await debouncedLoadOrder({ silent: true })
+    } catch (err: any) {
+      error.value = resolvePaymentCreateErrorMessage(err?.message) || t('payment.captureFailed')
+    } finally {
+      capturing.value = false
+    }
+  }
+
+  const resolvePaymentCreateErrorMessage = (raw?: string): string => {
+    const text = String(raw || '').trim()
+    if (!text) return ''
+    const upper = text.toUpperCase()
+    if (upper.includes('CASH_API_SANDBOX_NOT_CONFIGURED') || upper.includes('GATEWAY UNAVAILABLE')) {
+      return t('payment.gatewayUnavailable')
+    }
+    if (upper.includes('CASH_PAYMENT_REQUEST_NO_METHODS') || upper.includes('CASH_CHECKOUT_NO_MATCHING_METHODS') || upper.includes('NO MATCHING METHODS')) {
+      return t('payment.noMatchingMethods')
+    }
+    if (upper.includes('CASH_PERSONAL_KYC_REQUIRED') || upper.includes('CHANNEL CONFIG INVALID')) {
+      return t('payment.gatewayUnavailable')
+    }
+    return text
+  }
+
+  const syncPaymentReturnIfNeeded = async () => {
+    // 支持所有支付方式的回调同步跳转，以及 moin.cash 取消回跳
+    const hasReturn = paymentReturnMarkers.some(marker => readRouteQueryValue(marker).toLowerCase() === '1')
+    const hasMoinCashCancel = isMoinCashCancel.value
+
+    if (!hasReturn && !hasMoinCashCancel) return
     if (!orderNoQuery.value) return
 
     try {
       await debouncedLoadOrder({ silent: true })
       await loadLatestPayment()
+      if (isMoinCashReturn.value) {
+        await captureMoinCashIfNeeded()
+      } else if (hasMoinCashCancel && order.value?.status === 'pending_payment') {
+        error.value = t('payment.moincashCanceled')
+      }
     } finally {
       await router.replace({
         path: route.path,
@@ -1039,7 +1095,7 @@ export function usePayment() {
         openPayLinkInCompatibleWindow(true)
       }
     } catch (err: any) {
-      error.value = err.message || t('payment.createFailed')
+      error.value = resolvePaymentCreateErrorMessage(err?.message) || t('payment.createFailed')
     } finally {
       submitting.value = false
     }
@@ -1201,6 +1257,9 @@ export function usePayment() {
       paypal: t('payment.channelTypes.paypal'),
       stripe: t('payment.channelTypes.stripe'),
       usdt: t('payment.channelTypes.usdt'),
+      usdc: t('payment.channelTypes.usdc'),
+      crypto: t('payment.channelTypes.crypto'),
+      moincash: t('payment.channelTypes.moincash'),
       'usdt-trc20': t('payment.channelTypes.usdtTrc20'),
       'usdc-trc20': t('payment.channelTypes.usdcTrc20'),
       trx: t('payment.channelTypes.trx'),
@@ -1224,6 +1283,20 @@ export function usePayment() {
       return
     }
     if (!orderNoQuery.value) return
+    const payErrCode = readRouteQueryValue('pay_err').toLowerCase()
+    if (payErrCode) {
+      if (payErrCode === 'no_methods') {
+        error.value = t('payment.noMatchingMethods')
+      } else if (payErrCode === 'unavailable' || payErrCode === 'config_invalid') {
+        error.value = t('payment.gatewayUnavailable')
+      } else {
+        error.value = t('payment.createFailed')
+      }
+      void router.replace({
+        path: route.path,
+        query: buildPayRouteQuery(),
+      })
+    }
     guestAuth.value = loadGuestOrderAuth()
     loadOrder()
     void loadWallet()
@@ -1279,6 +1352,7 @@ export function usePayment() {
     () => {
       void capturePaypalIfNeeded()
       void captureStripeIfNeeded()
+      void captureMoinCashIfNeeded()
       void syncPaymentReturnIfNeeded()
     },
     { immediate: true }

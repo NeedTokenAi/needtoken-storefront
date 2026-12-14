@@ -511,6 +511,7 @@ func (s *PaymentService) creditUnderpaidToWallet(
 
 // mergeProviderPayload 合并第三方回调原文，同时保留创建支付阶段写入的展示快照等元数据。
 // 回调字段优先覆盖同名旧字段，未出现在回调中的 display_channel_type 等字段不会丢失。
+// 一旦 _needtoken_payment_environment 已冻结写入，严禁后续任何 incoming payload 覆写该键。
 func mergeProviderPayload(existing jsonmap.JSON, incoming jsonmap.JSON) jsonmap.JSON {
 	if incoming == nil {
 		return existing
@@ -519,7 +520,19 @@ func mergeProviderPayload(existing jsonmap.JSON, incoming jsonmap.JSON) jsonmap.
 	for key, value := range existing {
 		merged[key] = value
 	}
+	frozenEnv := ""
+	if existing != nil {
+		if rawEnv, exists := existing[paymentcontract.GatewayPayloadPaymentEnvironment]; exists && rawEnv != nil {
+			normalized := strings.ToLower(strings.TrimSpace(fmt.Sprint(rawEnv)))
+			if normalized == "live" || normalized == "sandbox" {
+				frozenEnv = normalized
+			}
+		}
+	}
 	for key, value := range incoming {
+		if key == paymentcontract.GatewayPayloadPaymentEnvironment && frozenEnv != "" {
+			continue
+		}
 		merged[key] = value
 	}
 	return merged

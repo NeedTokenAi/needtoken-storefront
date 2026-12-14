@@ -68,6 +68,7 @@ func RegisterWebhookRoutes(api gin.IRoutes, handler *WebhookHandler) {
 	api.POST("/payments/webhook/dujiaopay", handler.DujiaoPayWebhook)
 	api.POST("/payments/webhook/paypal", handler.PaypalWebhook)
 	api.POST("/payments/webhook/stripe", handler.StripeWebhook)
+	api.POST("/payments/webhook/moincash", handler.MoinCashWebhook)
 }
 
 // RegisterEpayRedirectRoute 注册易支付 v2 跳转表单。挂在回调限流组上，不要求用户登录。

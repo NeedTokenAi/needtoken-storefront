@@ -286,3 +286,91 @@ func htmlAttributeMap(tag string) map[string]string {
 	}
 	return out
 }
+
+type stubWebhookService struct {
+	moinPayment *paymentdomain.Payment
+	moinEvent   string
+	moinErr     error
+	lastInput   WebhookCallbackInput
+}
+
+func (s *stubWebhookService) HandlePaypalWebhook(WebhookCallbackInput) (*paymentdomain.Payment, string, error) {
+	return nil, "", nil
+}
+func (s *stubWebhookService) HandleStripeWebhook(WebhookCallbackInput) (*paymentdomain.Payment, string, error) {
+	return nil, "", nil
+}
+func (s *stubWebhookService) HandleDujiaoPayWebhook(WebhookCallbackInput) (*paymentdomain.Payment, string, error) {
+	return nil, "", nil
+}
+func (s *stubWebhookService) HandleMoinCashWebhook(input WebhookCallbackInput) (*paymentdomain.Payment, string, error) {
+	s.lastInput = input
+	return s.moinPayment, s.moinEvent, s.moinErr
+}
+
+func TestMoinCashWebhookHTTPStatusCodes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cases := []struct {
+		name       string
+		payment    *paymentdomain.Payment
+		eventType  string
+		err        error
+		wantStatus int
+	}{
+		{
+			name:       "signature invalid returns HTTP 401",
+			err:        ErrPaymentWebhookSignatureInvalid,
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "env mismatch returns HTTP 400",
+			err:        ErrPaymentWebhookEnvMismatch,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "amount mismatch returns HTTP 400",
+			err:        ErrPaymentAmountMismatch,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "channel not found returns HTTP 404",
+			err:        ErrPaymentChannelNotFound,
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "ignored event returns HTTP 200",
+			payment:    nil,
+			eventType:  "merchant.test",
+			err:        nil,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "verified payment returns HTTP 200",
+			payment:    &paymentdomain.Payment{ID: 88, Status: constants.PaymentStatusSuccess},
+			eventType:  "acquiring.order.paid",
+			err:        nil,
+			wantStatus: http.StatusOK,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubWebhookService{moinPayment: tc.payment, moinEvent: tc.eventType, moinErr: tc.err}
+			router := gin.New()
+			RegisterWebhookRoutes(router.Group("/api/v1"), NewWebhookHandler(stub, nil))
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/payments/webhook/moincash?channel_id=7", strings.NewReader(`{"id":"evt-1"}`))
+			req.Header.Set("X-Cash-Signature", "t=1700000000,v1=abcd")
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, req)
+
+			if recorder.Code != tc.wantStatus {
+				t.Fatalf("HTTP status = %d, want %d; body=%s", recorder.Code, tc.wantStatus, recorder.Body.String())
+			}
+			if stub.lastInput.ChannelID != 7 {
+				t.Fatalf("ChannelID = %d, want 7", stub.lastInput.ChannelID)
+			}
+		})
+	}
+}

@@ -177,6 +177,18 @@ func (a webhookServiceAdapter) HandleDujiaoPayWebhook(input paymenttransport.Web
 		ChannelID: input.ChannelID,
 		Headers:   input.Headers,
 		Body:      input.Body,
+		ClientIP:  input.ClientIP,
+		Context:   input.Context,
+	})
+	return payment, eventType, mapTransportError(err)
+}
+
+func (a webhookServiceAdapter) HandleMoinCashWebhook(input paymenttransport.WebhookCallbackInput) (*paymentdomain.Payment, string, error) {
+	payment, eventType, err := a.payments.HandleMoinCashWebhook(paymentapp.WebhookCallbackInput{
+		ChannelID: input.ChannelID,
+		Headers:   input.Headers,
+		Body:      input.Body,
+		ClientIP:  input.ClientIP,
 		Context:   input.Context,
 	})
 	return payment, eventType, mapTransportError(err)

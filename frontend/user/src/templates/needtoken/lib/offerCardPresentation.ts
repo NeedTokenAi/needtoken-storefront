@@ -255,8 +255,9 @@ export function resolveOfferPaymentMethodMeta(
   }
 
   const rawType = String(channel.channel_type || '').trim().toLowerCase()
+  const rawProvider = String(channel.provider_type || '').trim().toLowerCase()
   const rawName = String(channel.name || '').trim()
-  const detectedMark = paymentMarks([{ id: channel.id, name: rawName, channel_type: rawType, is_active: true }])[0] || null
+  const detectedMark = paymentMarks([{ id: channel.id, name: rawName, provider_type: rawProvider, channel_type: rawType, is_active: true }])[0] || null
   const fallbackIconSrc = detectedMark ? (FALLBACK_PAYMENT_ASSETS[detectedMark] || '') : ''
   const networkLabel = detectedMark === 'usdt' || detectedMark === 'crypto'
     ? resolveCryptoNetworkLabel(rawType, rawName)

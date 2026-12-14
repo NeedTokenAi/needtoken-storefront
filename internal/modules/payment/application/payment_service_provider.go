@@ -148,6 +148,11 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *o
 	}
 	// order_user_key 是 tokenpay 必须的稳定用户标识符；其他 adapter 忽略此字段。
 	extra["order_user_key"] = resolveTokenPayOrderUserKey(order)
+	extra["business_order_no"] = strings.TrimSpace(order.OrderNo)
+	extra["channel_id"] = strconv.FormatUint(uint64(channel.ID), 10)
+	if order != nil && order.ExpiresAt != nil {
+		extra["expires_in_seconds"] = int(time.Until(*order.ExpiresAt).Seconds())
+	}
 
 	// P1.2c Task 3: 构造 return URL tracking marker。
 	// official provider 用 channelType 区分网关(paypal/alipay/wechat/stripe)，其他 provider 用 providerType。
@@ -156,6 +161,13 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *o
 		returnMarker = channelType + "_return"
 	}
 	returnURLQuery := buildPaymentReturnQuery(input, order, returnMarker, "")
+	tenantReturnURL := resolveTenantReturnURL(input.Context, input.RequestScheme, channel)
+	if providerType == constants.PaymentProviderMoinCash {
+		extra["cancel_url_query"] = buildPaymentReturnQuery(input, order, providerType+"_cancel", "")
+		if tenantReturnURL != "" {
+			extra["cancel_url"] = tenantReturnURL
+		}
+	}
 
 	// customerEmail 用于渠道预填邮箱（如 Stripe customer_email），来自会员邮箱或游客下单邮箱。
 	customerEmail, _, _ := s.resolveNotificationCustomer(order)
@@ -175,7 +187,7 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *o
 		// 分销站/自定义域名下单时按当前 tenant 域名生成 ReturnURL（主站为空，
 		// 由各 adapter fallback 到 cfg 的 return_url/success_url），再 append ReturnURLQuery。
 		// NotifyURL 留空，始终由各 adapter 从 cfg 读取。
-		ReturnURL: resolveTenantReturnURL(input.Context, input.RequestScheme, channel),
+		ReturnURL: tenantReturnURL,
 	}
 
 	result, err := p.CreatePayment(gatewayCtx, channel.ConfigJSON, createInput)

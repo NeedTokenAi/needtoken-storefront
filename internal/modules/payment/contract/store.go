@@ -43,6 +43,13 @@ type ChannelStore interface {
 	List(filter ChannelListFilter) ([]paymentdomain.PaymentChannel, int64, error)
 }
 
+// WebhookLogStore 是支付 Webhook 回调日志持久化端口。
+type WebhookLogStore interface {
+	Create(record *paymentdomain.PaymentWebhookLog) error
+	List(filter WebhookLogListFilter) ([]paymentdomain.PaymentWebhookLog, int64, error)
+	GetLatestByPaymentIDs(paymentIDs []uint) (map[uint]paymentdomain.PaymentWebhookLog, error)
+}
+
 // Transaction 复用订单工作单元的全部领域端口，并追加支付聚合。
 // 应用层只接触端口，不感知 GORM 事务句柄。
 type Transaction interface {
