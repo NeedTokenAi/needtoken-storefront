@@ -108,6 +108,7 @@ type Container struct {
 	OrderAuthStore         ordercontract.SubscriptionAuthorizationStore
 	PaymentStore           paymentcontract.Store
 	PaymentChannelStore    paymentcontract.ChannelStore
+	PaymentWebhookLogStore paymentcontract.WebhookLogStore
 	CardSecretRepo         *cardsecretgormstore.Store
 	CardSecretBatchRepo    *cardsecretgormstore.BatchStore
 	GiftCardRepo           *giftcardgormstore.Store

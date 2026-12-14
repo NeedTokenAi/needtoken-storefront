@@ -2,6 +2,7 @@ package opsbridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -104,17 +105,22 @@ func NewHandler(c *container.Container) *opstransport.Handler {
 	if c.WalletRepo != nil {
 		svc.WithUniversalGiftCardClaims(&universalGiftCardClaimAdapter{wallets: c.WalletRepo})
 	}
-	if c.PaymentChannelStore != nil || c.SettingService != nil {
+	if c.PaymentChannelStore != nil || c.SettingService != nil || c.PaymentStore != nil || c.PaymentWebhookLogStore != nil {
 		var defaultEmail config.EmailConfig
 		if c.Config != nil {
 			defaultEmail = c.Config.Email
 		}
-		svc.WithAcquiring(&acquiringStoreAdapter{
+		acq := &acquiringStoreAdapter{
 			channels:     c.PaymentChannelStore,
 			payments:     c.PaymentService,
+			paymentStore: c.PaymentStore,
+			orderStore:   c.OrderStore,
+			webhookLogs:  c.PaymentWebhookLogStore,
 			settings:     c.SettingService,
 			defaultEmail: defaultEmail,
-		})
+		}
+		svc.WithAcquiring(acq)
+		svc.WithAcquiringOps(acq)
 	}
 	if c.SiteConnectionService != nil && c.ProductMappingService != nil {
 		svc.WithUpstream(&upstreamStoreAdapter{
@@ -525,14 +531,65 @@ func (p *pricingStoreAdapter) UpdateConnectionPricing(id uint, exchangeRate, mar
 type acquiringStoreAdapter struct {
 	channels     paymentcontract.ChannelStore
 	payments     *paymentapp.PaymentService
+	paymentStore paymentcontract.Store
+	orderStore   ordercontract.Store
+	webhookLogs  paymentcontract.WebhookLogStore
 	settings     *settingsapp.Service
 	defaultEmail config.EmailConfig
 }
 
 var safeChannelSummaryKeys = []string{
 	"app_id", "mch_id", "merchant_id", "pid", "client_id",
-	"api_url", "gateway_url", "notify_url", "return_url",
+	"api_url", "gateway_url", "notify_url", "return_url", "cancel_url",
 	"trade_type", "order_mode", "payment_environment",
+	"allowed_currencies", "amount_precision", "ui_mode", "payment_method_filter", "remark",
+}
+
+func formatChannelSummaryValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch val := v.(type) {
+	case string:
+		return strings.TrimSpace(val)
+	case []string:
+		cleaned := make([]string, 0, len(val))
+		for _, item := range val {
+			if s := strings.TrimSpace(item); s != "" {
+				cleaned = append(cleaned, s)
+			}
+		}
+		return strings.Join(cleaned, ",")
+	case []any:
+		cleaned := make([]string, 0, len(val))
+		allStrings := true
+		for _, item := range val {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					cleaned = append(cleaned, trimmed)
+				}
+			} else {
+				allStrings = false
+				break
+			}
+		}
+		if allStrings {
+			return strings.Join(cleaned, ",")
+		}
+		encoded, err := json.Marshal(val)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(encoded))
+	case map[string]any, jsonmap.JSON:
+		encoded, err := json.Marshal(val)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(encoded))
+	default:
+		return strings.TrimSpace(fmt.Sprint(val))
+	}
 }
 
 func mapAcquiringChannel(ch paymentdomain.PaymentChannel) opscontract.AcquiringChannel {
@@ -544,7 +601,7 @@ func mapAcquiringChannel(ch paymentdomain.PaymentChannel) opscontract.AcquiringC
 		}
 		for _, k := range safeChannelSummaryKeys {
 			if v, ok := ch.ConfigJSON[k]; ok && v != nil {
-				str := strings.TrimSpace(fmt.Sprint(v))
+				str := formatChannelSummaryValue(v)
 				if str != "" {
 					summary[k] = str
 				}
@@ -789,6 +846,255 @@ func (a *acquiringStoreAdapter) MailHealth() (*opscontract.MailHealthResult, err
 		res.Status = "unconfigured"
 	}
 	return res, nil
+}
+
+var safeAcquiringPaymentSummaryKeys = []string{
+	"moincash_mode",
+	"moincash_ui_mode",
+	"moincash_attempt_order_id",
+	"moincash_order_no",
+	"moincash_payment_method",
+	"moincash_paid_currency",
+	"moincash_paid_amount",
+	"moincash_received_amount",
+	"moincash_quote_pricing_currency",
+	"moincash_quote_pricing_amount",
+	"moincash_quote_pay_currency",
+	"moincash_quote_pay_amount",
+	"moincash_quote_rate",
+	"moincash_quote_source",
+	"moincash_tx_hash",
+	"moincash_custody_mode",
+	"moincash_verification",
+	"display_channel_type",
+}
+
+func buildAcquiringPaymentSummary(p paymentdomain.Payment) map[string]string {
+	summary := map[string]string{}
+	if p.ProviderPayload != nil {
+		for _, k := range safeAcquiringPaymentSummaryKeys {
+			if raw, ok := p.ProviderPayload[k]; ok && raw != nil {
+				if val := formatChannelSummaryValue(raw); val != "" {
+					summary[k] = val
+				}
+			}
+		}
+	}
+	if exc := strings.TrimSpace(p.ExceptionCode); exc != "" {
+		summary["exception_code"] = exc
+	}
+	if len(summary) == 0 {
+		return nil
+	}
+	return summary
+}
+
+func (a *acquiringStoreAdapter) mapAcquiringPayments(rows []paymentdomain.Payment) ([]opscontract.AcquiringPayment, error) {
+	orderIDSet := make(map[uint]struct{}, len(rows))
+	channelIDSet := make(map[uint]struct{}, len(rows))
+	paymentIDs := make([]uint, 0, len(rows))
+	for _, row := range rows {
+		paymentIDs = append(paymentIDs, row.ID)
+		if row.OrderID > 0 {
+			orderIDSet[row.OrderID] = struct{}{}
+		}
+		if row.ChannelID > 0 {
+			channelIDSet[row.ChannelID] = struct{}{}
+		}
+	}
+
+	orderNoByID := make(map[uint]string, len(orderIDSet))
+	if a.orderStore != nil && len(orderIDSet) > 0 {
+		ids := make([]uint, 0, len(orderIDSet))
+		for id := range orderIDSet {
+			ids = append(ids, id)
+		}
+		orders, err := a.orderStore.GetByIDs(ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range orders {
+			orderNoByID[o.ID] = strings.TrimSpace(o.OrderNo)
+		}
+	}
+
+	channelNameByID := make(map[uint]string, len(channelIDSet))
+	if a.channels != nil && len(channelIDSet) > 0 {
+		ids := make([]uint, 0, len(channelIDSet))
+		for id := range channelIDSet {
+			ids = append(ids, id)
+		}
+		channels, err := a.channels.ListByIDs(ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, ch := range channels {
+			channelNameByID[ch.ID] = strings.TrimSpace(ch.Name)
+		}
+	}
+
+	latestLogByPaymentID := make(map[uint]paymentdomain.PaymentWebhookLog)
+	if a.webhookLogs != nil && len(paymentIDs) > 0 {
+		logsMap, err := a.webhookLogs.GetLatestByPaymentIDs(paymentIDs)
+		if err != nil {
+			return nil, err
+		}
+		latestLogByPaymentID = logsMap
+	}
+
+	items := make([]opscontract.AcquiringPayment, 0, len(rows))
+	for _, row := range rows {
+		latestVerify := ""
+		if rec, ok := latestLogByPaymentID[row.ID]; ok {
+			latestVerify = strings.TrimSpace(rec.VerifyStatus)
+		}
+		channelName := strings.TrimSpace(row.ChannelName)
+		if channelName == "" {
+			channelName = channelNameByID[row.ChannelID]
+		}
+		items = append(items, opscontract.AcquiringPayment{
+			ID:                 row.ID,
+			OrderNo:            orderNoByID[row.OrderID],
+			GatewayOrderNo:     strings.TrimSpace(row.GatewayOrderNo),
+			ProviderType:       strings.TrimSpace(row.ProviderType),
+			ChannelID:          row.ChannelID,
+			ChannelName:        channelName,
+			ProviderRef:        strings.TrimSpace(row.ProviderRef),
+			Amount:             row.Amount.String(),
+			Currency:           strings.ToUpper(strings.TrimSpace(row.Currency)),
+			Status:             strings.TrimSpace(row.Status),
+			PaymentEnvironment: row.FrozenPaymentEnvironment(),
+			CallbackAt:         row.CallbackAt,
+			CreatedAt:          row.CreatedAt,
+			UpdatedAt:          row.UpdatedAt,
+			LatestVerifyStatus: latestVerify,
+			Summary:            buildAcquiringPaymentSummary(row),
+		})
+	}
+	return items, nil
+}
+
+func (a *acquiringStoreAdapter) ListAcquiringPayments(filter opscontract.AcquiringPaymentsFilter) (*opscontract.AcquiringPaymentsResult, error) {
+	if a.paymentStore == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	rows, total, err := a.paymentStore.ListAdmin(paymentcontract.ListFilter{
+		Page:               filter.Page,
+		PageSize:           filter.PageSize,
+		ProviderType:       filter.ProviderType,
+		Status:             filter.Status,
+		OrderNo:            filter.OrderNo,
+		ProviderRef:        filter.ProviderRef,
+		PaymentEnvironment: filter.PaymentEnvironment,
+	})
+	if err != nil {
+		return nil, err
+	}
+	items, err := a.mapAcquiringPayments(rows)
+	if err != nil {
+		return nil, err
+	}
+	return &opscontract.AcquiringPaymentsResult{
+		Source:      "storefront",
+		CollectedAt: time.Now().UTC(),
+		Freshness:   "fresh",
+		Items:       items,
+		Total:       total,
+		Page:        filter.Page,
+		PageSize:    filter.PageSize,
+	}, nil
+}
+
+func (a *acquiringStoreAdapter) RefreshAcquiringPayment(ctx context.Context, id uint) (*opscontract.AcquiringPayment, error) {
+	if a.payments == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	updated, err := a.payments.CapturePayment(paymentapp.CapturePaymentInput{
+		PaymentID: id,
+		Context:   ctx,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, paymentapp.ErrPaymentNotFound), errors.Is(err, paymentapp.ErrPaymentChannelNotFound):
+			return nil, opscontract.ErrNotFound
+		case errors.Is(err, paymentapp.ErrPaymentInvalid),
+			errors.Is(err, paymentapp.ErrPaymentProviderNotSupported),
+			errors.Is(err, paymentapp.ErrPaymentChannelConfigInvalid),
+			errors.Is(err, paymentapp.ErrPaymentStatusInvalid),
+			errors.Is(err, paymentapp.ErrPaymentWebhookEnvMismatch),
+			errors.Is(err, paymentapp.ErrPaymentAmountMismatch),
+			errors.Is(err, paymentapp.ErrPaymentCurrencyMismatch):
+			return nil, opscontract.ErrInvalidInput
+		default:
+			return nil, err
+		}
+	}
+	if updated == nil {
+		return nil, opscontract.ErrNotFound
+	}
+	items, err := a.mapAcquiringPayments([]paymentdomain.Payment{*updated})
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, opscontract.ErrNotFound
+	}
+	out := items[0]
+	return &out, nil
+}
+
+func (a *acquiringStoreAdapter) ListAcquiringWebhookLogs(filter opscontract.AcquiringWebhookLogsFilter) (*opscontract.AcquiringWebhookLogsResult, error) {
+	if a.webhookLogs == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	rows, total, err := a.webhookLogs.List(paymentcontract.WebhookLogListFilter{
+		Page:         filter.Page,
+		PageSize:     filter.PageSize,
+		ProviderType: filter.ProviderType,
+		ChannelID:    filter.ChannelID,
+		OrderNo:      filter.OrderNo,
+		EventID:      filter.EventID,
+		VerifyStatus: filter.VerifyStatus,
+	})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]opscontract.AcquiringWebhookLog, 0, len(rows))
+	for _, row := range rows {
+		var headers map[string]any
+		if len(row.HeadersJSON) > 0 {
+			headers = make(map[string]any, len(row.HeadersJSON))
+			for k, v := range row.HeadersJSON {
+				headers[k] = v
+			}
+		}
+		items = append(items, opscontract.AcquiringWebhookLog{
+			ID:                 row.ID,
+			ProviderType:       row.ProviderType,
+			ChannelID:          row.ChannelID,
+			PaymentID:          row.PaymentID,
+			OrderNo:            row.OrderNo,
+			EventID:            row.EventID,
+			EventType:          row.EventType,
+			PaymentEnvironment: row.PaymentEnvironment,
+			VerifyStatus:       row.VerifyStatus,
+			ErrorMessage:       row.ErrorMessage,
+			HTTPStatus:         row.HTTPStatus,
+			ClientIP:           row.ClientIP,
+			HeadersJSON:        headers,
+			RawBody:            row.RawBody,
+			ReceivedAt:         row.ReceivedAt,
+		})
+	}
+	return &opscontract.AcquiringWebhookLogsResult{
+		Source:      "storefront",
+		CollectedAt: time.Now().UTC(),
+		Freshness:   "fresh",
+		Items:       items,
+		Total:       total,
+		Page:        filter.Page,
+		PageSize:    filter.PageSize,
+	}, nil
 }
 
 type upstreamMappingService interface {

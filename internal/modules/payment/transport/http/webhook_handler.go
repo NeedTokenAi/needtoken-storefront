@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"errors"
 	"html/template"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 
+	"github.com/dujiao-next/internal/i18n"
 	ginutil "github.com/dujiao-next/internal/platform/http/ginutil"
 
 	"github.com/dujiao-next/internal/constants"
@@ -32,6 +34,7 @@ type WebhookCallbackInput struct {
 	ChannelID uint
 	Headers   map[string]string
 	Body      []byte
+	ClientIP  string
 	Context   context.Context
 }
 
@@ -40,6 +43,7 @@ type PaymentWebhookService interface {
 	HandlePaypalWebhook(input WebhookCallbackInput) (*paymentdomain.Payment, string, error)
 	HandleStripeWebhook(input WebhookCallbackInput) (*paymentdomain.Payment, string, error)
 	HandleDujiaoPayWebhook(input WebhookCallbackInput) (*paymentdomain.Payment, string, error)
+	HandleMoinCashWebhook(input WebhookCallbackInput) (*paymentdomain.Payment, string, error)
 }
 
 // ExceptionAlerter 支付异常告警入队端口。
@@ -59,6 +63,11 @@ type StripeWebhookQuery struct {
 
 // DujiaoPayWebhookQuery DujiaoPay webhook 查询参数。
 type DujiaoPayWebhookQuery struct {
+	ChannelID uint `form:"channel_id"`
+}
+
+// MoinCashWebhookQuery moin.cash webhook 查询参数。
+type MoinCashWebhookQuery struct {
 	ChannelID uint `form:"channel_id"`
 }
 
@@ -206,6 +215,74 @@ func (h *WebhookHandler) DujiaoPayWebhook(c *gin.Context) {
 		return
 	}
 	respondWebhookSuccess(c, log, "dujiaopay_webhook", query.ChannelID, eventType, payment)
+}
+
+// MoinCashWebhook moin.cash 独立 Webhook 回调入口（POST /api/v1/payments/webhook/moincash）。
+func (h *WebhookHandler) MoinCashWebhook(c *gin.Context) {
+	log := ginutil.RequestLog(c)
+	var query MoinCashWebhookQuery
+	_ = c.ShouldBindQuery(&query)
+
+	body, err := readWebhookBody(c)
+	if err != nil {
+		log.Warnw("moincash_webhook_body_read_failed", "channel_id", query.ChannelID, "error", err)
+		locale := i18n.ResolveLocale(c)
+		response.ErrorWithHTTPStatus(c, http.StatusBadRequest, response.CodeBadRequest, i18n.T(locale, "error.bad_request"))
+		return
+	}
+	log.Infow("moincash_webhook_received",
+		"channel_id", query.ChannelID,
+		"client_ip", c.ClientIP(),
+		"body_size", len(body),
+	)
+
+	payment, eventType, err := h.webhooks.HandleMoinCashWebhook(WebhookCallbackInput{
+		ChannelID: query.ChannelID,
+		Headers:   collectRequestHeaders(c),
+		Body:      body,
+		ClientIP:  c.ClientIP(),
+		Context:   c.Request.Context(),
+	})
+	if err != nil {
+		log.Warnw("moincash_webhook_handle_failed",
+			"channel_id", query.ChannelID,
+			"event_type", eventType,
+			"error", err,
+		)
+		h.enqueuePaymentExceptionAlert(c, jsonmap.JSON{
+			"alert_type":  "moincash_webhook_handle_failed",
+			"alert_level": "error",
+			"message":     strings.TrimSpace(err.Error()),
+			"provider":    constants.PaymentProviderMoinCash,
+		})
+		respondMoinCashWebhookError(c, err)
+		return
+	}
+	respondWebhookSuccess(c, log, "moincash_webhook", query.ChannelID, eventType, payment)
+}
+
+func respondMoinCashWebhookError(c *gin.Context, err error) {
+	locale := i18n.ResolveLocale(c)
+	switch {
+	case errors.Is(err, ErrPaymentWebhookSignatureInvalid):
+		response.ErrorWithHTTPStatus(c, http.StatusUnauthorized, response.CodeUnauthorized, i18n.T(locale, "error.payment_webhook_signature_invalid"))
+	case errors.Is(err, ErrPaymentWebhookEnvMismatch):
+		response.ErrorWithHTTPStatus(c, http.StatusBadRequest, response.CodeBadRequest, i18n.T(locale, "error.payment_webhook_env_mismatch"))
+	case errors.Is(err, ErrPaymentAmountMismatch):
+		response.ErrorWithHTTPStatus(c, http.StatusBadRequest, response.CodeBadRequest, i18n.T(locale, "error.payment_amount_mismatch"))
+	case errors.Is(err, ErrPaymentCurrencyMismatch):
+		response.ErrorWithHTTPStatus(c, http.StatusBadRequest, response.CodeBadRequest, i18n.T(locale, "error.payment_currency_mismatch"))
+	case errors.Is(err, ErrPaymentChannelNotFound):
+		response.ErrorWithHTTPStatus(c, http.StatusNotFound, response.CodeNotFound, i18n.T(locale, "error.payment_channel_not_found"))
+	case errors.Is(err, ErrPaymentInvalid),
+		errors.Is(err, ErrPaymentStatusInvalid),
+		errors.Is(err, ErrPaymentProviderNotSupported),
+		errors.Is(err, ErrPaymentChannelConfigInvalid),
+		errors.Is(err, ErrPaymentGatewayResponseInvalid):
+		response.ErrorWithHTTPStatus(c, http.StatusBadRequest, response.CodeBadRequest, i18n.T(locale, "error.payment_invalid"))
+	default:
+		response.ErrorWithHTTPStatus(c, http.StatusInternalServerError, response.CodeInternal, i18n.T(locale, "error.payment_callback_failed"))
+	}
 }
 
 func readWebhookBody(c *gin.Context) ([]byte, error) {

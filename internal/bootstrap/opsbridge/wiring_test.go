@@ -42,7 +42,11 @@ import (
 	orderrefund "github.com/dujiao-next/internal/modules/order/application/refund"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
+	paymentapp "github.com/dujiao-next/internal/modules/payment/application"
+	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
+	moincashadapter "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/adapters/moincash"
+	"github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/provider"
 	paymentgormstore "github.com/dujiao-next/internal/modules/payment/infrastructure/gormstore"
 	redemptioncontract "github.com/dujiao-next/internal/modules/redemption/contract"
 	redemptiondomain "github.com/dujiao-next/internal/modules/redemption/domain"
@@ -1692,5 +1696,248 @@ func TestOpsBridgeRedemptionsLifecycle(t *testing.T) {
 	}
 	if voidBatchResp.Data.VoidedCount != 1 || voidBatchResp.Data.BatchNo != batchNo {
 		t.Fatalf("unexpected void batch result: %+v", voidBatchResp.Data)
+	}
+}
+
+func TestOpsBridgeAcquiringSummaryPaymentsRefreshAndWebhookLogs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	mockMoinCash := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/cash/v1/merchant/checkout/sessions/sess-ops-refresh-1" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"mode":      "unified",
+					"sessionId": "sess-ops-refresh-1",
+					"session": map[string]any{
+						"id":          "sess-ops-refresh-1",
+						"environment": "sandbox",
+						"status":      "completed",
+						"currency":    "USD",
+						"amount":      "12.50",
+						"paidAmount":  "12.500000000000000000",
+						"paidCount":   1,
+						"completedAt": time.Now().UTC().Format(time.RFC3339),
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mockMoinCash.Close()
+
+	dsn := fmt.Sprintf("file:opsbridge_acquiring_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql.DB: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+
+	if err := db.AutoMigrate(
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&fulfillmentdomain.Fulfillment{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&paymentdomain.PaymentChannel{},
+		&paymentdomain.Payment{},
+		&paymentdomain.PaymentWebhookLog{},
+	); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+
+	secret := "test-guest-secret-at-least-32-bytes"
+	orderStore := ordergormstore.New(db, secret)
+	paymentStore := paymentgormstore.New(db, secret)
+	channelStore := paymentgormstore.NewChannelStore(db)
+	webhookLogStore := paymentgormstore.NewWebhookLogStore(db)
+
+	reg := provider.NewRegistry()
+	reg.Register(constants.PaymentProviderMoinCash, "", moincashadapter.NewMoinCashAdapter())
+
+	paymentSvc := paymentapp.NewPaymentService(paymentapp.PaymentServiceOptions{
+		OrderStore:              orderStore,
+		PaymentStore:            paymentStore,
+		ChannelStore:            channelStore,
+		WebhookLogStore:         webhookLogStore,
+		PaymentProviderRegistry: reg,
+	})
+
+	c := &container.Container{
+		OrderStore:              orderStore,
+		PaymentStore:            paymentStore,
+		PaymentChannelStore:     channelStore,
+		PaymentWebhookLogStore:  webhookLogStore,
+		PaymentService:          paymentSvc,
+		PaymentProviderRegistry: reg,
+	}
+
+	h := NewHandler(c)
+	r := gin.New()
+	g := r.Group("/api/v1/channel/needtoken-ops")
+	g.GET("/acquiring/channels", h.AcquiringChannels)
+	g.GET("/acquiring/payments", h.AcquiringPayments)
+	g.POST("/acquiring/payments/:id/refresh", h.RefreshAcquiringPayment)
+	g.GET("/acquiring/webhook-logs", h.AcquiringWebhookLogs)
+
+	channel := &paymentdomain.PaymentChannel{
+		Name:            "MoinCash Sandbox",
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "moincash",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		IsActive:        true,
+		ConfigJSON: jsonmap.JSON{
+			"api_url":               mockMoinCash.URL,
+			"api_key":               "ck_test_opsbridge_secret_key",
+			"webhook_secret":        "whsec_opsbridge_secret_value_1234",
+			"payment_environment":   "sandbox",
+			"allowed_currencies":    "USD,USDT",
+			"amount_precision":      2,
+			"ui_mode":               "hosted",
+			"cancel_url":            "https://shop.needtoken.ai/pay?cancel=1",
+			"payment_method_filter": map[string]any{"includeCategories": []string{"crypto"}},
+			"remark":                "sandbox acquiring test",
+		},
+	}
+	if err := db.Create(channel).Error; err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+
+	order := &orderdomain.Order{
+		OrderNo:          "NT_OPS_001",
+		Status:           constants.OrderStatusPendingPayment,
+		Currency:         "USD",
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("12.50")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("12.50")),
+	}
+	if err := db.Create(order).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+
+	payment := &paymentdomain.Payment{
+		OrderID:         order.ID,
+		ChannelID:       channel.ID,
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "moincash",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		Amount:          money.FromDecimal(decimal.RequireFromString("12.50")),
+		Currency:        "USD",
+		Status:          constants.PaymentStatusPending,
+		ProviderRef:     "sess-ops-refresh-1",
+		GatewayOrderNo:  "DJP_OPS_001",
+		ProviderPayload: jsonmap.JSON{
+			paymentcontract.GatewayPayloadPaymentEnvironment: "sandbox",
+			"moincash_mode":    "unified",
+			"moincash_ui_mode": "hosted",
+			"api_key":          "should-not-leak-in-summary",
+		},
+	}
+	if err := db.Create(payment).Error; err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+
+	logRecord := &paymentdomain.PaymentWebhookLog{
+		ProviderType:       constants.PaymentProviderMoinCash,
+		ChannelID:          channel.ID,
+		PaymentID:          payment.ID,
+		OrderNo:            order.OrderNo,
+		EventID:            "evt-ops-log-1",
+		EventType:          "sandbox.acquiring.order.paid",
+		PaymentEnvironment: "sandbox",
+		VerifyStatus:       paymentdomain.WebhookVerifyStatusSignatureInvalid,
+		ErrorMessage:       "X-Cash-Signature mismatch",
+		HTTPStatus:         http.StatusUnauthorized,
+		ClientIP:           "198.51.100.7",
+		HeadersJSON:        jsonmap.JSON{"X-Cash-Signature": "t=1700000000,v1=****abcd"},
+		RawBody:            `{"id":"evt-ops-log-1"}`,
+		ReceivedAt:         time.Now().UTC(),
+	}
+	if err := db.Create(logRecord).Error; err != nil {
+		t.Fatalf("create webhook log: %v", err)
+	}
+
+	// 1. Channel summary includes new non-sensitive keys and excludes secrets
+	w := doOpsJSON(t, r, http.MethodGet, "/api/v1/channel/needtoken-ops/acquiring/channels", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list channels failed: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "ck_test_opsbridge_secret_key") || strings.Contains(w.Body.String(), "whsec_opsbridge_secret_value_1234") {
+		t.Fatalf("acquiring channels leaked secrets: %s", w.Body.String())
+	}
+	var chResp struct {
+		Data opscontract.AcquiringChannelsResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &chResp); err != nil {
+		t.Fatalf("decode channels: %v", err)
+	}
+	if len(chResp.Data.Channels) != 1 {
+		t.Fatalf("expected 1 channel, got %d", len(chResp.Data.Channels))
+	}
+	summary := chResp.Data.Channels[0].ConfigSummary
+	for _, key := range []string{"allowed_currencies", "amount_precision", "ui_mode", "cancel_url", "payment_method_filter", "remark"} {
+		if strings.TrimSpace(summary[key]) == "" {
+			t.Fatalf("config_summary missing expected safe key %q: %+v", key, summary)
+		}
+	}
+
+	// 2. GET /acquiring/payments with filters returns latest_verify_status and sanitized summary
+	w = doOpsJSON(t, r, http.MethodGet, "/api/v1/channel/needtoken-ops/acquiring/payments?provider_type=moincash&status=pending&order_no=NT_OPS_001&provider_ref=sess-ops-refresh-1&payment_environment=sandbox&page=1&page_size=10", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list acquiring payments failed: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "should-not-leak-in-summary") {
+		t.Fatalf("acquiring payments leaked unexpected payload field")
+	}
+	var payResp struct {
+		Data opscontract.AcquiringPaymentsResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &payResp); err != nil {
+		t.Fatalf("decode payments: %v", err)
+	}
+	if payResp.Data.Total != 1 || len(payResp.Data.Items) != 1 {
+		t.Fatalf("unexpected payments result: %+v", payResp.Data)
+	}
+	item := payResp.Data.Items[0]
+	if item.OrderNo != "NT_OPS_001" || item.ChannelName != "MoinCash Sandbox" || item.PaymentEnvironment != "sandbox" || item.LatestVerifyStatus != "signature_invalid" {
+		t.Fatalf("unexpected payment item: %+v", item)
+	}
+
+	// 3. POST /acquiring/payments/:id/refresh triggers CapturePayment and settles payment
+	w = doOpsJSON(t, r, http.MethodPost, fmt.Sprintf("/api/v1/channel/needtoken-ops/acquiring/payments/%d/refresh", payment.ID), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("refresh acquiring payment failed: %d %s", w.Code, w.Body.String())
+	}
+	var refreshResp struct {
+		Data opscontract.AcquiringPayment `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &refreshResp); err != nil {
+		t.Fatalf("decode refresh payment: %v", err)
+	}
+	if refreshResp.Data.Status != constants.PaymentStatusSuccess || refreshResp.Data.CallbackAt == nil {
+		t.Fatalf("expected refreshed payment success with callback_at, got %+v", refreshResp.Data)
+	}
+
+	// 4. GET /acquiring/webhook-logs returns filtered logs with sanitized headers and raw_body
+	w = doOpsJSON(t, r, http.MethodGet, fmt.Sprintf("/api/v1/channel/needtoken-ops/acquiring/webhook-logs?provider_type=moincash&channel_id=%d&order_no=NT_OPS_001&event_id=evt-ops-log-1&verify_status=signature_invalid", channel.ID), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list webhook logs failed: %d %s", w.Code, w.Body.String())
+	}
+	var logResp struct {
+		Data opscontract.AcquiringWebhookLogsResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &logResp); err != nil {
+		t.Fatalf("decode webhook logs: %v", err)
+	}
+	if logResp.Data.Total != 1 || len(logResp.Data.Items) != 1 {
+		t.Fatalf("unexpected webhook logs result: %+v", logResp.Data)
+	}
+	if logResp.Data.Items[0].HTTPStatus != http.StatusUnauthorized || logResp.Data.Items[0].RawBody != `{"id":"evt-ops-log-1"}` {
+		t.Fatalf("unexpected webhook log item: %+v", logResp.Data.Items[0])
 	}
 }

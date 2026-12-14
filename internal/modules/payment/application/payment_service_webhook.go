@@ -2,9 +2,13 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 
@@ -16,11 +20,17 @@ import (
 	"go.uber.org/zap"
 )
 
+const (
+	maxWebhookLogBodyBytes     = 64 * 1024
+	maxWebhookLogErrorMsgRunes = 500
+)
+
 // WebhookCallbackInput Webhook 回调输入。
 type WebhookCallbackInput struct {
 	ChannelID uint
 	Headers   map[string]string
 	Body      []byte
+	ClientIP  string
 	Context   context.Context
 }
 
@@ -443,4 +453,411 @@ func (s *PaymentService) HandleStripeWebhook(input WebhookCallbackInput) (*payme
 		constants.PaymentProviderOfficial,
 		constants.PaymentChannelTypeStripe,
 	)
+}
+
+// HandleMoinCashWebhook 处理 moin.cash 独立 Webhook 回调（/api/v1/payments/webhook/moincash）。
+//
+// 支持可选 ?channel_id=<id>；未指定时按 provider_type=moincash 遍历启用渠道逐一 HMAC 验签匹配。
+// 无论验签成功、签名错误、环境错配、金额错配、忽略事件还是异常，都会可靠落库 payment_webhook_logs。
+func (s *PaymentService) HandleMoinCashWebhook(input WebhookCallbackInput) (*paymentdomain.Payment, string, error) {
+	receivedAt := time.Now().UTC()
+	log := paymentLogger(
+		"provider", constants.PaymentProviderMoinCash,
+		"channel_id", input.ChannelID,
+		"body_size", len(input.Body),
+	)
+
+	probe := probeMoinCashWebhookEnvelope(input.Body)
+	record := &paymentdomain.PaymentWebhookLog{
+		ProviderType:       constants.PaymentProviderMoinCash,
+		ChannelID:          input.ChannelID,
+		OrderNo:            probe.OrderNo,
+		EventID:            probe.EventID,
+		EventType:          probe.EventType,
+		PaymentEnvironment: probe.Environment,
+		ClientIP:           truncateWebhookUTF8Bytes(strings.TrimSpace(input.ClientIP), 64),
+		HeadersJSON:        sanitizeMoinCashWebhookHeaders(input.Headers),
+		RawBody:            truncateWebhookUTF8Bytes(string(input.Body), maxWebhookLogBodyBytes),
+		ReceivedAt:         receivedAt,
+	}
+
+	persistLog := func(verifyStatus string, httpStatus int, err error) {
+		record.VerifyStatus = verifyStatus
+		record.HTTPStatus = httpStatus
+		if err != nil {
+			record.ErrorMessage = truncateWebhookErrorMessage(err.Error())
+		}
+		if s.webhookLogRepo == nil {
+			return
+		}
+		if createErr := s.webhookLogRepo.Create(record); createErr != nil {
+			log.Warnw("moincash_webhook_log_persist_failed", "error", createErr)
+		}
+	}
+
+	var (
+		matchedChannel *paymentdomain.PaymentChannel
+		parsed         *paymentcontract.GatewayCallbackResult
+		parseErr       error
+	)
+
+	if input.ChannelID == 0 {
+		candidates, _, err := s.channelRepo.List(paymentcontract.ChannelListFilter{
+			ProviderType: constants.PaymentProviderMoinCash,
+			ActiveOnly:   true,
+		})
+		if err != nil {
+			log.Errorw("moincash_webhook_candidates_list_failed", "error", err)
+			persistLog(paymentdomain.WebhookVerifyStatusError, http.StatusInternalServerError, ErrPaymentUpdateFailed)
+			return nil, probe.EventType, ErrPaymentUpdateFailed
+		}
+		if len(candidates) == 0 {
+			log.Warnw("moincash_webhook_no_candidate_channel")
+			persistLog(paymentdomain.WebhookVerifyStatusError, http.StatusNotFound, ErrPaymentChannelNotFound)
+			return nil, probe.EventType, ErrPaymentChannelNotFound
+		}
+
+		var envMismatchChannel *paymentdomain.PaymentChannel
+		var envMismatchErr error
+		for i := range candidates {
+			ch := candidates[i]
+			res, err := s.tryParseWebhookWithChannel(&ch, input)
+			if err == nil {
+				copied := ch
+				matchedChannel = &copied
+				parsed = res
+				break
+			}
+			// 若报 env_mismatch，说明 HMAC 验签已经通过该渠道，只是事件环境与渠道环境冲突，立即锁定。
+			if errors.Is(err, ErrPaymentWebhookEnvMismatch) {
+				copied := ch
+				envMismatchChannel = &copied
+				envMismatchErr = err
+				break
+			}
+			parseErr = err
+		}
+		if matchedChannel == nil {
+			if envMismatchChannel != nil && envMismatchErr != nil {
+				record.ChannelID = envMismatchChannel.ID
+				if record.PaymentEnvironment == "" {
+					record.PaymentEnvironment = envMismatchChannel.ResolvePaymentEnvironment()
+				}
+				log.Warnw("moincash_webhook_env_mismatch", "channel_id", envMismatchChannel.ID, "error", envMismatchErr)
+				persistLog(paymentdomain.WebhookVerifyStatusEnvMismatch, http.StatusBadRequest, envMismatchErr)
+				return nil, probe.EventType, envMismatchErr
+			}
+			if parseErr == nil {
+				parseErr = ErrPaymentWebhookSignatureInvalid
+			}
+			status, code := classifyMoinCashWebhookError(parseErr)
+			log.Warnw("moincash_webhook_all_candidates_failed", "candidate_count", len(candidates), "error", parseErr)
+			persistLog(status, code, parseErr)
+			return nil, probe.EventType, parseErr
+		}
+	} else {
+		channel, err := s.channelRepo.GetByID(input.ChannelID)
+		if err != nil {
+			log.Errorw("moincash_webhook_channel_fetch_failed", "error", err)
+			persistLog(paymentdomain.WebhookVerifyStatusError, http.StatusInternalServerError, ErrPaymentUpdateFailed)
+			return nil, probe.EventType, ErrPaymentUpdateFailed
+		}
+		if channel == nil {
+			log.Warnw("moincash_webhook_channel_not_found")
+			persistLog(paymentdomain.WebhookVerifyStatusError, http.StatusNotFound, ErrPaymentChannelNotFound)
+			return nil, probe.EventType, ErrPaymentChannelNotFound
+		}
+		if !strings.EqualFold(strings.TrimSpace(channel.ProviderType), constants.PaymentProviderMoinCash) {
+			log.Warnw("moincash_webhook_provider_mismatch", "provider_type", channel.ProviderType)
+			persistLog(paymentdomain.WebhookVerifyStatusError, http.StatusBadRequest, ErrPaymentProviderNotSupported)
+			return nil, probe.EventType, ErrPaymentProviderNotSupported
+		}
+		if record.PaymentEnvironment == "" {
+			record.PaymentEnvironment = channel.ResolvePaymentEnvironment()
+		}
+
+		res, err := s.tryParseWebhookWithChannel(channel, input)
+		if err != nil {
+			status, code := classifyMoinCashWebhookError(err)
+			log.Warnw("moincash_webhook_parse_failed", "channel_id", channel.ID, "verify_status", status, "error", err)
+			persistLog(status, code, err)
+			return nil, probe.EventType, err
+		}
+		matchedChannel = channel
+		parsed = res
+	}
+
+	record.ChannelID = matchedChannel.ID
+	channelEnv := matchedChannel.ResolvePaymentEnvironment()
+	if channelEnv == "live" || channelEnv == "sandbox" {
+		record.PaymentEnvironment = channelEnv
+	}
+	eventType := probe.EventType
+	if parsed != nil && parsed.Payload != nil {
+		if rawType, ok := parsed.Payload["moincash_event_type"].(string); ok && strings.TrimSpace(rawType) != "" {
+			eventType = strings.TrimSpace(rawType)
+			record.EventType = eventType
+		}
+		if rawID, ok := parsed.Payload["moincash_event_id"].(string); ok && strings.TrimSpace(rawID) != "" {
+			record.EventID = strings.TrimSpace(rawID)
+		}
+	}
+
+	// 非入账事件（merchant.test / refund_updated / dispute_updated / payment_request.expired 等）验签通过后记日志并返回 200。
+	if parsed == nil || strings.TrimSpace(parsed.Status) == "" {
+		log.Infow("moincash_webhook_event_ignored", "channel_id", matchedChannel.ID, "event_type", eventType)
+		persistLog(paymentdomain.WebhookVerifyStatusIgnored, http.StatusOK, nil)
+		return nil, eventType, nil
+	}
+
+	payment, err := s.findMoinCashWebhookPayment(matchedChannel.ID, parsed)
+	if err != nil {
+		if errors.Is(err, ErrPaymentNotFound) {
+			log.Infow("moincash_webhook_payment_not_found",
+				"channel_id", matchedChannel.ID,
+				"provider_ref", parsed.ProviderRef,
+				"order_no", parsed.OrderNo,
+			)
+			record.ErrorMessage = "payment not found"
+			persistLog(paymentdomain.WebhookVerifyStatusIgnored, http.StatusOK, nil)
+			return nil, eventType, nil
+		}
+		status, code := classifyMoinCashWebhookError(err)
+		log.Warnw("moincash_webhook_payment_lookup_failed", "channel_id", matchedChannel.ID, "error", err)
+		persistLog(status, code, err)
+		return nil, eventType, err
+	}
+
+	record.PaymentID = payment.ID
+	if payment.OrderID > 0 && s.orderRepo != nil {
+		if order, orderErr := s.orderRepo.GetByID(payment.OrderID); orderErr == nil && order != nil && strings.TrimSpace(order.OrderNo) != "" {
+			record.OrderNo = strings.TrimSpace(order.OrderNo)
+		}
+	}
+	if record.OrderNo == "" {
+		record.OrderNo = strings.TrimSpace(payment.GatewayOrderNo)
+	}
+
+	// 支付单已冻结的环境与渠道环境强一致校验。
+	if frozenEnv := payment.FrozenPaymentEnvironment(); (frozenEnv == "live" || frozenEnv == "sandbox") &&
+		(channelEnv == "live" || channelEnv == "sandbox") && frozenEnv != channelEnv {
+		envErr := fmt.Errorf("%w: payment frozen environment %q mismatches channel environment %q", ErrPaymentWebhookEnvMismatch, frozenEnv, channelEnv)
+		log.Warnw("moincash_webhook_frozen_env_mismatch", "payment_id", payment.ID, "frozen_env", frozenEnv, "channel_env", channelEnv)
+		persistLog(paymentdomain.WebhookVerifyStatusEnvMismatch, http.StatusBadRequest, envErr)
+		return nil, eventType, envErr
+	}
+
+	payload := jsonmap.JSON{}
+	if parsed.Payload != nil {
+		payload = parsed.Payload
+	}
+	callbackInput := PaymentCallbackInput{
+		PaymentID:   payment.ID,
+		OrderNo:     parsed.OrderNo,
+		ChannelID:   matchedChannel.ID,
+		Status:      parsed.Status,
+		ProviderRef: pickFirstNonEmpty(parsed.ProviderRef, payment.ProviderRef),
+		Amount:      parsed.Amount,
+		Currency:    strings.ToUpper(strings.TrimSpace(parsed.Currency)),
+		PaidAt:      parsed.PaidAt,
+		Payload:     payload,
+	}
+
+	updated, err := s.HandleCallback(callbackInput)
+	if err != nil {
+		status, code := classifyMoinCashWebhookError(err)
+		log.Warnw("moincash_webhook_callback_apply_failed",
+			"channel_id", matchedChannel.ID,
+			"payment_id", payment.ID,
+			"verify_status", status,
+			"error", err,
+		)
+		persistLog(status, code, err)
+		return nil, eventType, err
+	}
+
+	persistLog(paymentdomain.WebhookVerifyStatusVerified, http.StatusOK, nil)
+	log.Infow("moincash_webhook_processed",
+		"channel_id", matchedChannel.ID,
+		"payment_id", updated.ID,
+		"event_type", eventType,
+		"status", updated.Status,
+	)
+	return updated, eventType, nil
+}
+
+// findMoinCashWebhookPayment 严格按 moin.cash 契约定位支付单：
+// 优先以 ProviderRef（paymentRequestId 回退 orderId）匹配，再回退 gateway_order_no；
+// 若 webhook metadata 中携带 gateway_order_no，则必须与支付单 GatewayOrderNo 严格相等。
+func (s *PaymentService) findMoinCashWebhookPayment(channelID uint, result *paymentcontract.GatewayCallbackResult) (*paymentdomain.Payment, error) {
+	if result == nil {
+		return nil, ErrPaymentNotFound
+	}
+	var payment *paymentdomain.Payment
+	if providerRef := strings.TrimSpace(result.ProviderRef); providerRef != "" {
+		found, err := s.paymentRepo.GetLatestByProviderRef(providerRef)
+		if err != nil {
+			return nil, ErrPaymentUpdateFailed
+		}
+		if found != nil && found.ChannelID == channelID {
+			payment = found
+		}
+	}
+	metaGatewayOrderNo := strings.TrimSpace(result.OrderNo)
+	if payment == nil && metaGatewayOrderNo != "" {
+		found, err := s.paymentRepo.GetByGatewayOrderNo(metaGatewayOrderNo)
+		if err != nil {
+			return nil, ErrPaymentUpdateFailed
+		}
+		if found != nil && found.ChannelID == channelID {
+			payment = found
+		}
+	}
+	if payment == nil {
+		return nil, ErrPaymentNotFound
+	}
+	if metaGatewayOrderNo != "" && strings.TrimSpace(payment.GatewayOrderNo) != "" &&
+		strings.TrimSpace(payment.GatewayOrderNo) != metaGatewayOrderNo {
+		return nil, fmt.Errorf("%w: webhook metadata gateway_order_no mismatch", ErrPaymentInvalid)
+	}
+	return payment, nil
+}
+
+func classifyMoinCashWebhookError(err error) (verifyStatus string, httpStatus int) {
+	switch {
+	case errors.Is(err, ErrPaymentWebhookSignatureInvalid):
+		return paymentdomain.WebhookVerifyStatusSignatureInvalid, http.StatusUnauthorized
+	case errors.Is(err, ErrPaymentWebhookEnvMismatch):
+		return paymentdomain.WebhookVerifyStatusEnvMismatch, http.StatusBadRequest
+	case errors.Is(err, ErrPaymentAmountMismatch), errors.Is(err, ErrPaymentCurrencyMismatch):
+		return paymentdomain.WebhookVerifyStatusAmountMismatch, http.StatusBadRequest
+	case errors.Is(err, ErrPaymentChannelNotFound):
+		return paymentdomain.WebhookVerifyStatusError, http.StatusNotFound
+	case errors.Is(err, ErrPaymentInvalid),
+		errors.Is(err, ErrPaymentStatusInvalid),
+		errors.Is(err, ErrPaymentProviderNotSupported),
+		errors.Is(err, ErrPaymentChannelConfigInvalid),
+		errors.Is(err, ErrPaymentGatewayResponseInvalid):
+		return paymentdomain.WebhookVerifyStatusError, http.StatusBadRequest
+	default:
+		return paymentdomain.WebhookVerifyStatusError, http.StatusInternalServerError
+	}
+}
+
+type webhookEnvelopeProbe struct {
+	EventID     string
+	EventType   string
+	Environment string
+	OrderNo     string
+}
+
+func probeMoinCashWebhookEnvelope(body []byte) webhookEnvelopeProbe {
+	if len(body) == 0 {
+		return webhookEnvelopeProbe{}
+	}
+	var parsed struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+		Data struct {
+			Environment string                 `json:"environment"`
+			Metadata    map[string]interface{} `json:"metadata"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return webhookEnvelopeProbe{}
+	}
+	orderNo := ""
+	if parsed.Data.Metadata != nil {
+		for _, key := range []string{"order_no", "gateway_order_no"} {
+			if raw, ok := parsed.Data.Metadata[key]; ok && raw != nil {
+				if v := strings.TrimSpace(fmt.Sprint(raw)); v != "" {
+					orderNo = v
+					break
+				}
+			}
+		}
+	}
+	return webhookEnvelopeProbe{
+		EventID:     truncateWebhookUTF8Bytes(strings.TrimSpace(parsed.ID), 128),
+		EventType:   truncateWebhookUTF8Bytes(strings.TrimSpace(parsed.Type), 64),
+		Environment: truncateWebhookUTF8Bytes(strings.ToLower(strings.TrimSpace(parsed.Data.Environment)), 16),
+		OrderNo:     truncateWebhookUTF8Bytes(orderNo, 64),
+	}
+}
+
+// sanitizeMoinCashWebhookHeaders 仅保留安全白名单请求头，绝不存明文密钥、Cookie 或 Authorization。
+// 对 X-Cash-Signature 保留时间戳并将签名段掩码为 ****<last4>。
+func sanitizeMoinCashWebhookHeaders(headers map[string]string) jsonmap.JSON {
+	out := jsonmap.JSON{}
+	if len(headers) == 0 {
+		return out
+	}
+	allowed := map[string]string{
+		"content-type":     "Content-Type",
+		"user-agent":       "User-Agent",
+		"x-request-id":     "X-Request-Id",
+		"x-trace-id":       "X-Trace-Id",
+		"cf-ray":           "CF-Ray",
+		"cf-ipcountry":     "CF-IPCountry",
+		"x-cash-signature": "X-Cash-Signature",
+	}
+	for k, v := range headers {
+		canonical, ok := allowed[strings.ToLower(strings.TrimSpace(k))]
+		if !ok {
+			continue
+		}
+		val := strings.TrimSpace(v)
+		if val == "" {
+			continue
+		}
+		if canonical == "X-Cash-Signature" {
+			out[canonical] = maskCashSignatureValue(val)
+			continue
+		}
+		out[canonical] = truncateWebhookUTF8Bytes(val, 256)
+	}
+	return out
+}
+
+func maskCashSignatureValue(raw string) string {
+	parts := strings.Split(strings.TrimSpace(raw), ",")
+	masked := make([]string, 0, len(parts))
+	for _, part := range parts {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		k := strings.TrimSpace(kv[0])
+		v := strings.TrimSpace(kv[1])
+		if strings.EqualFold(k, "t") {
+			masked = append(masked, "t="+v)
+			continue
+		}
+		if len(v) > 4 {
+			masked = append(masked, k+"=****"+v[len(v)-4:])
+		} else if v != "" {
+			masked = append(masked, k+"=****")
+		}
+	}
+	return strings.Join(masked, ",")
+}
+
+func truncateWebhookUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	b := []byte(s[:maxBytes])
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return string(b)
+}
+
+func truncateWebhookErrorMessage(msg string) string {
+	trimmed := strings.TrimSpace(msg)
+	if utf8.RuneCountInString(trimmed) <= maxWebhookLogErrorMsgRunes {
+		return trimmed
+	}
+	runes := []rune(trimmed)
+	return string(runes[:maxWebhookLogErrorMsgRunes])
 }

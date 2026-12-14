@@ -74,6 +74,7 @@ func AutoMigrate() error {
 		&cartdomain.Item{},
 		&paymentdomain.PaymentChannel{},
 		&paymentdomain.Payment{},
+		&paymentdomain.PaymentWebhookLog{},
 		&paymentdomain.PaidFulfillmentEvent{},
 		&paymentdomain.CheckoutReservation{},
 		&cardsecretdomain.Secret{},

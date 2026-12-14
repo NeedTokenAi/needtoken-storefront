@@ -98,6 +98,34 @@ type GatewaySecurityTester interface {
 	TestSecurity(ctx context.Context, cfg jsonmap.JSON) (*GatewaySecurityTestResult, error)
 }
 
+// GatewayRefundInput 是原路退款输入（供二期退款扩展实现）。
+type GatewayRefundInput struct {
+	PaymentID      uint
+	OrderNo        string
+	ProviderRef    string
+	AttemptOrderID string
+	Amount         money.Amount
+	Currency       string
+	Reason         string
+	IdempotencyKey string
+	Extra          jsonmap.JSON
+}
+
+// GatewayRefundResult 是原路退款结果。
+type GatewayRefundResult struct {
+	RefundRef string
+	Status    string
+	Amount    money.Amount
+	Currency  string
+	Payload   jsonmap.JSON
+}
+
+// GatewayRefunder 是支持原路退款的网关可选能力（二期扩展预留）。
+type GatewayRefunder interface {
+	GatewayProvider
+	RefundPayment(ctx context.Context, cfg jsonmap.JSON, input GatewayRefundInput) (*GatewayRefundResult, error)
+}
+
 type GatewayCallbackVerifier interface {
 	GatewayProvider
 	VerifyCallback(cfg jsonmap.JSON, form map[string][]string, body []byte) (*GatewayCallbackResult, error)

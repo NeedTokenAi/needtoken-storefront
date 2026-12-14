@@ -111,6 +111,7 @@ func (c *Container) initIntegrationServices() {
 		ProductSKURepo:          c.ProductSKURepo,
 		PaymentStore:            c.PaymentStore,
 		ChannelStore:            c.PaymentChannelStore,
+		WebhookLogStore:         c.PaymentWebhookLogStore,
 		WalletRepo:              c.WalletRepo,
 		UserStore:               c.UserStore,
 		ExternalIdentityStore:   c.ExternalIdentityStore,

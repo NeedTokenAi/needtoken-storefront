@@ -36,6 +36,7 @@ import (
 	dujiaopayadapter "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/adapters/dujiaopay"
 	epayadapter "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/adapters/epay"
 	epusdtadapter "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/adapters/epusdt"
+	moincashadapter "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/adapters/moincash"
 	okpayadapter "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/adapters/okpay"
 	paypaladapter "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/adapters/paypal"
 	stripeadapter "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/adapters/stripe"
@@ -72,6 +73,7 @@ func setupPaymentServiceWalletTest(t *testing.T) (*PaymentService, *gorm.DB) {
 		&walletdomain.UnifiedOp{},
 		&paymentdomain.PaymentChannel{},
 		&paymentdomain.Payment{},
+		&paymentdomain.PaymentWebhookLog{},
 		&settingsstore.SettingRecord{},
 	); err != nil {
 		t.Fatalf("auto migrate failed: %v", err)
@@ -102,6 +104,7 @@ func setupPaymentServiceWalletTest(t *testing.T) (*PaymentService, *gorm.DB) {
 	reg.Register(constants.PaymentProviderDujiaoPay, "", dujiaopayadapter.NewDujiaoPayAdapter())
 	reg.Register(constants.PaymentProviderTokenpay, "", tokenpayadapter.NewTokenpayAdapter())
 	reg.Register(constants.PaymentProviderOkpay, "", okpayadapter.NewOkpayAdapter())
+	reg.Register(constants.PaymentProviderMoinCash, "", moincashadapter.NewMoinCashAdapter())
 
 	paymentSvc := NewPaymentService(PaymentServiceOptions{
 		OrderStore:              orderRepo,
@@ -109,6 +112,7 @@ func setupPaymentServiceWalletTest(t *testing.T) (*PaymentService, *gorm.DB) {
 		ProductSKURepo:          productSKURepo,
 		PaymentStore:            paymentRepo,
 		ChannelStore:            channelRepo,
+		WebhookLogStore:         paymentgormstore.NewWebhookLogStore(db),
 		WalletRepo:              walletRepo,
 		UserStore:               userstore.New(db),
 		WalletService:           walletSvc,

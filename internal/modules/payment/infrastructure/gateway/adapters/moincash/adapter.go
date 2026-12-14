@@ -3,9 +3,6 @@ package moincashadapter
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dujiao-next/internal/constants"
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
@@ -25,20 +23,17 @@ import (
 )
 
 const (
-	checkoutPath     = "/api/v1/checkout/sessions"
-	maxResponseBytes = 256 << 10
-	replayWindow     = 5 * time.Minute
+	checkoutSessionsPath   = "/cash/v1/merchant/checkout/sessions"
+	maxResponseBytes       = 512 << 10
+	minExpiresInSeconds    = 180
+	maxExpiresInSeconds    = 86400
+	maxMetadataBytes       = 4096
+	maxTitleRunes          = 120
+	errCodeSandboxNotReady = "CASH_API_SANDBOX_NOT_CONFIGURED"
+	errCodePersonalKYC     = "CASH_PERSONAL_KYC_REQUIRED"
+	errCodeNoMethods       = "CASH_PAYMENT_REQUEST_NO_METHODS"
+	errCodeNoMatchingMeth  = "CASH_CHECKOUT_NO_MATCHING_METHODS"
 )
-
-type Config struct {
-	APIURL             string
-	MerchantID         string
-	APIKey             string
-	WebhookSecret      string
-	NotifyURL          string
-	ReturnURL          string
-	PaymentEnvironment string
-}
 
 type moinCashAdapter struct {
 	client *http.Client
@@ -54,69 +49,13 @@ func NewMoinCashAdapter() paymentcontract.GatewayProvider {
 }
 
 var (
-	_ paymentcontract.GatewayProvider         = (*moinCashAdapter)(nil)
-	_ paymentcontract.GatewayCapturer         = (*moinCashAdapter)(nil)
-	_ paymentcontract.GatewayCallbackVerifier = (*moinCashAdapter)(nil)
+	_ paymentcontract.GatewayProvider  = (*moinCashAdapter)(nil)
+	_ paymentcontract.GatewayCapturer  = (*moinCashAdapter)(nil)
+	_ paymentcontract.GatewayWebhooker = (*moinCashAdapter)(nil)
 )
 
 func (a *moinCashAdapter) Type() string {
 	return constants.PaymentProviderMoinCash + ":"
-}
-
-func parseConfig(raw jsonmap.JSON) (*Config, error) {
-	if raw == nil {
-		return nil, paymentcontract.ErrGatewayConfigInvalid
-	}
-	getStr := func(key string) string {
-		val, ok := raw[key]
-		if !ok || val == nil {
-			return ""
-		}
-		if s, ok := val.(string); ok {
-			return strings.TrimSpace(s)
-		}
-		return strings.TrimSpace(fmt.Sprint(val))
-	}
-	cfg := &Config{
-		APIURL:             strings.TrimRight(getStr("api_url"), "/"),
-		MerchantID:         getStr("merchant_id"),
-		APIKey:             getStr("api_key"),
-		WebhookSecret:      getStr("webhook_secret"),
-		NotifyURL:          getStr("notify_url"),
-		ReturnURL:          getStr("return_url"),
-		PaymentEnvironment: strings.ToLower(getStr("payment_environment")),
-	}
-	u, err := url.Parse(cfg.APIURL)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, fmt.Errorf("%w: moincash api_url invalid", paymentcontract.ErrGatewayConfigInvalid)
-	}
-	if cfg.MerchantID == "" || cfg.APIKey == "" || len(cfg.WebhookSecret) < 16 {
-		return nil, fmt.Errorf("%w: moincash merchant_id, api_key and webhook_secret(>=16) are required", paymentcontract.ErrGatewayConfigInvalid)
-	}
-	if cfg.PaymentEnvironment != "" && cfg.PaymentEnvironment != "live" && cfg.PaymentEnvironment != "sandbox" {
-		return nil, fmt.Errorf("%w: moincash payment_environment must be live or sandbox", paymentcontract.ErrGatewayConfigInvalid)
-	}
-	return cfg, nil
-}
-
-func SignRequest(secret string, ts int64, method, path string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = fmt.Fprintf(mac, "%d.%s.%s.", ts, strings.ToUpper(strings.TrimSpace(method)), path)
-	_, _ = mac.Write(body)
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-func SignCallback(secret string, ts int64, tradeID, orderNo, status, amount, currency string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = fmt.Fprintf(mac, "moincash:%d:%s:%s:%s:%s:%s",
-		ts,
-		strings.TrimSpace(tradeID),
-		strings.TrimSpace(orderNo),
-		strings.ToLower(strings.TrimSpace(status)),
-		strings.TrimSpace(amount),
-		strings.ToUpper(strings.TrimSpace(currency)),
-	)
-	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func (a *moinCashAdapter) ValidateConfig(raw jsonmap.JSON, channelType string) error {
@@ -125,7 +64,7 @@ func (a *moinCashAdapter) ValidateConfig(raw jsonmap.JSON, channelType string) e
 	}
 	ct := strings.ToLower(strings.TrimSpace(channelType))
 	switch ct {
-	case "", "moincash", "usdt", "usdc", "usdt-trc20", "usdc-trc20", "crypto", "card", "alipay", "wechat":
+	case "", "moincash", "unified", "crypto", "usdt", "usdc", "usdt-trc20", "usdc-trc20", "usdt-bep20", "card", "alipay", "wechat":
 		return nil
 	default:
 		return fmt.Errorf("%w: moincash channel_type %s", paymentcontract.ErrGatewayUnsupportedChannel, channelType)
@@ -140,92 +79,206 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 	if err := a.ValidateConfig(raw, input.ChannelType); err != nil {
 		return nil, err
 	}
-	notifyURL := strings.TrimSpace(input.NotifyURL)
-	if notifyURL == "" {
-		notifyURL = cfg.NotifyURL
+	if !input.Amount.Decimal.IsPositive() {
+		return nil, fmt.Errorf("%w: moincash amount must be positive", paymentcontract.ErrGatewayConfigInvalid)
 	}
-	returnURL := strings.TrimSpace(input.ReturnURL)
-	if returnURL == "" {
-		returnURL = cfg.ReturnURL
-	}
-	returnURL = gatewaycommon.AppendQueryParams(returnURL, input.ReturnURLQuery)
 
-	reqPayload := map[string]string{
-		"order_no":     strings.TrimSpace(input.OrderNo),
-		"subject":      strings.TrimSpace(input.Subject),
-		"amount":       input.Amount.Decimal.StringFixed(2),
-		"currency":     strings.ToUpper(strings.TrimSpace(input.Currency)),
-		"channel_type": strings.ToLower(strings.TrimSpace(input.ChannelType)),
-		"email":        strings.TrimSpace(input.Email),
-		"notify_url":   notifyURL,
-		"return_url":   returnURL,
+	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
+	if currency == "" || !cfg.AllowsCurrency(currency) {
+		return nil, fmt.Errorf("%w: moincash currency %s is not allowed", paymentcontract.ErrGatewayNoMatchingMethods, currency)
 	}
-	rawBody, err := json.Marshal(reqPayload)
+
+	gatewayOrderNo := strings.TrimSpace(input.OrderNo)
+	if gatewayOrderNo == "" {
+		return nil, fmt.Errorf("%w: moincash gateway_order_no is required", paymentcontract.ErrGatewayConfigInvalid)
+	}
+	idempotencyKey := gatewayOrderNo
+	if input.PaymentID > 0 {
+		idempotencyKey = fmt.Sprintf("%s:%d", gatewayOrderNo, input.PaymentID)
+	}
+
+	amountStr := input.Amount.Decimal.StringFixed(int32(cfg.AmountPrecision))
+
+	baseReturnURL := gatewaycommon.PickFirstNonEmpty(input.ReturnURL, cfg.ReturnURL)
+	returnQuery := copyStringMap(input.ReturnURLQuery)
+	if returnQuery == nil {
+		returnQuery = map[string]string{}
+	}
+	if _, exists := returnQuery["moincash_return"]; !exists {
+		returnQuery["moincash_return"] = "1"
+	}
+	returnURL := gatewaycommon.AppendQueryParams(baseReturnURL, returnQuery)
+
+	cancelBaseURL := ""
+	if input.Extra != nil {
+		if rawCancel, ok := input.Extra["cancel_url"].(string); ok {
+			cancelBaseURL = strings.TrimSpace(rawCancel)
+		}
+	}
+	cancelBaseURL = gatewaycommon.PickFirstNonEmpty(cancelBaseURL, cfg.CancelURL, baseReturnURL)
+	cancelQuery := extractStringMap(input.Extra, "cancel_url_query")
+	if len(cancelQuery) == 0 && len(input.ReturnURLQuery) > 0 {
+		cancelQuery = copyStringMap(input.ReturnURLQuery)
+		delete(cancelQuery, "moincash_return")
+	}
+	if cancelQuery == nil {
+		cancelQuery = map[string]string{}
+	}
+	cancelQuery["moincash_cancel"] = "1"
+	cancelURL := gatewaycommon.AppendQueryParams(cancelBaseURL, cancelQuery)
+
+	businessOrderNo := gatewayOrderNo
+	channelIDStr := ""
+	if input.Extra != nil {
+		if rawBiz, ok := input.Extra["business_order_no"].(string); ok && strings.TrimSpace(rawBiz) != "" {
+			businessOrderNo = strings.TrimSpace(rawBiz)
+		}
+		if rawCh, ok := input.Extra["channel_id"]; ok && rawCh != nil {
+			channelIDStr = strings.TrimSpace(fmt.Sprint(rawCh))
+		}
+	}
+
+	metadata := map[string]string{
+		"order_no":         businessOrderNo,
+		"gateway_order_no": gatewayOrderNo,
+	}
+	if input.PaymentID > 0 {
+		metadata["payment_id"] = strconv.FormatUint(uint64(input.PaymentID), 10)
+	}
+	if channelIDStr != "" && channelIDStr != "0" {
+		metadata["channel_id"] = channelIDStr
+	}
+	if err := validateMetadata(metadata); err != nil {
+		return nil, err
+	}
+
+	reqBodyMap := map[string]any{
+		"amount":            amountStr,
+		"currency":          currency,
+		"clientReferenceId": gatewayOrderNo,
+		"uiMode":            cfg.UIMode,
+		"metadata":          metadata,
+	}
+	if title := truncateRunes(strings.TrimSpace(input.Subject), maxTitleRunes); title != "" {
+		reqBodyMap["title"] = title
+	}
+	if email := strings.TrimSpace(input.Email); email != "" && strings.Contains(email, "@") {
+		reqBodyMap["payerEmail"] = email
+	}
+	if isAbsoluteHTTPURL(returnURL) {
+		reqBodyMap["returnUrl"] = returnURL
+	}
+	if isAbsoluteHTTPURL(cancelURL) {
+		reqBodyMap["cancelUrl"] = cancelURL
+	}
+	if expiresSec, ok := extractExpiresInSeconds(input.Extra); ok {
+		reqBodyMap["expiresInSeconds"] = clampExpiresInSeconds(expiresSec)
+	}
+	if len(cfg.PaymentMethodFilter) > 0 {
+		reqBodyMap["paymentMethodFilter"] = cfg.PaymentMethodFilter
+	}
+
+	rawBody, err := json.Marshal(reqBodyMap)
 	if err != nil {
 		return nil, paymentcontract.ErrGatewayRequestFailed
 	}
 
-	ts := a.now().UTC().Unix()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.APIURL+checkoutPath, bytes.NewReader(rawBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.APIURL+checkoutSessionsPath, bytes.NewReader(rawBody))
 	if err != nil {
 		return nil, paymentcontract.ErrGatewayRequestFailed
 	}
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	req.Header.Set("X-Moin-Merchant", cfg.MerchantID)
-	req.Header.Set("X-Moin-Timestamp", strconv.FormatInt(ts, 10))
-	req.Header.Set("X-Moin-Signature", SignRequest(cfg.WebhookSecret, ts, http.MethodPost, checkoutPath, rawBody))
+	req.Header.Set("Idempotency-Key", idempotencyKey)
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", paymentcontract.ErrGatewayRequestFailed, err)
+		return nil, fmt.Errorf("%w: moincash checkout session request failed", paymentcontract.ErrGatewayRequestFailed)
 	}
 	defer resp.Body.Close()
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return nil, paymentcontract.ErrGatewayResponseInvalid
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, paymentcontract.ErrGatewayAuthFailed
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, paymentcontract.ErrGatewayRequestFailed
+		return nil, mapMoinCashHTTPError(resp.StatusCode, body)
 	}
 
-	var parsed struct {
-		TradeID            string `json:"trade_id"`
-		PayURL             string `json:"pay_url"`
-		QRCode             string `json:"qr_code"`
-		Amount             string `json:"amount"`
-		Currency           string `json:"currency"`
-		DisplayChannelType string `json:"display_channel_type"`
+	parsed, err := decodeSessionResponse(body)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, paymentcontract.ErrGatewayResponseInvalid
+
+	sessionID := gatewaycommon.PickFirstNonEmpty(parsed.SessionID, parsed.Session.ID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: moincash missing sessionId", paymentcontract.ErrGatewayResponseInvalid)
 	}
-	tradeID := strings.TrimSpace(parsed.TradeID)
-	payURL := strings.TrimSpace(parsed.PayURL)
-	qrCode := strings.TrimSpace(parsed.QRCode)
-	if tradeID == "" || (payURL == "" && qrCode == "") {
-		return nil, paymentcontract.ErrGatewayResponseInvalid
+
+	expectedEnv := cfg.EffectiveEnvironment()
+	respEnv := strings.ToLower(strings.TrimSpace(gatewaycommon.PickFirstNonEmpty(parsed.Session.Environment, parsed.Environment)))
+	if respEnv != "" && respEnv != expectedEnv {
+		return nil, fmt.Errorf("%w: moincash session environment %q does not match channel environment %q", paymentcontract.ErrGatewayEnvMismatch, respEnv, expectedEnv)
 	}
-	mode, _ := input.Extra["interaction_mode"].(string)
-	if strings.EqualFold(strings.TrimSpace(mode), constants.PaymentInteractionQR) && qrCode == "" {
-		qrCode = payURL
-		payURL = ""
+	if strings.EqualFold(parsed.Mode, "unified") && respEnv == "" {
+		return nil, fmt.Errorf("%w: moincash unified session missing environment", paymentcontract.ErrGatewayEnvMismatch)
 	}
+
+	payURL := strings.TrimSpace(parsed.CheckoutURL)
+	if payURL == "" && strings.TrimSpace(parsed.CheckoutPath) != "" {
+		base := cfg.CheckoutBaseURL()
+		if base != "" {
+			if strings.HasPrefix(parsed.CheckoutPath, "/") {
+				payURL = base + parsed.CheckoutPath
+			} else {
+				payURL = base + "/" + parsed.CheckoutPath
+			}
+		}
+	}
+	if !isAbsoluteHTTPURL(payURL) {
+		return nil, fmt.Errorf("%w: moincash missing checkoutUrl", paymentcontract.ErrGatewayResponseInvalid)
+	}
+
+	qrCode := ""
+	redirectURL := payURL
+	if input.Extra != nil {
+		if mode, ok := input.Extra["interaction_mode"].(string); ok && strings.EqualFold(strings.TrimSpace(mode), constants.PaymentInteractionQR) {
+			qrCode = payURL
+			redirectURL = ""
+		}
+	}
+
+	modeVal := strings.TrimSpace(parsed.Mode)
+	if modeVal == "" {
+		modeVal = "unified"
+	}
+	respUIMode := gatewaycommon.PickFirstNonEmpty(parsed.UIMode, parsed.Session.UIMode, cfg.UIMode)
+
+	payload := jsonmap.JSON{
+		"provider":              constants.PaymentProviderMoinCash,
+		"moincash_mode":         modeVal,
+		"moincash_session_id":   sessionID,
+		"moincash_ui_mode":      respUIMode,
+		"moincash_response_env": gatewaycommon.PickFirstNonEmpty(respEnv, expectedEnv),
+	}
+	if publicToken := strings.TrimSpace(parsed.PublicToken); publicToken != "" {
+		payload["moincash_public_token"] = publicToken
+	}
+	if bp := strings.TrimSpace(parsed.HeadlessBootstrapPath); bp != "" {
+		payload["moincash_headless_bootstrap_path"] = bp
+	}
+	if ip := strings.TrimSpace(parsed.HeadlessIntentsPath); ip != "" {
+		payload["moincash_headless_intents_path"] = ip
+	}
+
 	return &paymentcontract.GatewayCreateResult{
-		ProviderRef:        tradeID,
-		RedirectURL:        payURL,
-		QRCodeURL:          qrCode,
-		AmountSent:         strings.TrimSpace(parsed.Amount),
-		CurrencySent:       strings.ToUpper(strings.TrimSpace(parsed.Currency)),
-		DisplayChannelType: strings.TrimSpace(parsed.DisplayChannelType),
-		Payload: jsonmap.JSON{
-			"provider": constants.PaymentProviderMoinCash,
-			"trade_id": tradeID,
-		},
+		ProviderRef:  sessionID,
+		RedirectURL:  redirectURL,
+		QRCodeURL:    qrCode,
+		AmountSent:   amountStr,
+		CurrencySent: currency,
+		Payload:      payload,
 	}, nil
 }
 
@@ -234,132 +287,355 @@ func (a *moinCashAdapter) QueryPayment(ctx context.Context, raw jsonmap.JSON, pr
 	if err != nil {
 		return nil, err
 	}
-	ref := strings.TrimSpace(providerRef)
-	if ref == "" {
+	sessionID := strings.TrimSpace(providerRef)
+	if sessionID == "" {
 		return nil, paymentcontract.ErrGatewayRequestFailed
 	}
-	path := checkoutPath + "/" + url.PathEscape(ref)
-	ts := a.now().UTC().Unix()
+
+	path := checkoutSessionsPath + "/" + url.PathEscape(sessionID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.APIURL+path, nil)
 	if err != nil {
 		return nil, paymentcontract.ErrGatewayRequestFailed
 	}
-	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	req.Header.Set("X-Moin-Merchant", cfg.MerchantID)
-	req.Header.Set("X-Moin-Timestamp", strconv.FormatInt(ts, 10))
-	req.Header.Set("X-Moin-Signature", SignRequest(cfg.WebhookSecret, ts, http.MethodGet, path, nil))
+	req.Header.Set("Accept", "application/json")
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", paymentcontract.ErrGatewayRequestFailed, err)
+		return nil, fmt.Errorf("%w: moincash query session request failed", paymentcontract.ErrGatewayRequestFailed)
 	}
 	defer resp.Body.Close()
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return nil, paymentcontract.ErrGatewayResponseInvalid
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, paymentcontract.ErrGatewayAuthFailed
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, paymentcontract.ErrGatewayRequestFailed
+		return nil, mapMoinCashHTTPError(resp.StatusCode, body)
 	}
-	var parsed struct {
-		TradeID  string     `json:"trade_id"`
-		Status   string     `json:"status"`
-		Amount   string     `json:"amount"`
-		Currency string     `json:"currency"`
-		PaidAt   *time.Time `json:"paid_at"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, paymentcontract.ErrGatewayResponseInvalid
-	}
-	amt, err := decimal.NewFromString(strings.TrimSpace(parsed.Amount))
-	if err != nil || !amt.IsPositive() {
-		return nil, paymentcontract.ErrGatewayResponseInvalid
-	}
-	return &paymentcontract.GatewayQueryResult{
-		ProviderRef: strings.TrimSpace(parsed.TradeID),
-		Status:      mapStatus(parsed.Status),
-		Amount:      money.FromDecimal(amt),
-		Currency:    strings.ToUpper(strings.TrimSpace(parsed.Currency)),
-		PaidAt:      parsed.PaidAt,
-		Payload: jsonmap.JSON{
-			"provider": constants.PaymentProviderMoinCash,
-			"status":   parsed.Status,
-		},
-	}, nil
-}
 
-func (a *moinCashAdapter) VerifyCallback(raw jsonmap.JSON, _ map[string][]string, body []byte) (*paymentcontract.GatewayCallbackResult, error) {
-	cfg, err := parseConfig(raw)
+	parsed, err := decodeSessionResponse(body)
 	if err != nil {
 		return nil, err
 	}
-	var payload struct {
-		Provider  string     `json:"provider"`
-		TradeID   string     `json:"trade_id"`
-		OrderNo   string     `json:"order_no"`
-		Status    string     `json:"status"`
-		Amount    string     `json:"amount"`
-		Currency  string     `json:"currency"`
-		Timestamp int64      `json:"timestamp"`
-		Signature string     `json:"signature"`
-		PaidAt    *time.Time `json:"paid_at,omitempty"`
+
+	expectedEnv := cfg.EffectiveEnvironment()
+	respEnv := strings.ToLower(strings.TrimSpace(gatewaycommon.PickFirstNonEmpty(parsed.Session.Environment, parsed.Environment)))
+	if respEnv != "" && respEnv != expectedEnv {
+		return nil, fmt.Errorf("%w: moincash queried session environment %q does not match channel environment %q", paymentcontract.ErrGatewayEnvMismatch, respEnv, expectedEnv)
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, paymentcontract.ErrGatewayResponseInvalid
+
+	mode := strings.ToLower(strings.TrimSpace(parsed.Mode))
+	rawStatus := strings.ToLower(strings.TrimSpace(parsed.Session.Status))
+	mappedStatus := mapSessionStatus(mode, rawStatus, parsed.Session.PaidCount)
+
+	resolvedCurrency := strings.ToUpper(strings.TrimSpace(parsed.Session.Currency))
+	resolvedAmountRaw := strings.TrimSpace(parsed.Session.Amount)
+	if parsed.Session.Quote != nil &&
+		strings.TrimSpace(parsed.Session.Quote.PricingAmount) != "" &&
+		strings.TrimSpace(parsed.Session.Quote.PricingCurrency) != "" {
+		resolvedAmountRaw = strings.TrimSpace(parsed.Session.Quote.PricingAmount)
+		resolvedCurrency = strings.ToUpper(strings.TrimSpace(parsed.Session.Quote.PricingCurrency))
+	} else if mode == "unified" && mappedStatus == constants.PaymentStatusSuccess {
+		if paidRaw := strings.TrimSpace(parsed.Session.PaidAmount); paidRaw != "" {
+			if paidDec, decErr := decimal.NewFromString(paidRaw); decErr == nil && paidDec.IsPositive() {
+				resolvedAmountRaw = paidRaw
+			}
+		}
 	}
-	if !strings.EqualFold(strings.TrimSpace(payload.Provider), constants.PaymentProviderMoinCash) ||
-		strings.TrimSpace(payload.TradeID) == "" ||
-		strings.TrimSpace(payload.OrderNo) == "" ||
-		strings.TrimSpace(payload.Signature) == "" ||
-		payload.Timestamp <= 0 {
-		return nil, paymentcontract.ErrGatewayResponseInvalid
+
+	var amount money.Amount
+	if resolvedAmountRaw != "" {
+		dec, decErr := decimal.NewFromString(resolvedAmountRaw)
+		if decErr != nil {
+			return nil, fmt.Errorf("%w: moincash session amount invalid", paymentcontract.ErrGatewayResponseInvalid)
+		}
+		amount = money.FromDecimal(dec)
 	}
-	now := a.now().UTC()
-	callbackTime := time.Unix(payload.Timestamp, 0).UTC()
-	if callbackTime.Before(now.Add(-replayWindow)) || callbackTime.After(now.Add(replayWindow)) {
-		return nil, paymentcontract.ErrGatewaySignatureInvalid
+	if mappedStatus == constants.PaymentStatusSuccess {
+		if !amount.Decimal.IsPositive() || resolvedCurrency == "" {
+			return nil, fmt.Errorf("%w: moincash completed session missing positive amount or currency", paymentcontract.ErrGatewayResponseInvalid)
+		}
+		if mode == "unified" && respEnv == "" {
+			return nil, fmt.Errorf("%w: moincash completed unified session missing environment", paymentcontract.ErrGatewayEnvMismatch)
+		}
 	}
-	expectedSig := SignCallback(cfg.WebhookSecret, payload.Timestamp, payload.TradeID, payload.OrderNo, payload.Status, payload.Amount, payload.Currency)
-	gotSig, err := hex.DecodeString(strings.TrimSpace(payload.Signature))
-	if err != nil {
-		return nil, paymentcontract.ErrGatewaySignatureInvalid
+
+	var paidAt *time.Time
+	for _, tsRaw := range []string{parsed.Session.CompletedAt, parsed.Session.PaidAt} {
+		if tsRaw = strings.TrimSpace(tsRaw); tsRaw != "" {
+			if t, parseErr := time.Parse(time.RFC3339Nano, tsRaw); parseErr == nil {
+				utc := t.UTC()
+				paidAt = &utc
+				break
+			}
+		}
 	}
-	wantBytes, _ := hex.DecodeString(expectedSig)
-	if !hmac.Equal(gotSig, wantBytes) {
-		return nil, paymentcontract.ErrGatewaySignatureInvalid
+
+	resolvedRef := gatewaycommon.PickFirstNonEmpty(parsed.SessionID, parsed.Session.ID, sessionID)
+	payload := jsonmap.JSON{
+		"provider":                constants.PaymentProviderMoinCash,
+		"moincash_mode":           gatewaycommon.PickFirstNonEmpty(mode, "unified"),
+		"moincash_session_id":     resolvedRef,
+		"moincash_session_status": rawStatus,
 	}
-	amt, err := decimal.NewFromString(strings.TrimSpace(payload.Amount))
-	if err != nil || !amt.IsPositive() {
-		return nil, paymentcontract.ErrGatewayResponseInvalid
+	if respEnv != "" {
+		payload["moincash_response_env"] = respEnv
 	}
-	return &paymentcontract.GatewayCallbackResult{
-		OrderNo:     strings.TrimSpace(payload.OrderNo),
-		ProviderRef: strings.TrimSpace(payload.TradeID),
-		Status:      mapStatus(payload.Status),
-		Amount:      money.FromDecimal(amt),
-		Currency:    strings.ToUpper(strings.TrimSpace(payload.Currency)),
-		PaidAt:      payload.PaidAt,
-		Payload: jsonmap.JSON{
-			"provider": constants.PaymentProviderMoinCash,
-			"trade_id": strings.TrimSpace(payload.TradeID),
-			"status":   strings.TrimSpace(payload.Status),
-		},
+	if paidAmount := strings.TrimSpace(parsed.Session.PaidAmount); paidAmount != "" {
+		payload["moincash_paid_amount"] = paidAmount
+	}
+
+	return &paymentcontract.GatewayQueryResult{
+		ProviderRef: resolvedRef,
+		Status:      mappedStatus,
+		Amount:      amount,
+		Currency:    resolvedCurrency,
+		PaidAt:      paidAt,
+		Payload:     payload,
 	}, nil
 }
 
-func mapStatus(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "paid", "succeeded", "success", "completed":
-		return constants.PaymentStatusSuccess
-	case "expired", "canceled", "cancelled":
-		return constants.PaymentStatusExpired
-	case "failed", "declined":
-		return constants.PaymentStatusFailed
-	default:
-		return constants.PaymentStatusPending
+type moinCashQuote struct {
+	PricingCurrency string `json:"pricingCurrency"`
+	PricingAmount   string `json:"pricingAmount"`
+	PayCurrency     string `json:"payCurrency"`
+	PayAmount       string `json:"payAmount"`
+	Rate            string `json:"rate"`
+	Source          string `json:"source"`
+}
+
+type moinCashSessionObject struct {
+	ID          string         `json:"id"`
+	Environment string         `json:"environment"`
+	Status      string         `json:"status"`
+	Currency    string         `json:"currency"`
+	Amount      string         `json:"amount"`
+	PaidAmount  string         `json:"paidAmount"`
+	PaidCount   int            `json:"paidCount"`
+	UIMode      string         `json:"uiMode"`
+	CompletedAt string         `json:"completedAt"`
+	PaidAt      string         `json:"paidAt"`
+	ExpiresAt   string         `json:"expiresAt"`
+	Quote       *moinCashQuote `json:"quote"`
+}
+
+type moinCashSessionPayload struct {
+	OK                    *bool                 `json:"ok"`
+	Mode                  string                `json:"mode"`
+	Environment           string                `json:"environment"`
+	SessionID             string                `json:"sessionId"`
+	PublicToken           string                `json:"publicToken"`
+	UIMode                string                `json:"uiMode"`
+	CheckoutPath          string                `json:"checkoutPath"`
+	CheckoutURL           string                `json:"checkoutUrl"`
+	HeadlessBootstrapPath string                `json:"headlessBootstrapPath"`
+	HeadlessIntentsPath   string                `json:"headlessIntentsPath"`
+	Session               moinCashSessionObject `json:"session"`
+	Data                  json.RawMessage       `json:"data"`
+}
+
+func decodeSessionResponse(body []byte) (*moinCashSessionPayload, error) {
+	var top moinCashSessionPayload
+	if err := json.Unmarshal(body, &top); err != nil {
+		return nil, paymentcontract.ErrGatewayResponseInvalid
 	}
+	if top.OK != nil && !*top.OK {
+		return nil, mapMoinCashHTTPError(http.StatusBadRequest, body)
+	}
+	if top.SessionID != "" || top.Session.ID != "" || top.CheckoutURL != "" || top.CheckoutPath != "" {
+		return &top, nil
+	}
+	trimmedData := bytes.TrimSpace(top.Data)
+	if len(trimmedData) > 0 && trimmedData[0] == '{' {
+		var nested moinCashSessionPayload
+		if err := json.Unmarshal(trimmedData, &nested); err != nil {
+			return nil, paymentcontract.ErrGatewayResponseInvalid
+		}
+		if nested.Environment == "" {
+			nested.Environment = top.Environment
+		}
+		return &nested, nil
+	}
+	return &top, nil
+}
+
+func mapSessionStatus(mode, rawStatus string, paidCount int) string {
+	switch mode {
+	case "single_channel":
+		switch rawStatus {
+		case "paid", "settled":
+			return constants.PaymentStatusSuccess
+		case "expired", "closed":
+			return constants.PaymentStatusExpired
+		case "failed":
+			return constants.PaymentStatusFailed
+		default:
+			return constants.PaymentStatusPending
+		}
+	default:
+		switch rawStatus {
+		case "completed":
+			if paidCount > 0 {
+				return constants.PaymentStatusSuccess
+			}
+			// 兼容部分 mock 或网关响应未下发 paidCount 但状态已明确 completed 的情况，
+			// 由上层继续核对正数金额和币种。
+			return constants.PaymentStatusSuccess
+		case "paid", "settled":
+			return constants.PaymentStatusSuccess
+		case "expired", "closed":
+			return constants.PaymentStatusExpired
+		case "paused", "archived", "failed":
+			return constants.PaymentStatusFailed
+		default:
+			return constants.PaymentStatusPending
+		}
+	}
+}
+
+func mapMoinCashHTTPError(statusCode int, body []byte) error {
+	var parsed struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Error   *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+
+	code := strings.ToUpper(strings.TrimSpace(parsed.Code))
+	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Code) != "" {
+		code = strings.ToUpper(strings.TrimSpace(parsed.Error.Code))
+	}
+
+	switch {
+	case statusCode == http.StatusServiceUnavailable || code == errCodeSandboxNotReady:
+		if code == "" {
+			code = "HTTP_503"
+		}
+		return fmt.Errorf("%w: moincash %s", paymentcontract.ErrGatewayUnavailable, code)
+	case statusCode == http.StatusForbidden && code == errCodePersonalKYC:
+		return fmt.Errorf("%w: moincash %s", paymentcontract.ErrGatewayKYCRequired, code)
+	case (statusCode == http.StatusBadRequest && code == errCodeNoMethods) ||
+		(statusCode == http.StatusUnprocessableEntity && code == errCodeNoMatchingMeth) ||
+		code == errCodeNoMethods || code == errCodeNoMatchingMeth:
+		return fmt.Errorf("%w: moincash %s", paymentcontract.ErrGatewayNoMatchingMethods, code)
+	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden:
+		if code != "" {
+			return fmt.Errorf("%w: moincash http %d %s", paymentcontract.ErrGatewayAuthFailed, statusCode, code)
+		}
+		return fmt.Errorf("%w: moincash http %d", paymentcontract.ErrGatewayAuthFailed, statusCode)
+	default:
+		if code != "" {
+			return fmt.Errorf("%w: moincash http %d %s", paymentcontract.ErrGatewayRequestFailed, statusCode, code)
+		}
+		return fmt.Errorf("%w: moincash http %d", paymentcontract.ErrGatewayRequestFailed, statusCode)
+	}
+}
+
+func validateMetadata(meta map[string]string) error {
+	for k := range meta {
+		if strings.HasPrefix(k, "__cash") {
+			return fmt.Errorf("%w: moincash metadata key %q uses reserved __cash prefix", paymentcontract.ErrGatewayConfigInvalid, k)
+		}
+	}
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		return paymentcontract.ErrGatewayConfigInvalid
+	}
+	if len(encoded) > maxMetadataBytes {
+		return fmt.Errorf("%w: moincash metadata exceeds %d bytes", paymentcontract.ErrGatewayConfigInvalid, maxMetadataBytes)
+	}
+	return nil
+}
+
+func isAbsoluteHTTPURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	return err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http")
+}
+
+func clampExpiresInSeconds(sec int) int {
+	if sec < minExpiresInSeconds {
+		return minExpiresInSeconds
+	}
+	if sec > maxExpiresInSeconds {
+		return maxExpiresInSeconds
+	}
+	return sec
+}
+
+func extractExpiresInSeconds(extra jsonmap.JSON) (int, bool) {
+	if extra == nil {
+		return 0, false
+	}
+	raw, ok := extra["expires_in_seconds"]
+	if !ok || raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		return int(v), true
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0, false
+		}
+		return parsed, true
+	default:
+		return 0, false
+	}
+}
+
+func extractStringMap(extra jsonmap.JSON, key string) map[string]string {
+	if extra == nil {
+		return nil
+	}
+	raw, ok := extra[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case map[string]string:
+		return copyStringMap(v)
+	case map[string]any:
+		out := make(map[string]string, len(v))
+		for k, val := range v {
+			if val == nil {
+				continue
+			}
+			out[k] = strings.TrimSpace(fmt.Sprint(val))
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func copyStringMap(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:max])
 }

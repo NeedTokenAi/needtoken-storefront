@@ -14,14 +14,15 @@ import (
 )
 
 type Handler struct {
-	reader      opscontract.Reader
-	bridge      opscontract.Bridge
-	slo         opscontract.SLORevokeHandler
-	ugcClaims   opscontract.UniversalGiftCardClaimLookup
-	radar       opscontract.RadarSubscriptionHandler
-	growth      opscontract.GrowthHandler
-	userDevices opscontract.UserDeviceHandler
-	redemptions opscontract.RedemptionHandler
+	reader       opscontract.Reader
+	bridge       opscontract.Bridge
+	slo          opscontract.SLORevokeHandler
+	ugcClaims    opscontract.UniversalGiftCardClaimLookup
+	radar        opscontract.RadarSubscriptionHandler
+	growth       opscontract.GrowthHandler
+	userDevices  opscontract.UserDeviceHandler
+	redemptions  opscontract.RedemptionHandler
+	acquiringOps opscontract.AcquiringOpsHandler
 }
 
 func New(reader opscontract.Reader) *Handler {
@@ -46,6 +47,9 @@ func New(reader opscontract.Reader) *Handler {
 	}
 	if red, ok := reader.(opscontract.RedemptionHandler); ok {
 		h.redemptions = red
+	}
+	if acq, ok := reader.(opscontract.AcquiringOpsHandler); ok {
+		h.acquiringOps = acq
 	}
 	return h
 }

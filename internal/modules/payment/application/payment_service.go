@@ -41,6 +41,10 @@ var (
 	ErrPaymentAmountTooLarge               = errors.New("payment amount too large")
 	ErrPaymentGatewayRequestFailed         = errors.New("payment gateway request failed")
 	ErrPaymentGatewayResponseInvalid       = errors.New("payment gateway response invalid")
+	ErrPaymentGatewayUnavailable           = errors.New("payment gateway unavailable")
+	ErrPaymentChannelNoMethods             = errors.New("payment channel has no matching methods")
+	ErrPaymentWebhookEnvMismatch           = errors.New("payment webhook environment mismatch")
+	ErrPaymentWebhookSignatureInvalid      = errors.New("payment webhook signature invalid")
 	ErrPaymentChannelNotAllowedForProduct  = errors.New("payment channel not allowed for product")
 	ErrPaymentChannelNotAllowedForRecharge = errors.New("payment channel not allowed for wallet recharge")
 	ErrProductFetchFailed                  = errors.New("product fetch failed")
@@ -60,6 +64,7 @@ type PaymentService struct {
 	productSKURepo          productcontract.SKURepository
 	paymentRepo             paymentcontract.Store
 	channelRepo             paymentcontract.ChannelStore
+	webhookLogRepo          paymentcontract.WebhookLogStore
 	walletRepo              walletcontract.Repository
 	userRepo                usercontract.Store
 	userOAuthIdentityRepo   externalidentitycontract.Store
@@ -122,6 +127,7 @@ type PaymentServiceOptions struct {
 	ProductSKURepo          productcontract.SKURepository
 	PaymentStore            paymentcontract.Store
 	ChannelStore            paymentcontract.ChannelStore
+	WebhookLogStore         paymentcontract.WebhookLogStore
 	WalletRepo              walletcontract.Repository
 	UserStore               usercontract.Store
 	ExternalIdentityStore   externalidentitycontract.Store
@@ -148,6 +154,7 @@ func NewPaymentService(opts PaymentServiceOptions) *PaymentService {
 		productSKURepo:          opts.ProductSKURepo,
 		paymentRepo:             opts.PaymentStore,
 		channelRepo:             opts.ChannelStore,
+		webhookLogRepo:          opts.WebhookLogStore,
 		walletRepo:              opts.WalletRepo,
 		userRepo:                opts.UserStore,
 		userOAuthIdentityRepo:   opts.ExternalIdentityStore,

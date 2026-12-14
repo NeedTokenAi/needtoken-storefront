@@ -48,6 +48,7 @@ type Service struct {
 	giftCards             giftcardcontract.Repository
 	pricing               opscontract.PricingStore
 	acquiring             opscontract.AcquiringStore
+	acquiringOps          opscontract.AcquiringOpsStore
 	upstream              opscontract.UpstreamStore
 	refunds               opscontract.OrderRefundStore
 	sessionRevoker        opscontract.UserSessionRevoker

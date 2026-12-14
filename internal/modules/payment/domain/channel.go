@@ -49,6 +49,16 @@ func (c *PaymentChannel) ResolvePaymentEnvironment() string {
 		return "unknown"
 	}
 	if c.ConfigJSON != nil {
+		if provider == "moincash" {
+			if rawAPIKey, ok := c.ConfigJSON["api_key"]; ok && rawAPIKey != nil {
+				apiKey := strings.TrimSpace(fmt.Sprint(rawAPIKey))
+				if resolved, _, err := ResolveMoinCashSecret(apiKey); err == nil && resolved != "" {
+					if strings.HasPrefix(resolved, "ck_test_") {
+						return "sandbox"
+					}
+				}
+			}
+		}
 		if explicit := strings.ToLower(strings.TrimSpace(fmt.Sprint(c.ConfigJSON["payment_environment"]))); explicit == "live" || explicit == "sandbox" {
 			return explicit
 		}
