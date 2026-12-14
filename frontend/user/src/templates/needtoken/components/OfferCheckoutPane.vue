@@ -1,6 +1,91 @@
 <template>
   <aside class="nt-offer-checkout" :aria-label="t('checkout.submitTitle')" data-offer-checkout-pane>
-    <section v-if="paymentTarget" class="nt-offer-handoff" role="status" aria-live="polite" :aria-busy="submitting">
+    <section
+      v-if="embeddedSession"
+      class="nt-offer-embedded-handoff"
+      role="status"
+      aria-live="polite"
+      data-offer-embedded-session
+    >
+      <div class="nt-offer-handoff-icon" aria-hidden="true">
+        <LoaderCircle v-if="embeddedVerifying" :size="24" class="nt-spin" />
+        <LockKeyhole v-else :size="24" />
+      </div>
+      <h2>{{ embeddedVerifying ? t('payment.moincashEmbed.verifyingTitle') : t('payment.moincashEmbed.offerSessionTitle') }}</h2>
+      <p>{{ embeddedVerifyError || (embeddedVerifying ? t('payment.moincashEmbed.verifyingDesc') : t('payment.moincashEmbed.offerSessionDesc')) }}</p>
+
+      <div class="nt-offer-embedded-meta">
+        <div>
+          <span>{{ t('payment.orderNo') }}</span>
+          <code>{{ embeddedSession.orderNo }}</code>
+        </div>
+        <div v-if="embeddedSession.amountDisplay">
+          <span>{{ t('payment.payableAmountLabel') }}</span>
+          <strong>{{ embeddedSession.amountDisplay }}</strong>
+        </div>
+      </div>
+
+      <GuestAutoPasswordBanner
+        v-if="!embeddedModalOpen"
+        :order-no="embeddedSession.orderNo"
+        class="w-full text-left"
+      />
+
+      <div class="nt-offer-embedded-actions">
+        <button
+          type="button"
+          class="nt-offer-cta nt-button-purchase"
+          data-offer-embedded-reopen
+          @click="embeddedModalOpen = true"
+        >
+          <span>{{ t('payment.moincashEmbed.reopenCheckout') }}</span>
+          <ArrowRight :size="16" aria-hidden="true" />
+        </button>
+        <div class="nt-offer-embedded-subactions">
+          <button
+            v-if="embeddedSession.payUrl"
+            type="button"
+            class="nt-offer-embedded-secondary"
+            data-offer-embedded-hosted
+            @click="openEmbeddedHostedFallback(embeddedSession.payUrl)"
+          >
+            <span>{{ t('payment.moincashEmbed.goHostedCta') }}</span>
+            <ExternalLink :size="13" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="nt-offer-embedded-link"
+            data-offer-embedded-change-method
+            @click="goToEmbeddedPaymentPage"
+          >
+            <span>{{ t('payment.moincashEmbed.changeMethodCta') }}</span>
+          </button>
+        </div>
+      </div>
+
+      <MoinCashEmbed
+        mode="modal"
+        :open="embeddedModalOpen"
+        :client-secret="embeddedSession.clientSecret"
+        :embed-origin="embeddedSession.embedOrigin"
+        :pay-url="embeddedSession.payUrl"
+        :order-no="embeddedSession.orderNo"
+        :amount-display="embeddedSession.amountDisplay"
+        :channel-name="embeddedSession.channelName"
+        :verifying="embeddedVerifying"
+        :verify-error="embeddedVerifyError"
+        @paid="handleEmbeddedPaid"
+        @fallback-hosted="openEmbeddedHostedFallback"
+        @change-method="goToEmbeddedPaymentPage"
+        @close="embeddedModalOpen = false"
+      >
+        <template #banner>
+          <GuestAutoPasswordBanner :order-no="embeddedSession.orderNo" />
+        </template>
+      </MoinCashEmbed>
+    </section>
+
+    <section v-else-if="paymentTarget" class="nt-offer-handoff" role="status" aria-live="polite" :aria-busy="submitting">
       <div class="nt-offer-handoff-icon" aria-hidden="true">
         <LoaderCircle v-if="submitting" :size="26" class="nt-spin" />
         <LockKeyhole v-else :size="26" />
@@ -453,7 +538,7 @@
 
     <!-- 移动端单套吸底提交栏 -->
     <Teleport to="body">
-      <div v-if="!paymentTarget" class="nt-offer-mobile-bar" data-offer-mobile-bar :aria-label="t('checkout.submitTitle')">
+      <div v-if="!paymentTarget && !embeddedSession" class="nt-offer-mobile-bar" data-offer-mobile-bar :aria-label="t('checkout.submitTitle')">
         <div class="nt-offer-mobile-info">
           <strong>{{ displayAmountText }}</strong>
           <span>{{ mobileSubtext }}</span>
@@ -480,14 +565,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   ArrowRight,
   Check,
   ChevronRight,
   CreditCard,
+  ExternalLink,
   Gift,
   LoaderCircle,
   LockKeyhole,
@@ -496,18 +582,29 @@ import {
   Plus,
   TicketPercent,
 } from 'lucide-vue-next'
-import { giftCardAPI, type CaptchaPayload, type GiftCardPreviewResult, type GiftCardRedeemResult } from '../../../api'
+import {
+  giftCardAPI,
+  guestOrderAPI,
+  paymentAPI,
+  userOrderAPI,
+  type CaptchaPayload,
+  type GiftCardPreviewResult,
+  type GiftCardRedeemResult,
+} from '../../../api'
+import GuestAutoPasswordBanner from '../../../components/GuestAutoPasswordBanner.vue'
 import ImageCaptcha from '../../../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../../../components/captcha/TurnstileCaptcha.vue'
 import CheckoutManualForm from '../../../components/checkout/CheckoutManualForm.vue'
 import { useCheckout } from '../../../composables/useCheckout'
 import { useAppStore } from '../../../stores/app'
+import { useTelegramMiniAppStore } from '../../../stores/telegramMiniApp'
 import { useUserProfileStore } from '../../../stores/userProfile'
 import { useInvoiceRequestStore } from '../../../stores/invoiceRequest'
 import { amountToCents } from '../../../utils/money'
 import { normalizeSkuId } from '../../../utils/sku'
 import { useDisplayCurrency } from '../composables/useDisplayCurrency'
 import { useSlidingIndicator } from '../composables/useSlidingIndicator'
+import { isEmbeddedMoinCashPayment, resolveMoinEmbedOrigin } from '../lib/moinCashEmbedProtocol'
 import { isKnownPurchasePrice } from '../lib/purchaseSelection'
 import {
   normalizeCheckoutVoucherTab,
@@ -524,6 +621,7 @@ import {
 import { shouldShowCheckoutWalletBox } from '../lib/walletVisibility'
 import DisplayCurrencySelector from './DisplayCurrencySelector.vue'
 import ApiAccountLinkBanner from './ApiAccountLinkBanner.vue'
+import MoinCashEmbed from './MoinCashEmbed.vue'
 
 const props = defineProps<{
   selectedSkuId: number
@@ -559,10 +657,146 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const router = useRouter()
 const appStore = useAppStore()
+const telegramMiniAppStore = useTelegramMiniAppStore()
 const userProfileStore = useUserProfileStore()
 const invoiceStore = useInvoiceRequestStore()
 const { format, formatSettlement, isConverted } = useDisplayCurrency()
+
+interface EmbeddedCheckoutSession {
+  orderNo: string
+  paymentId: number
+  clientSecret: string
+  embedOrigin: string
+  payUrl: string
+  paymentRoute: string
+  isGuest: boolean
+  guestAuth?: { email: string; order_password: string }
+  channelName: string
+  amountDisplay: string
+}
+
+const PAID_ORDER_STATUSES = new Set(['paid', 'fulfilling', 'partially_delivered', 'delivered', 'completed'])
+const embeddedSession = ref<EmbeddedCheckoutSession | null>(null)
+const embeddedModalOpen = ref(false)
+const embeddedVerifying = ref(false)
+const embeddedVerifyError = ref('')
+let embeddedPollTimer: number | null = null
+let embeddedCaptureInFlight = false
+let embeddedRedirecting = false
+let embeddedFastPollRemaining = 0
+
+function stopEmbeddedPolling() {
+  if (embeddedPollTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(embeddedPollTimer)
+    embeddedPollTimer = null
+  }
+}
+
+function redirectToEmbeddedOrderDetail(session: EmbeddedCheckoutSession) {
+  if (embeddedRedirecting) return
+  embeddedRedirecting = true
+  stopEmbeddedPolling()
+  embeddedModalOpen.value = false
+  const target = session.isGuest
+    ? { name: 'guest-order-detail', params: { order_no: session.orderNo } }
+    : { name: 'order-detail', params: { order_no: session.orderNo } }
+  const fallbackPath = session.isGuest
+    ? `/guest/orders/${encodeURIComponent(session.orderNo)}`
+    : `/orders/${encodeURIComponent(session.orderNo)}`
+  void router.push(target).catch(() => {
+    window.location.assign(fallbackPath)
+  })
+}
+
+async function pollEmbeddedOrderStatus() {
+  const session = embeddedSession.value
+  if (!session || embeddedRedirecting) return
+  try {
+    const response = session.isGuest && session.guestAuth
+      ? await guestOrderAPI.detail(session.orderNo, session.guestAuth, { silentBusinessError: true })
+      : await userOrderAPI.detail(session.orderNo, { silentBusinessError: true })
+    const status = String(response.data?.data?.status || '').trim().toLowerCase()
+    if (PAID_ORDER_STATUSES.has(status)) {
+      redirectToEmbeddedOrderDetail(session)
+      return
+    }
+    if (status === 'canceled' || status === 'expired') {
+      stopEmbeddedPolling()
+      embeddedVerifying.value = false
+      embeddedVerifyError.value = status === 'canceled' ? t('payment.orderCanceled') : t('payment.orderExpired')
+    }
+  } catch {
+    // 轮询遇临时网络抖动时静默等待下一次轮询
+  }
+}
+
+function startEmbeddedPolling(intervalMs = 4000) {
+  stopEmbeddedPolling()
+  if (typeof window === 'undefined') return
+  embeddedPollTimer = window.setInterval(() => {
+    if (embeddedFastPollRemaining > 0) {
+      embeddedFastPollRemaining -= 1
+      if (embeddedFastPollRemaining === 0) {
+        startEmbeddedPolling(4000)
+      }
+    }
+    void pollEmbeddedOrderStatus()
+  }, intervalMs)
+}
+
+async function handleEmbeddedPaid() {
+  const session = embeddedSession.value
+  if (!session || embeddedRedirecting) return
+  embeddedVerifying.value = true
+  embeddedVerifyError.value = ''
+
+  if (session.paymentId > 0 && !embeddedCaptureInFlight) {
+    embeddedCaptureInFlight = true
+    try {
+      if (session.isGuest && session.guestAuth) {
+        await guestOrderAPI.capturePayment(session.paymentId, session.guestAuth)
+      } else {
+        await paymentAPI.capture(session.paymentId)
+      }
+    } catch (err: any) {
+      embeddedVerifyError.value = err?.message || t('payment.captureFailed')
+    } finally {
+      embeddedCaptureInFlight = false
+    }
+  }
+
+  await pollEmbeddedOrderStatus()
+  if (!embeddedRedirecting) {
+    embeddedFastPollRemaining = 20
+    startEmbeddedPolling(1500)
+  }
+}
+
+function openEmbeddedHostedFallback(url: string) {
+  const target = String(url || '').trim()
+  if (!/^https?:\/\//i.test(target)) return
+  if (telegramMiniAppStore.isMiniApp && telegramMiniAppStore.isReady) {
+    telegramMiniAppStore.openLink(target)
+    return
+  }
+  const paymentWindow = window.open('', '_blank')
+  if (paymentWindow) {
+    paymentWindow.opener = null
+    paymentWindow.location.replace(target)
+    return
+  }
+  window.location.assign(target)
+}
+
+function goToEmbeddedPaymentPage() {
+  const session = embeddedSession.value
+  if (!session) return
+  stopEmbeddedPolling()
+  embeddedModalOpen.value = false
+  void router.push(session.paymentRoute)
+}
 
 const {
   userAuthStore, formatPrice, getImageUrl,
@@ -582,6 +816,36 @@ const {
   source: 'buynow',
   autoSelectFirstChannel: true,
   guestAutoPassword: true,
+  onCreateAndPayResult: ({ responseData, isGuest, guestAuth, paymentRoute }) => {
+    if (responseData?.order_paid || responseData?.payment_error || !isEmbeddedMoinCashPayment(responseData)) {
+      return false
+    }
+    const orderNo = String(responseData.order_no || '').trim()
+    const clientSecret = String(responseData.client_secret || '').trim()
+    const payUrl = String(responseData.pay_url || '').trim()
+    const embedOrigin = resolveMoinEmbedOrigin(responseData.embed_origin, payUrl)
+    const paymentId = Number(responseData.payment_id || 0)
+    const amountRaw = responseData.online_pay_amount ?? responseData.order?.total_amount
+    const currencyRaw = responseData.currency ?? responseData.order?.currency ?? previewCurrency.value
+    embeddedRedirecting = false
+    embeddedVerifying.value = false
+    embeddedVerifyError.value = ''
+    embeddedSession.value = {
+      orderNo,
+      paymentId: Number.isFinite(paymentId) && paymentId > 0 ? paymentId : 0,
+      clientSecret,
+      embedOrigin,
+      payUrl,
+      paymentRoute,
+      isGuest,
+      guestAuth,
+      channelName: selectedChannel.value?.name || t('payment.channelTypes.moincash'),
+      amountDisplay: amountRaw ? formatPrice(String(amountRaw), currencyRaw) : displayAmountText.value,
+    }
+    embeddedModalOpen.value = true
+    startEmbeddedPolling(4000)
+    return true
+  },
 })
 
 watch(guestEmail, (val) => emit('guestEmailChange', val), { immediate: true })
@@ -969,9 +1233,13 @@ async function onClickSubmit() {
 }
 
 watch(submitting, value => emit('pendingChange', value), { immediate: true, flush: 'sync' })
-watch(paymentTarget, value => emit('orderCreated', Boolean(value)), { immediate: true, flush: 'sync' })
-onBeforeRouteUpdate(() => !submitting.value && !paymentTarget.value)
-onBeforeRouteLeave(to => !submitting.value || to.path === '/pay')
+watch([paymentTarget, embeddedSession], ([target, embed]) => emit('orderCreated', Boolean(target || embed)), { immediate: true, flush: 'sync' })
+onBeforeRouteUpdate(() => !submitting.value && !paymentTarget.value && !embeddedSession.value)
+onBeforeRouteLeave(to => !submitting.value || to.path === '/pay' || to.path.startsWith('/orders/') || to.path.startsWith('/guest/orders/'))
+
+onUnmounted(() => {
+  stopEmbeddedPolling()
+})
 
 void guestImageCaptchaRef
 void guestTurnstileRef
@@ -1020,6 +1288,87 @@ void giftCardTurnstileRef
 }
 .nt-offer-handoff h2 { font-size: 18px; font-weight: 650; color: var(--ui-text-primary); }
 .nt-offer-handoff p { max-width: 34ch; color: var(--ui-text-secondary); font-size: 13px; line-height: 1.65; }
+
+.nt-offer-embedded-handoff {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 340px;
+  text-align: center;
+  padding: 12px 4px;
+}
+.nt-offer-embedded-handoff h2 { font-size: 17px; font-weight: 650; color: var(--ui-text-primary); }
+.nt-offer-embedded-handoff p { max-width: 36ch; color: var(--ui-text-secondary); font-size: 12.5px; line-height: 1.6; }
+.nt-offer-embedded-meta {
+  width: 100%;
+  display: grid;
+  gap: 7px;
+  padding: 11px 13px;
+  border: 1px solid var(--nt-offer-divider);
+  border-radius: 12px;
+  background: var(--nt-offer-note-bg);
+  text-align: left;
+}
+.nt-offer-embedded-meta > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.nt-offer-embedded-meta span { color: var(--ui-text-muted); flex: none; }
+.nt-offer-embedded-meta code,
+.nt-offer-embedded-meta strong {
+  color: var(--ui-text-primary);
+  font-family: var(--nt-font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.nt-offer-embedded-actions {
+  width: 100%;
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+}
+.nt-offer-embedded-subactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+}
+.nt-offer-embedded-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: 999px;
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.nt-offer-embedded-secondary:hover {
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+}
+.nt-offer-embedded-link {
+  border: 0;
+  background: transparent;
+  color: var(--ui-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nt-offer-embedded-link:hover { color: var(--ui-text-primary); }
 
 /* 1. 价格区 */
 .nt-offer-price-section {

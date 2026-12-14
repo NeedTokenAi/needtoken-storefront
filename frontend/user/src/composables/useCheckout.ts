@@ -57,6 +57,12 @@ export function useCheckout(options: {
   source?: 'buynow'
   autoSelectFirstChannel?: boolean
   guestAutoPassword?: boolean
+  onCreateAndPayResult?: (ctx: {
+    responseData: any
+    isGuest: boolean
+    guestAuth?: { email: string; order_password: string }
+    paymentRoute: string
+  }) => boolean | Promise<boolean>
 } = {}) {
   const router = useRouter()
   const route = useRoute()
@@ -895,6 +901,7 @@ export function useCheckout(options: {
       }
 
       let responseData: any
+      let submittedGuestAuth: { email: string; order_password: string } | undefined
 
       if (userAuthStore.isAuthenticated) {
         const response = await userOrderAPI.createAndPay(payload)
@@ -909,10 +916,11 @@ export function useCheckout(options: {
           order_password: submittedPassword,
           captcha_payload: getGuestCaptchaPayload(),
         })
-        saveGuestOrderAuth({
+        submittedGuestAuth = {
           email: submittedEmail,
           order_password: submittedPassword,
-        })
+        }
+        saveGuestOrderAuth(submittedGuestAuth)
         responseData = response.data.data
         if (responseData?.order_no) {
           if (usedAutoPassword) {
@@ -945,7 +953,19 @@ export function useCheckout(options: {
       const query = userAuthStore.isAuthenticated
         ? `order_no=${encodeURIComponent(responseData.order_no)}${payErrParam}`
         : `guest=1&order_no=${encodeURIComponent(responseData.order_no)}${payErrParam}`
-      paymentTarget.value = `/pay?${query}`
+      const paymentRoute = `/pay?${query}`
+      if (typeof options.onCreateAndPayResult === 'function') {
+        const handled = await options.onCreateAndPayResult({
+          responseData,
+          isGuest: !userAuthStore.isAuthenticated,
+          guestAuth: submittedGuestAuth,
+          paymentRoute,
+        })
+        if (handled) {
+          return
+        }
+      }
+      paymentTarget.value = paymentRoute
       await openCreatedPayment()
     } catch (err: any) {
       error.value = err.message || t('checkout.errors.submitFailed')

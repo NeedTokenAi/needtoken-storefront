@@ -34,6 +34,9 @@ type CreatePaymentResp struct {
 	TokenID         string       `json:"token_id,omitempty"`
 	ExpiresAt       *time.Time   `json:"expires_at,omitempty"`
 	ChannelName     string       `json:"channel_name,omitempty"`
+	ClientSecret    string       `json:"client_secret,omitempty"`
+	CheckoutUIMode  string       `json:"checkout_ui_mode,omitempty"`
+	EmbedOrigin     string       `json:"embed_origin,omitempty"`
 }
 
 // CreatePaymentResultView 创建支付结果视图（供 HTTP 层构造响应，避免依赖 service）。
@@ -74,6 +77,14 @@ func NewCreatePaymentResp(result *CreatePaymentResultView) CreatePaymentResp {
 		resp.ChainAmount = info.ChainAmount
 		resp.Chain = info.Chain
 		resp.TokenID = info.TokenID
+		embedInfo := ExtractEmbeddedCheckoutInfo(
+			result.Payment.ProviderType,
+			result.Payment.PayURL,
+			result.Payment.ProviderPayload,
+		)
+		resp.ClientSecret = embedInfo.ClientSecret
+		resp.CheckoutUIMode = embedInfo.CheckoutUIMode
+		resp.EmbedOrigin = embedInfo.EmbedOrigin
 	}
 	if result.Channel != nil {
 		resp.ChannelName = result.Channel.Name
@@ -99,14 +110,18 @@ type LatestPaymentResp struct {
 	ExpiresAt       *time.Time   `json:"expires_at"`
 	PayableAmount   money.Amount `json:"payable_amount"`
 	// Currency 是 PayableAmount 的实际币种，见 CreatePaymentResp.Currency 注释。
-	Currency  string       `json:"currency"`
-	FeeAmount money.Amount `json:"fee_amount"`
-	FeePolicy string       `json:"fee_policy,omitempty"`
+	Currency       string       `json:"currency"`
+	FeeAmount      money.Amount `json:"fee_amount"`
+	FeePolicy      string       `json:"fee_policy,omitempty"`
+	ClientSecret   string       `json:"client_secret,omitempty"`
+	CheckoutUIMode string       `json:"checkout_ui_mode,omitempty"`
+	EmbedOrigin    string       `json:"embed_origin,omitempty"`
 }
 
 // NewLatestPaymentResp 从 Payment + Order 构造响应
 func NewLatestPaymentResp(payment *paymentdomain.Payment, orderNo string) LatestPaymentResp {
 	info := ExtractCryptoWalletInfo(payment.ProviderType, payment.InteractionMode, payment.ProviderPayload)
+	embedInfo := ExtractEmbeddedCheckoutInfo(payment.ProviderType, payment.PayURL, payment.ProviderPayload)
 	return LatestPaymentResp{
 		PaymentID:       payment.ID,
 		OrderNo:         orderNo,
@@ -126,6 +141,9 @@ func NewLatestPaymentResp(payment *paymentdomain.Payment, orderNo string) Latest
 		Currency:        payment.Currency,
 		FeeAmount:       payment.FeeAmount,
 		FeePolicy:       payment.FeePolicy,
+		ClientSecret:    embedInfo.ClientSecret,
+		CheckoutUIMode:  embedInfo.CheckoutUIMode,
+		EmbedOrigin:     embedInfo.EmbedOrigin,
 	}
 	// 排除：OrderID、FeeRate、FixedFee、Currency、Status、
 	// ProviderRef、GatewayOrderNo、ProviderPayload、CreatedAt、UpdatedAt、PaidAt、CallbackAt

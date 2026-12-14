@@ -4,6 +4,7 @@ import {
   getCachedPaymentRestorePolicy,
   getPaymentResetPolicy,
   isCustomerSurchargePayment,
+  isEmbeddedCheckoutPayment,
   isRedirectPaymentInteractionMode,
   resolvePaymentInteractionLabelKey,
   resolvePaymentLinkNavigationTarget,
@@ -83,6 +84,33 @@ test('redirect-style payments auto open unless a customer fee needs confirmation
   )
   assert.equal(isCustomerSurchargePayment({ fee_policy: 'merchant_absorbed' }), false)
   assert.equal(isCustomerSurchargePayment({ fee_policy: 'legacy_customer_surcharge' }), true)
+  assert.equal(
+    isEmbeddedCheckoutPayment({
+      provider_type: 'moincash',
+      checkout_ui_mode: 'embedded',
+      client_secret: '0123456789abcdef0123456789abcdef',
+    }),
+    true,
+  )
+  assert.equal(
+    shouldAutoOpenPaymentLink({
+      provider_type: 'moincash',
+      interaction_mode: 'redirect',
+      pay_url: 'https://moin.cash/checkout/l/0123456789abcdef0123456789abcdef',
+      checkout_ui_mode: 'embedded',
+      client_secret: '0123456789abcdef0123456789abcdef',
+    }),
+    false,
+  )
+  assert.equal(
+    shouldAutoOpenPaymentLink({
+      provider_type: 'moincash',
+      interaction_mode: 'redirect',
+      pay_url: 'https://moin.cash/checkout/l/0123456789abcdef0123456789abcdef',
+      checkout_ui_mode: 'hosted',
+    }),
+    true,
+  )
 })
 
 test('automatic cashier navigation uses the current tab to avoid popup blocking', () => {

@@ -25,7 +25,20 @@ export type PaymentResultTitleKey =
   | 'payment.modePage'
 
 const REDIRECT_PAYMENT_INTERACTION_MODES = new Set(['redirect', 'wap', 'page'])
+const EMBEDDED_CLIENT_SECRET_RE = /^[a-zA-Z0-9_-]{8,128}$/
 const normalizeInteractionMode = (mode: unknown) => String(mode || '').trim().toLowerCase()
+
+export const isEmbeddedCheckoutPayment = (
+  payment?: { provider_type?: unknown; checkout_ui_mode?: unknown; client_secret?: unknown } | null,
+): boolean => {
+  if (!payment || typeof payment !== 'object') return false
+  const uiMode = String(payment.checkout_ui_mode || '').trim().toLowerCase()
+  if (uiMode !== 'embedded') return false
+  const provider = String(payment.provider_type || '').trim().toLowerCase()
+  if (provider !== '' && provider !== 'moincash') return false
+  const secret = String(payment.client_secret || '').trim()
+  return EMBEDDED_CLIENT_SECRET_RE.test(secret)
+}
 
 export const isCustomerSurchargePayment = (payment?: { fee_policy?: unknown } | null) => {
   const policy = String(payment?.fee_policy || '').trim().toLowerCase()
@@ -93,8 +106,17 @@ export const getCachedPaymentRestorePolicy = (): CachedPaymentRestorePolicy => (
   autoOpenPayLink: false,
 })
 
-export const shouldAutoOpenPaymentLink = (payment?: { interaction_mode?: unknown; pay_url?: unknown; fee_policy?: unknown } | null) => {
-  if (!payment || isCustomerSurchargePayment(payment)) return false
+export const shouldAutoOpenPaymentLink = (
+  payment?: {
+    provider_type?: unknown
+    interaction_mode?: unknown
+    pay_url?: unknown
+    fee_policy?: unknown
+    checkout_ui_mode?: unknown
+    client_secret?: unknown
+  } | null,
+) => {
+  if (!payment || isCustomerSurchargePayment(payment) || isEmbeddedCheckoutPayment(payment)) return false
   const payURL = String(payment.pay_url || '').trim()
   return isRedirectPaymentInteractionMode(payment.interaction_mode) && payURL !== ''
 }

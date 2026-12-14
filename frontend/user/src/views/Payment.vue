@@ -92,7 +92,37 @@
 
           <div class="mt-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div class="lg:col-span-2 space-y-4">
-              <div v-if="showQRCode"
+              <div v-if="showMoinCashEmbed" class="space-y-3" data-payment-moincash-embed>
+                <MoinCashEmbed
+                  mode="inline"
+                  :client-secret="moinCashClientSecret"
+                  :embed-origin="moinCashEmbedOrigin"
+                  :pay-url="paymentResult.pay_url"
+                  :order-no="order.order_no"
+                  :amount-display="payableAmountDisplay"
+                  :channel-name="resultChannelName"
+                  :verifying="moinCashVerifying"
+                  :verify-error="paymentAlert?.level === 'error' ? paymentAlert.message : ''"
+                  @paid="handleMoinCashEmbeddedPaid"
+                  @fallback-hosted="handleOpenPayLink"
+                  @change-method="handleChangePaymentMethod"
+                />
+                <div v-if="paymentResult.pay_url" class="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-secondary/60 px-4 py-3 text-xs text-muted-foreground">
+                  <span>{{ t('payment.moincashEmbed.inlineFallbackHint') }}</span>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button type="button" variant="default" size="sm" class="rounded-full bg-foreground font-semibold text-background hover:bg-foreground/85" @click="handleOpenPayLink">
+                      <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+                      {{ t('payment.moincashEmbed.goHostedCta') }}
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" class="rounded-full font-semibold" @click="handleCopyPayLink">
+                      <Copy class="h-3.5 w-3.5" aria-hidden="true" />
+                      {{ copied ? t('payment.copied') : t('payment.copyPayLink') }}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              <div v-else-if="showQRCode"
                 class="rounded-2xl bg-secondary/60 p-4 sm:p-6 flex flex-col items-center justify-center text-center">
                 <div class="text-sm text-muted-foreground mb-4">{{ paymentGuideTitle }}</div>
                 <div class="w-full max-w-[280px] sm:max-w-[240px] aspect-square rounded-xl overflow-hidden bg-white p-2">
@@ -504,6 +534,7 @@ import PaymentChannelSelector from '../components/payment/PaymentChannelSelector
 import EmptyState from '../components/EmptyState.vue'
 import CheckoutSteps from '../components/checkout/CheckoutSteps.vue'
 import GuestAutoPasswordBanner from '../components/GuestAutoPasswordBanner.vue'
+import MoinCashEmbed from '../templates/needtoken/components/MoinCashEmbed.vue'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -518,14 +549,14 @@ const {
   openedPayWindow, cachedPayment, guestAuth, guestAuthError, walletLoading, useBalance,
   backLink, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
   selectedChannel, selectedChannelName, cachedChannelName, resultChannelName, interactionLabel,
-  paymentResultTitle, paymentGuideTitle, paymentGuideTip, showPayLink, showTelegramPayHint, payLinkOpenedTip,
+  paymentResultTitle, paymentGuideTitle, paymentGuideTip, showPayLink, showMoinCashEmbed, moinCashClientSecret, moinCashEmbedOrigin, moinCashVerifying, showTelegramPayHint, payLinkOpenedTip,
   cryptoWalletAddress, cryptoPaymentDetails, hasCryptoPaymentDetails, qrUsingPayLinkFallback, showQRCode, qrImageUrl,
   orderExpired, orderCanceled, paymentAlert, countdownExpired, countdownText, showCountdown, showResultView, pollingActive, orderItems,
   customerFeeApplied, customerFeeAmountDisplay, payableAmountDisplay, walletBalanceDisplay,
   expectedWalletPaidDisplay, expectedOnlinePayDisplay, expectedOnlinePayCents, requiresOnlineChannel,
   paymentWalletPaidDisplay, paymentOnlinePayDisplay, isChannelDisabledForAmount, channelAmountLimitHint, canSubmitPayment,
   formatDate, statusLabel, formatMoney, hasDiscountAmount, formatDiscountMoney, getLocalizedText, orderItemSkuText, fulfillmentTypeLabelText,
-  handleCopyPayLink, handleCopyWalletAddress, handleOpenPayLink, restoreCachedPayment, handleChangePaymentMethod,
+  handleCopyPayLink, handleCopyWalletAddress, handleOpenPayLink, handleMoinCashEmbeddedPaid, restoreCachedPayment, handleChangePaymentMethod,
   handlePayment, handleGuestAuthSubmit, handleRefresh,
 } = usePayment()
 </script>

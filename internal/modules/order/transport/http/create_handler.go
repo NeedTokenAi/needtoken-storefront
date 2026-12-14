@@ -339,6 +339,11 @@ func (h *CreateHandler) respondCreateAndPay(c *gin.Context, order *orderdomain.O
 				resp["token_id"] = info.TokenID
 			}
 		}
+		if embedInfo := paymentpresenter.ExtractEmbeddedCheckoutInfo(result.Payment.ProviderType, result.Payment.PayURL, result.Payment.ProviderPayload); embedInfo.HasAny() {
+			resp["client_secret"] = embedInfo.ClientSecret
+			resp["checkout_ui_mode"] = embedInfo.CheckoutUIMode
+			resp["embed_origin"] = embedInfo.EmbedOrigin
+		}
 		resp["expires_at"] = result.Payment.ExpiredAt
 	}
 	response.Success(c, resp)
