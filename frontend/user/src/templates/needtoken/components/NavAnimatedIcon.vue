@@ -37,14 +37,6 @@
       />
     </svg>
 
-    <!-- Personal products: 4-quadrant blocks with staggered spring burst -->
-    <svg v-else-if="name === 'personal'" viewBox="0 0 24 24" fill="none">
-      <rect class="nt-ai-q nt-ai-q0" x="4" y="4" width="6.75" height="6.75" rx="2" stroke="currentColor" stroke-width="1.75" />
-      <rect class="nt-ai-q nt-ai-q1" x="13.25" y="4" width="6.75" height="6.75" rx="2" stroke="currentColor" stroke-width="1.75" />
-      <rect class="nt-ai-q nt-ai-q2" x="4" y="13.25" width="6.75" height="6.75" rx="2" stroke="currentColor" stroke-width="1.75" />
-      <rect class="nt-ai-q nt-ai-q3" x="13.25" y="13.25" width="6.75" height="6.75" rx="2" stroke="currentColor" stroke-width="1.75" />
-    </svg>
-
     <!-- Need Gateway: neural routing hub with center pulse -->
     <svg v-else-if="name === 'gateway'" viewBox="0 0 24 24" fill="none">
       <path
@@ -182,17 +174,9 @@
 </template>
 
 <script setup lang="ts">
-export type NavIconName =
-  | 'home'
-  | 'personal'
-  | 'gateway'
-  | 'radar'
-  | 'accountCheck'
-  | 'help'
-  | 'recharge'
-  | 'rental'
-  | 'redeem'
-  | 'telegram'
+import type { NeedtokenNavIconName } from '../lib/navigation'
+
+export type NavIconName = NeedtokenNavIconName
 
 defineProps<{
   name: NavIconName
@@ -217,7 +201,6 @@ defineProps<{
 
 /* Base dual-state fill (wireframe when idle, soft tinted fill when active) */
 .nt-ai-fill,
-.nt-ai-q,
 .nt-ai-hub,
 .nt-ai-node,
 .nt-ai-shield,
@@ -231,7 +214,6 @@ defineProps<{
 }
 
 .nt-anim-icon.is-active .nt-ai-fill,
-.nt-anim-icon.is-active .nt-ai-q,
 .nt-anim-icon.is-active .nt-ai-hub,
 .nt-anim-icon.is-active .nt-ai-shield,
 .nt-anim-icon.is-active .nt-ai-bubble,
@@ -259,28 +241,13 @@ defineProps<{
   100% { transform: translateY(0) scale(1); }
 }
 
-/* 2. Personal 4-quadrant staggered spring pop */
-.nt-ai-q0 { transform-origin: 7.4px 7.4px; }
-.nt-ai-q1 { transform-origin: 16.6px 7.4px; }
-.nt-ai-q2 { transform-origin: 7.4px 16.6px; }
-.nt-ai-q3 { transform-origin: 16.6px 16.6px; }
-@media (prefers-reduced-motion: no-preference) {
-  .nt-anim-icon--personal:is(.is-active, .is-burst) .nt-ai-q0,
-  :is(a, button):hover > .nt-anim-icon--personal .nt-ai-q0 { animation: nt-ai-q-pop 420ms var(--nt-ease-spring) 0ms; }
-  .nt-anim-icon--personal:is(.is-active, .is-burst) .nt-ai-q1,
-  :is(a, button):hover > .nt-anim-icon--personal .nt-ai-q1 { animation: nt-ai-q-pop 420ms var(--nt-ease-spring) 45ms; }
-  .nt-anim-icon--personal:is(.is-active, .is-burst) .nt-ai-q2,
-  :is(a, button):hover > .nt-anim-icon--personal .nt-ai-q2 { animation: nt-ai-q-pop 420ms var(--nt-ease-spring) 90ms; }
-  .nt-anim-icon--personal:is(.is-active, .is-burst) .nt-ai-q3,
-  :is(a, button):hover > .nt-anim-icon--personal .nt-ai-q3 { animation: nt-ai-q-pop 420ms var(--nt-ease-spring) 135ms; }
-}
 @keyframes nt-ai-q-pop {
   0% { transform: scale(1); }
   45% { transform: scale(1.18); }
   100% { transform: scale(1); }
 }
 
-/* 3. Gateway routing hub pulse */
+/* 2. Gateway routing hub pulse */
 .nt-ai-hub { transform-origin: 12px 12px; }
 .nt-ai-node-0 { transform-origin: 12px 4.25px; }
 .nt-ai-node-1 { transform-origin: 4.8px 16.5px; }

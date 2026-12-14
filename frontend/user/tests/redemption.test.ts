@@ -17,6 +17,7 @@ import {
   resolveRedemptionStep3Mode,
   sanitizeRedemptionNextPath,
 } from '../src/templates/needtoken/lib/redemptionFlow.ts'
+import { buildNeedtokenNavNodes } from '../src/templates/needtoken/lib/navigation.ts'
 import {
   clearGuestOrderAuth,
   loadGuestOrderAuth,
@@ -173,8 +174,13 @@ test('Redeem.vue, api/redemption.ts, router and NeedtokenLayout satisfy integrat
   // 路由与顶栏导航接入
   assert.equal(routerSrc.includes("path: '/redeem'"), true)
   assert.equal(routerSrc.includes("templateView('Redeem'"), true)
-  assert.equal(layoutSrc.includes("path: '/redeem'"), true)
-  assert.equal(layoutSrc.includes("t('needtoken.nav.redeem')"), true)
+  assert.equal(layoutSrc.includes('buildNeedtokenNavNodes'), true)
+  const redeemNode = buildNeedtokenNavNodes(key => key).find(node => node.key === 'redeem')
+  assert.equal(redeemNode?.kind, 'link')
+  if (redeemNode?.kind === 'link') {
+    assert.equal(redeemNode.path, '/redeem')
+    assert.equal(redeemNode.label, 'needtoken.nav.redeem')
+  }
 })
 
 test('all three locale files contain complete needtoken.nav.redeem, homeServices.redeemBanner and needtoken.redeem keys', () => {
