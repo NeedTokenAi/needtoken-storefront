@@ -17,7 +17,12 @@ import { refreshCartStockSnapshots, cartItemPurchaseLimit as itemPurchaseLimit, 
 import { resolveCartItemAvailableStock } from '../utils/publicStock'
 import { getImageUrl } from '../utils/image'
 import { getAffiliateCode, getAffiliateVisitorKey } from '../utils/affiliate'
-import { saveGuestOrderAuth } from '../utils/guestOrderAuth'
+import {
+  clearGuestOrderAutoPasswordIssued,
+  generateAutoGuestPassword,
+  markGuestOrderAutoPasswordIssued,
+  saveGuestOrderAuth,
+} from '../utils/guestOrderAuth'
 import { checkoutSourceItems, resolveCheckoutSource } from '../utils/checkoutSource'
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
@@ -48,7 +53,11 @@ interface ManualFormProduct {
  * 结算页共享逻辑（classic + vault 双模板共用）。
  * 完整保留原 views/Checkout.vue 的行为，仅抽离为 composable。
  */
-export function useCheckout(options: { source?: 'buynow' } = {}) {
+export function useCheckout(options: {
+  source?: 'buynow'
+  autoSelectFirstChannel?: boolean
+  guestAutoPassword?: boolean
+} = {}) {
   const router = useRouter()
   const route = useRoute()
   const cartStore = useCartStore()
@@ -247,6 +256,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
 
   const totalCurrency = computed(() => siteCurrency.value || 'CNY')
 
+  const hasPreview = computed(() => preview.value !== null)
   const previewCurrency = computed(() => preview.value?.currency || totalCurrency.value)
   const previewOriginal = computed(() => preview.value?.original_amount ?? totalAmount.value)
   const previewCoupon = computed(() => preview.value?.discount_amount ?? '0')
@@ -289,7 +299,16 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
   const guestEmail = ref('')
   const guestPassword = ref('')
   const GUEST_PASSWORD_MIN_LENGTH = 6
-  const guestPasswordValid = computed(() => guestPassword.value.trim().length >= GUEST_PASSWORD_MIN_LENGTH)
+  const autoGuestPassword = ref(options.guestAutoPassword ? generateAutoGuestPassword() : '')
+  const usingAutoGuestPassword = computed(() => Boolean(
+    options.guestAutoPassword && !guestPassword.value.trim() && autoGuestPassword.value.length >= GUEST_PASSWORD_MIN_LENGTH
+  ))
+  const effectiveGuestPassword = computed(() => {
+    const manual = guestPassword.value.trim()
+    if (manual) return manual
+    return options.guestAutoPassword ? autoGuestPassword.value : ''
+  })
+  const guestPasswordValid = computed(() => effectiveGuestPassword.value.length >= GUEST_PASSWORD_MIN_LENGTH)
   const guestCaptchaPayload = ref<CaptchaPayload>({})
   const guestTurnstileToken = ref('')
   const guestImageCaptchaRef = ref<InstanceType<typeof ImageCaptcha> | null>(null)
@@ -603,7 +622,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
     if (requiresOnlineChannel.value && selectedChannelAmountHint.value) return false
     if (userAuthStore.isAuthenticated) return true
     if (checkoutMode.value !== 'guest') return false
-    if (!guestEmail.value.trim() || !guestPassword.value.trim() || !guestEmailValid.value || !guestPasswordValid.value) return false
+    if (!guestEmail.value.trim() || !effectiveGuestPassword.value || !guestEmailValid.value || !guestPasswordValid.value) return false
     if (!guestCaptchaEnabled.value) return true
     if (captchaProvider.value === 'image') {
       return Boolean(guestCaptchaPayload.value.captcha_id && guestCaptchaPayload.value.captcha_code)
@@ -634,7 +653,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
     if (requiresOnlineChannel.value && selectedChannelAmountHint.value) return selectedChannelAmountHint.value
     if (userAuthStore.isAuthenticated) return ''
     if (checkoutMode.value !== 'guest') return t('checkout.errors.loginOrGuest')
-    if (!guestEmail.value.trim() || !guestPassword.value.trim()) return t('checkout.errors.missingGuest')
+    if (!guestEmail.value.trim() || !effectiveGuestPassword.value) return t('checkout.errors.missingGuest')
     if (!guestEmailValid.value) return t('error.email_invalid')
     if (!guestPasswordValid.value) return t('checkout.errors.guestPasswordTooShort')
     if (guestCaptchaEnabled.value) {
@@ -738,7 +757,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
       couponRefreshing.value = false
       return
     }
-    if (isGuestCheckout.value && (!guestEmail.value.trim() || !guestPassword.value.trim() || !guestEmailValid.value)) {
+    if (isGuestCheckout.value && (!guestEmail.value.trim() || !effectiveGuestPassword.value || !guestEmailValid.value || !guestPasswordValid.value)) {
       preview.value = null
       orderPaymentChannels.value = []
       previewError.value = ''
@@ -775,7 +794,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
         response = await guestOrderAPI.preview({
           ...payload,
           email: guestEmail.value.trim(),
-          order_password: guestPassword.value,
+          order_password: effectiveGuestPassword.value,
         })
       }
 
@@ -881,17 +900,27 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
         const response = await userOrderAPI.createAndPay(payload)
         responseData = response.data.data
       } else {
+        const submittedEmail = guestEmail.value.trim()
+        const submittedPassword = effectiveGuestPassword.value
+        const usedAutoPassword = usingAutoGuestPassword.value
         const response = await guestOrderAPI.createAndPay({
           ...payload,
-          email: guestEmail.value.trim(),
-          order_password: guestPassword.value,
+          email: submittedEmail,
+          order_password: submittedPassword,
           captcha_payload: getGuestCaptchaPayload(),
         })
         saveGuestOrderAuth({
-          email: guestEmail.value.trim(),
-          order_password: guestPassword.value,
+          email: submittedEmail,
+          order_password: submittedPassword,
         })
         responseData = response.data.data
+        if (responseData?.order_no) {
+          if (usedAutoPassword) {
+            markGuestOrderAutoPasswordIssued(responseData.order_no)
+          } else {
+            clearGuestOrderAutoPasswordIssued()
+          }
+        }
       }
 
       if (!responseData?.order_no) {
@@ -922,7 +951,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
   }
 
   watch(
-    () => [cartItems.value, manualFormFingerprint.value, invoiceEnabled.value ? invoiceStore.request : null, normalizedCouponCode.value, checkoutMode.value, guestEmail.value, guestPassword.value, userAuthStore.isAuthenticated],
+    () => [cartItems.value, manualFormFingerprint.value, invoiceEnabled.value ? invoiceStore.request : null, normalizedCouponCode.value, checkoutMode.value, guestEmail.value, effectiveGuestPassword.value, userAuthStore.isAuthenticated],
     () => {
       debouncedLoadPreview()
     },
@@ -948,15 +977,23 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
   )
 
   watch(
-    () => [paymentChannels.value, expectedOnlinePayCents.value, requiresOnlineChannel.value],
+    () => [paymentChannels.value, expectedOnlinePayCents.value, requiresOnlineChannel.value, walletOnlyPayment.value],
     () => {
-      if (!selectedChannelId.value) return
-      const selected = paymentChannels.value.find((item: any) => Number(item?.id) === Number(selectedChannelId.value))
-      if (!selected || isChannelDisabledForAmount(selected)) {
-        selectedChannelId.value = null
+      const channels = paymentChannels.value
+      if (selectedChannelId.value) {
+        const selected = channels.find((item: any) => Number(item?.id) === Number(selectedChannelId.value))
+        if (!selected || isChannelDisabledForAmount(selected)) {
+          selectedChannelId.value = null
+        }
+      }
+      if (options.autoSelectFirstChannel && !selectedChannelId.value && !walletOnlyPayment.value && requiresOnlineChannel.value) {
+        const firstAvailable = channels.find((item: any) => !isChannelDisabledForAmount(item))
+        if (firstAvailable?.id) {
+          selectedChannelId.value = Number(firstAvailable.id) || null
+        }
       }
     },
-    { deep: true }
+    { immediate: true, deep: true }
   )
 
   const loadWalletBalance = async () => {
@@ -1147,6 +1184,8 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
     guestEmail,
     guestPassword,
     guestEmailValid,
+    guestPasswordValid,
+    usingAutoGuestPassword,
     guestCaptchaEnabled,
     captchaProvider,
     guestCaptchaPayload,
@@ -1156,6 +1195,7 @@ export function useCheckout(options: { source?: 'buynow' } = {}) {
     guestTurnstileRef,
     handleGuestCaptchaConfigStale,
     // preview amounts
+    hasPreview,
     previewCurrency,
     previewOriginal,
     previewCoupon,

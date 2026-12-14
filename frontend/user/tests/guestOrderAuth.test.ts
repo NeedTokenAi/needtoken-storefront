@@ -143,3 +143,42 @@ test('loaded guest auth is copied so callers cannot mutate the in-memory credent
 
   assert.deepEqual(auth.loadGuestOrderAuth(), guestAuth)
 })
+
+test('generateAutoGuestPassword produces 12-char unambiguous CSPRNG tokens without lookalikes', async () => {
+  const auth = await importGuestOrderAuth('auto-pwd-gen')
+  const pwd = auth.generateAutoGuestPassword()
+  assert.equal(pwd.length, 12)
+  assert.match(pwd, /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{12}$/)
+  assert.equal(/[01IOl]/.test(pwd), false)
+
+  const deterministic = auth.generateAutoGuestPassword(12, (buf: Uint8Array) => {
+    for (let i = 0; i < buf.length; i += 1) buf[i] = i
+  })
+  assert.equal(deterministic, 'ABCDEFGHJKLM')
+})
+
+test('auto-issued guest password notice stays strictly in sessionStorage and clears cleanly', async (t) => {
+  const sessionStorage = createMemoryStorage()
+  const localStorage = createMemoryStorage()
+  const restoreWindow = installWindow({ sessionStorage, localStorage })
+  t.after(restoreWindow)
+  const auth = await importGuestOrderAuth('auto-issued-flag')
+
+  auth.saveGuestOrderAuth(guestAuth)
+  auth.markGuestOrderAutoPasswordIssued('DJ202612140001')
+
+  assert.equal(auth.isGuestOrderAutoPasswordIssued('DJ202612140001'), true)
+  assert.equal(auth.isGuestOrderAutoPasswordIssued('DJ202612140002'), false)
+  assert.equal(sessionStorage.getItem('guest_order_auto_auth_order'), 'DJ202612140001')
+  assert.equal(localStorage.getItem('guest_order_auto_auth_order'), null)
+
+  auth.clearGuestOrderAutoPasswordIssued('DJ202612140001')
+  assert.equal(auth.isGuestOrderAutoPasswordIssued('DJ202612140001'), false)
+  assert.equal(sessionStorage.getItem('guest_order_auto_auth_order'), null)
+
+  auth.markGuestOrderAutoPasswordIssued('DJ202612140009')
+  assert.equal(auth.isGuestOrderAutoPasswordIssued('DJ202612140009'), true)
+  auth.clearGuestOrderAuth()
+  assert.equal(auth.isGuestOrderAutoPasswordIssued('DJ202612140009'), false)
+  assert.equal(localStorage.getItem('guest_order_auto_auth_order'), null)
+})

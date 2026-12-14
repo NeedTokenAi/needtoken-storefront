@@ -5021,6 +5021,153 @@
           "kicked_by_ops": "已被管理员踢下线"
         }
       }
+    },
+    "offerPage": {
+      "backToCatalog": "返回产品库",
+      "unitPriceLabel": "单价",
+      "orderTotalLabel": "应付合计",
+      "defaultUnit": "份",
+      "totalUnitSuffix": "共 {count} 份",
+      "unitMultiplyHint": "单价 {unit} × {count}",
+      "perPeriodTag": "按{unit}计费",
+      "stockPurchasable": "可购买",
+      "memberOnlyHint": "该服务需绑定您的 NeedToken 账户自动交付，登录后即可返回当前套餐继续下单。",
+      "secureHint": "下单后直达安全收银台 · 支付与交付状态全程可查",
+      "submitOrder": "提交订单",
+      "paymentModePrefix": "方式",
+      "paymentFeeSuffix": "含渠道手续费 {fee}",
+      "noChannelsHint": "当前商品或金额暂无匹配的在线支付渠道，可调整数量或联系客服协助处理。",
+      "contactSupportAction": "联系客服",
+      "contactEmailLabel": "联系邮箱",
+      "contactEmailPlaceholder": "name{'@'}example.com",
+      "contactEmailHint": "订单进度、交付凭证与售后通知均发送至此邮箱，替他人购买也请填写本人邮箱。",
+      "contactEmailRequired": "请先填写有效的联系邮箱。",
+      "haveAccountLogin": "已有账号？登录",
+      "customPasswordToggle": "自定义查单密码（默认自动生成）",
+      "customPasswordPlaceholder": "选填，至少 6 位字符（留空则自动生成高强度查单密码）",
+      "signedInAs": "当前账号",
+      "voucherTriggerCoupon": "有优惠码？",
+      "voucherTriggerBoth": "有优惠码或礼品卡？",
+      "viewMoreBenefits": "查看完整权益与商品详情",
+      "fullProductDetails": "完整商品说明",
+      "closeDetails": "关闭商品说明",
+      "relatedBarLabel": "相关说明",
+      "brandSignature": "NeedToken · 稳定、高效、合规的 AI 订阅与额度服务",
+      "deliveryModes": {
+        "recharge": "自有账号开通",
+        "account": "独享成品交付",
+        "auto": "系统自动交付"
+      },
+      "defaultBenefits": {
+        "recharge": "支持自有账号合规开通，无需更换原有对话记录与工作空间。",
+        "account": "下单后通过订单页安全加密领号，独享使用权并支持自行修改密码。",
+        "auto": "付款成功后由系统自动发放权益或入账，可在订单详情页即时查看回执。"
+      },
+      "labels": {
+        "benefits": "套餐权益",
+        "notices": "买家须知",
+        "afterSales": "售后条款"
+      },
+      "tools": {
+        "accountCheck": "账号检测",
+        "resetRadar": "重置雷达",
+        "envCheck": "环境检测",
+        "appleId": "免费 Apple ID",
+        "apiDocs": "接入文档"
+      },
+      "notices": {
+        "recharge": {
+          "gpt": {
+            "eligibility": "请确认目标账号当前未处于冲突订阅状态，个别账号开通遇风控可按订单页提示重试或更换账号。",
+            "tools": "下单前可使用站内工具排查账号资格与订阅窗口："
+          },
+          "claude": {
+            "eligibility": "请确认账号网络环境纯净合规，付款后按订单页专属指引提交短期会话授权。",
+            "tools": "建议使用纯净节点并先完成环境自检："
+          },
+          "gemini": {
+            "eligibility": "付款后在订单专属页通过 Google 会话位完成短期授权，全程不采集账号密码。",
+            "tools": "支持在订单页实时查看核验与开通进度。"
+          },
+          "grok": {
+            "eligibility": "付款后按订单专属页提示提交短期凭据授权，系统自动完成订阅核验与开通。",
+            "tools": "授权仅用于本次开通核验，完成后即失效。"
+          },
+          "generic": {
+            "eligibility": "请确认目标账号状态正常且符合开通条件，付款后按订单页专属指引完成授权。"
+          },
+          "deliveryTiming": "支付并提交授权后系统自动核验开通，通常数分钟内到账，刷新账号状态即可生效。"
+        },
+        "account": {
+          "claim": "付款完成后请在订单详情页点击「安全领号」一次性查看加密交付凭证，避免公开转发。",
+          "security": "领号后请及时修改登录密码并开启二步验证，妥善保管个人账号资产。",
+          "tools": "移动端如需下载官方客户端，可使用站内提供的："
+        },
+        "auto": {
+          "instant": "付款成功后系统自动交付或入账至您的账户，全程无需人工等待。",
+          "usage": "具体权益额度、有效期与使用方式请以所选规格及订单交付回执为准。",
+          "tools": "如需快速对接客户端或 API 网关，可查阅："
+        }
+      },
+      "afterSales": {
+        "recharge": "正规渠道合规开通；若遇核验异常或未成功到账请联系客服核查处理，因违规共享、反代等个人使用问题导致的封禁不在售后范围内。",
+        "account": "首登包可用且提供清晰售后协助；领号后因违规操作或自行泄露凭证导致的异常不在赔付范围内。",
+        "auto": "系统自动核验发放，如遇未入账或回执异常请凭订单号随时联系客服协助处理。"
+      },
+      "trust": {
+        "warrantyTitle": "售后保障",
+        "warrantySub": "异常随时协助",
+        "invoiceTitle": "可开发票",
+        "invoiceSub": "支持普票/专票",
+        "invoiceFilled": "已填发票",
+        "supportTitle": "联系客服",
+        "supportSub": "下单前随时问"
+      },
+      "flow": {
+        "recharge": {
+          "s1": "在线付款",
+          "s2": "提交账号授权",
+          "s3": "自动开通到账"
+        },
+        "account": {
+          "s1": "在线付款",
+          "s2": "订单页安全领号",
+          "s3": "改密独享"
+        },
+        "auto": {
+          "s1": "在线付款",
+          "s2": "系统自动交付",
+          "s3": "立即使用"
+        }
+      },
+      "authHelp": {
+        "triggerAria": "了解提交账号授权的安全性",
+        "title": "什么是提交账号授权？",
+        "body": "付款后在订单专属页面提交一次短期会话授权（如 OpenAI Session 或 Google 会话位），系统仅用于本次订阅开通与结果核验。",
+        "note": "全程不采集、不存储您的账号密码，开通完成后短期授权即失效。"
+      },
+      "paymentDesc": {
+        "alipay": "支付宝扫码即付 · 人民币实时结算",
+        "wechat": "微信扫码支付 · 人民币实时结算",
+        "usdt": "USDT 链上自动核验到账 · 免人工审核",
+        "usdtNetwork": "USDT（{network}）链上自动到账",
+        "crypto": "加密货币链上自动核验到账",
+        "cryptoNetwork": "加密货币（{network}）链上自动到账",
+        "paypal": "PayPal 在线安全结算 · 即时确认",
+        "card": "国际银行卡在线安全支付 · 即时到账",
+        "unionpay": "银联在线安全结算 · 人民币实时到账",
+        "generic": "安全在线收银台结算 · 付款后自动推进交付"
+      },
+      "guestCredBanner": {
+        "title": "已为您自动生成游客查单凭证",
+        "hint": "本页会话已自动免密登录；如需更换设备或日后查询进度/售后，请先复制保存下方查单密码。",
+        "copyAction": "一键复制凭证",
+        "copied": "已复制",
+        "dismiss": "关闭提示",
+        "orderNoLabel": "订单号",
+        "emailLabel": "下单邮箱",
+        "passwordLabel": "查单密码"
+      }
     }
   },
   "orderAfterSales": {

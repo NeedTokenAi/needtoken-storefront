@@ -5021,6 +5021,153 @@
           "kicked_by_ops": "已被管理員踢下線"
         }
       }
+    },
+    "offerPage": {
+      "backToCatalog": "返回產品庫",
+      "unitPriceLabel": "單價",
+      "orderTotalLabel": "應付合計",
+      "defaultUnit": "份",
+      "totalUnitSuffix": "共 {count} 份",
+      "unitMultiplyHint": "單價 {unit} × {count}",
+      "perPeriodTag": "按{unit}計費",
+      "stockPurchasable": "可購買",
+      "memberOnlyHint": "此服務需綁定您的 NeedToken 帳戶自動交付，登入後即可返回目前方案繼續下單。",
+      "secureHint": "下單後直達安全收銀台 · 付款與交付狀態全程可查",
+      "submitOrder": "提交訂單",
+      "paymentModePrefix": "方式",
+      "paymentFeeSuffix": "含通路手續費 {fee}",
+      "noChannelsHint": "目前商品或金額暫無匹配的線上付款通路，可調整數量或聯絡客服協助處理。",
+      "contactSupportAction": "聯絡客服",
+      "contactEmailLabel": "聯絡信箱",
+      "contactEmailPlaceholder": "name{'@'}example.com",
+      "contactEmailHint": "訂單進度、交付憑證與售後通知均發送至此信箱，替他人購買也請填寫本人信箱。",
+      "contactEmailRequired": "請先填寫有效的聯絡信箱。",
+      "haveAccountLogin": "已有帳號？登入",
+      "customPasswordToggle": "自訂查單密碼（預設自動產生）",
+      "customPasswordPlaceholder": "選填，至少 6 位字元（留空則自動產生高強度查單密碼）",
+      "signedInAs": "目前帳號",
+      "voucherTriggerCoupon": "有優惠碼？",
+      "voucherTriggerBoth": "有優惠碼或禮品卡？",
+      "viewMoreBenefits": "查看完整權益與商品詳情",
+      "fullProductDetails": "完整商品說明",
+      "closeDetails": "關閉商品說明",
+      "relatedBarLabel": "相關說明",
+      "brandSignature": "NeedToken · 穩定、高效、合規的 AI 訂閱與額度服務",
+      "deliveryModes": {
+        "recharge": "自有帳號開通",
+        "account": "獨享成品交付",
+        "auto": "系統自動交付"
+      },
+      "defaultBenefits": {
+        "recharge": "支援自有帳號合規開通，無需更換原有對話紀錄與工作空間。",
+        "account": "下單後透過訂單頁安全加密領號，獨享使用權並支援自行修改密碼。",
+        "auto": "付款成功後由系統自動發放權益或入帳，可在訂單詳情頁即時查看回執。"
+      },
+      "labels": {
+        "benefits": "方案權益",
+        "notices": "買家須知",
+        "afterSales": "售後條款"
+      },
+      "tools": {
+        "accountCheck": "帳號檢測",
+        "resetRadar": "重置雷達",
+        "envCheck": "環境檢測",
+        "appleId": "免費 Apple ID",
+        "apiDocs": "接入文件"
+      },
+      "notices": {
+        "recharge": {
+          "gpt": {
+            "eligibility": "請確認目標帳號目前未處於衝突訂閱狀態，個別帳號開通遇風控可依訂單頁提示重試或更換帳號。",
+            "tools": "下單前可使用站內工具排查帳號資格與訂閱視窗："
+          },
+          "claude": {
+            "eligibility": "請確認帳號網路環境純淨合規，付款後依訂單頁專屬指引提交短期工作階段授權。",
+            "tools": "建議使用純淨節點並先完成環境自檢："
+          },
+          "gemini": {
+            "eligibility": "付款後在訂單專屬頁透過 Google 工作階段位完成短期授權，全程不採集帳號密碼。",
+            "tools": "支援在訂單頁即時查看核驗與開通進度。"
+          },
+          "grok": {
+            "eligibility": "付款後依訂單專屬頁提示提交短期憑據授權，系統自動完成訂閱核驗與開通。",
+            "tools": "授權僅用於本次開通核驗，完成後即失效。"
+          },
+          "generic": {
+            "eligibility": "請確認目標帳號狀態正常且符合開通條件，付款後依訂單頁專屬指引完成授權。"
+          },
+          "deliveryTiming": "付款並提交授權後系統自動核驗開通，通常數分鐘內到帳，重新整理帳號狀態即可生效。"
+        },
+        "account": {
+          "claim": "付款完成後請在訂單詳情頁點擊「安全領號」一次性檢視加密交付憑證，避免公開轉傳。",
+          "security": "領號後請及時修改登入密碼並開啟二步驗證，妥善保管個人帳號資產。",
+          "tools": "行動端如需下載官方用戶端，可使用站內提供的："
+        },
+        "auto": {
+          "instant": "付款成功後系統自動交付或入帳至您的帳戶，全程無需人工等待。",
+          "usage": "具體權益額度、有效期限與使用方式請以所選規格及訂單交付回執為準。",
+          "tools": "如需快速對接用戶端或 API 閘道，可查閱："
+        }
+      },
+      "afterSales": {
+        "recharge": "正規通路合規開通；若遇核驗異常或未成功到帳請聯絡客服核查處理，因違規共享、反代等個人使用問題導致的封禁不在售後範圍內。",
+        "account": "首登包可用且提供清晰售後協助；領號後因違規操作或自行洩漏憑證導致的異常不在賠付範圍內。",
+        "auto": "系統自動核驗發放，如遇未入帳或回執異常請憑訂單號隨時聯絡客服協助處理。"
+      },
+      "trust": {
+        "warrantyTitle": "售後保障",
+        "warrantySub": "異常隨時協助",
+        "invoiceTitle": "可開發票",
+        "invoiceSub": "支援普票/專票",
+        "invoiceFilled": "已填發票",
+        "supportTitle": "聯絡客服",
+        "supportSub": "下單前隨時問"
+      },
+      "flow": {
+        "recharge": {
+          "s1": "線上付款",
+          "s2": "提交帳號授權",
+          "s3": "自動開通到帳"
+        },
+        "account": {
+          "s1": "線上付款",
+          "s2": "訂單頁安全領號",
+          "s3": "改密獨享"
+        },
+        "auto": {
+          "s1": "線上付款",
+          "s2": "系統自動交付",
+          "s3": "立即使用"
+        }
+      },
+      "authHelp": {
+        "triggerAria": "了解提交帳號授權的安全性",
+        "title": "什麼是提交帳號授權？",
+        "body": "付款後在訂單專屬頁面提交一次短期工作階段授權（如 OpenAI Session 或 Google 工作階段位），系統僅用於本次訂閱開通與結果核驗。",
+        "note": "全程不採集、不儲存您的帳號密碼，開通完成後短期授權即失效。"
+      },
+      "paymentDesc": {
+        "alipay": "支付寶掃碼即付 · 人民幣即時結算",
+        "wechat": "微信掃碼付款 · 人民幣即時結算",
+        "usdt": "USDT 鏈上自動核驗到帳 · 免人工審核",
+        "usdtNetwork": "USDT（{network}）鏈上自動到帳",
+        "crypto": "加密貨幣鏈上自動核驗到帳",
+        "cryptoNetwork": "加密貨幣（{network}）鏈上自動到帳",
+        "paypal": "PayPal 線上安全結算 · 即時確認",
+        "card": "國際銀行卡線上安全付款 · 即時到帳",
+        "unionpay": "銀聯線上安全結算 · 人民幣即時到帳",
+        "generic": "安全線上收銀台結算 · 付款後自動推進交付"
+      },
+      "guestCredBanner": {
+        "title": "已為您自動產生遊客查單憑證",
+        "hint": "本頁工作階段已自動免密登入；如需更換裝置或日後查詢進度／售後，請先複製保存下方查單密碼。",
+        "copyAction": "一鍵複製憑證",
+        "copied": "已複製",
+        "dismiss": "關閉提示",
+        "orderNoLabel": "訂單號",
+        "emailLabel": "下單信箱",
+        "passwordLabel": "查單密碼"
+      }
     }
   },
   "orderAfterSales": {

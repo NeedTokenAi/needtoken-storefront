@@ -499,6 +499,12 @@ onUnmounted(() => {
 <style scoped>
 .nt-site-header { padding-inline: 24px; background: var(--nt-header-bg); }
 @media (min-width: 1240px) { .nt-header-inner { padding-inline: 24px; } }
+@media (max-width: 1360px) and (min-width: 1240px) {
+  .nt-site-header { padding-inline: 16px; }
+  .nt-header-inner { padding-inline: 8px; }
+  .nt-desktop-navigation { margin-left: 8px; }
+  .nt-nav-link, .nt-nav-group-button { padding-inline: 10px; font-size: 13.5px; }
+}
 @media (max-width: 640px) { .nt-site-header { padding-inline: 14px; } }
 .nt-site-header :where(a, button) { transition: color var(--nt-motion-fast) var(--nt-motion-ease), background-color var(--nt-motion-fast) var(--nt-motion-ease), transform var(--nt-duration-rebound) var(--nt-ease-spring); }
 .nt-desktop-navigation { position: relative; padding: 4px; border: 1px solid var(--ui-border); border-radius: 999px; background: var(--nt-nav-rail-bg); }

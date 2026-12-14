@@ -87,12 +87,19 @@ function close(restoreFocus = false) {
   open.value = false
   if (restoreFocus) void nextTick(() => triggerEl.value?.focus())
 }
-async function toggle() {
-  if (open.value) return close(true)
+async function openContact() {
+  if (!props.support.enabled) return
   open.value = true
   tab.value = 'contact'
   await nextTick()
   panelEl.value?.querySelector<HTMLButtonElement>('.nt-support-close')?.focus()
+}
+async function toggle() {
+  if (open.value) return close(true)
+  await openContact()
+}
+function onOpenSupportEvent() {
+  void openContact()
 }
 function onPanelKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
@@ -157,6 +164,7 @@ watch([triggerEl, open], ([trigger], [previousTrigger]) => {
 onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointer)
   document.addEventListener('focusin', onDocumentFocus)
+  window.addEventListener('nt:open-support', onOpenSupportEvent)
   motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
   pointerQuery = window.matchMedia('(hover: hover) and (pointer: fine)')
   motionQuery.addEventListener('change', syncEyeTracking)
@@ -174,6 +182,7 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener('pointerdown', onDocumentPointer)
   document.removeEventListener('focusin', onDocumentFocus)
+  window.removeEventListener('nt:open-support', onOpenSupportEvent)
   window.removeEventListener('pointermove', onEyePointer)
   document.removeEventListener('visibilitychange', syncEyeTracking)
   motionQuery?.removeEventListener('change', syncEyeTracking)
