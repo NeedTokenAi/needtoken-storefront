@@ -509,6 +509,9 @@ export interface PaymentCreateResult {
     chain?: string
     token_id?: string
     expires_at?: string
+    client_secret?: string
+    checkout_ui_mode?: string
+    embed_origin?: string
 }
 
 export interface CaptchaPayload {

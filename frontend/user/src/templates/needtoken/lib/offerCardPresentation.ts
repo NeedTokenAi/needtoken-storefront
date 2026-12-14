@@ -264,7 +264,9 @@ export function resolveOfferPaymentMethodMeta(
     : ''
 
   let descriptionKey = 'needtoken.offerPage.paymentDesc.generic'
-  if (detectedMark === 'alipay') {
+  if (rawProvider === 'moincash' || rawType === 'moincash' || rawType === 'moin_cash') {
+    descriptionKey = 'needtoken.offerPage.paymentDesc.moincash'
+  } else if (detectedMark === 'alipay') {
     descriptionKey = 'needtoken.offerPage.paymentDesc.alipay'
   } else if (detectedMark === 'wechat') {
     descriptionKey = 'needtoken.offerPage.paymentDesc.wechat'

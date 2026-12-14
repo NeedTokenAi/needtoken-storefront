@@ -15,6 +15,7 @@ import {
   getCachedPaymentRestorePolicy,
   getPaymentResetPolicy,
   isCustomerSurchargePayment,
+  isEmbeddedCheckoutPayment,
   resolvePaymentInteractionLabelKey,
   resolvePaymentLinkNavigationTarget,
   resolvePaymentPresentationMode,
@@ -22,6 +23,7 @@ import {
   shouldAutoOpenPaymentLink,
   type PaymentResetReason,
 } from '../utils/paymentResumePolicy'
+import { resolveMoinEmbedOrigin } from '../templates/needtoken/lib/moinCashEmbedProtocol'
 import QRCode from 'qrcode'
 import { type PageAlert } from '../utils/alerts'
 import { loadGuestOrderAuth, saveGuestOrderAuth } from '../utils/guestOrderAuth'
@@ -46,6 +48,7 @@ export function usePayment() {
   const copied = ref(false)
   const walletAddressCopied = ref(false)
   const capturing = ref(false)
+  const moinCashVerifying = ref(false)
   const redirecting = ref(false)
   const redirected = ref(false)
   const openedPayWindow = ref(false)
@@ -57,6 +60,7 @@ export function usePayment() {
   })
   const guestAuthError = ref('')
   const pollTimer = ref<number | null>(null)
+  const fastPollRemaining = ref(0)
   const countdownTimer = ref<number | null>(null)
   const now = ref(appStore.getServerTime())
   const copiedTimer = ref<number | null>(null)
@@ -191,6 +195,9 @@ export function usePayment() {
 
   const interactionMode = computed(() => String(paymentResult.value?.interaction_mode || '').trim().toLowerCase())
   const paymentPresentationMode = computed(() => resolvePaymentPresentationMode(interactionMode.value))
+  const showMoinCashEmbed = computed(() => isEmbeddedCheckoutPayment(paymentResult.value))
+  const moinCashClientSecret = computed(() => String(paymentResult.value?.client_secret || '').trim())
+  const moinCashEmbedOrigin = computed(() => resolveMoinEmbedOrigin(paymentResult.value?.embed_origin, payLink.value))
 
   const interactionLabel = computed(() => {
     const mode = interactionMode.value
@@ -200,9 +207,17 @@ export function usePayment() {
     return mode
   })
 
-  const paymentResultTitle = computed(() => t(resolvePaymentResultTitleKey(interactionMode.value)))
+  const paymentResultTitle = computed(() => (
+    showMoinCashEmbed.value
+      ? t('payment.moincashEmbed.pageTitle')
+      : t(resolvePaymentResultTitleKey(interactionMode.value))
+  ))
   const paymentGuideTitle = computed(() => paymentPresentationMode.value === 'redirect' ? t('payment.redirectTitle') : t('payment.qrTitle'))
-  const paymentGuideTip = computed(() => paymentPresentationMode.value === 'redirect' ? t('payment.redirectTip') : t('payment.qrTip'))
+  const paymentGuideTip = computed(() => (
+    showMoinCashEmbed.value
+      ? t('payment.moincashEmbed.pageTip')
+      : (paymentPresentationMode.value === 'redirect' ? t('payment.redirectTip') : t('payment.qrTip'))
+  ))
 
   const showPayLink = computed(() => {
     return paymentPresentationMode.value === 'redirect' || Boolean(payLink.value)
@@ -709,15 +724,26 @@ export function usePayment() {
     }
   }
 
-  const startPolling = () => {
-    if (pollTimer.value) return
+  const startPolling = (intervalMs = 5000) => {
+    if (pollTimer.value && intervalMs === 5000) return
+    if (pollTimer.value) {
+      window.clearInterval(pollTimer.value)
+      pollTimer.value = null
+    }
     pollTimer.value = window.setInterval(async () => {
+      if (fastPollRemaining.value > 0) {
+        fastPollRemaining.value -= 1
+        if (fastPollRemaining.value === 0) {
+          startPolling(5000)
+        }
+      }
       await captureCurrentPayment({ silent: true })
       await debouncedLoadOrder({ silent: true })
-    }, 5000)
+    }, intervalMs)
   }
 
   const stopPolling = () => {
+    fastPollRemaining.value = 0
     if (!pollTimer.value) return
     window.clearInterval(pollTimer.value)
     pollTimer.value = null
@@ -800,7 +826,7 @@ export function usePayment() {
         response = await paymentAPI.latest({ order_no: orderNoResolved.value })
       }
       const data = response.data.data
-      if (data && (data.pay_url || data.qr_code)) {
+      if (data && (data.pay_url || data.qr_code || data.client_secret)) {
         cachedPayment.value = data
         paymentResult.value = data
         selectedChannelId.value = data.channel_id || null
@@ -935,20 +961,23 @@ export function usePayment() {
     }
   }
 
-  const captureMoinCashIfNeeded = async () => {
+  const captureMoinCashNow = async (options?: { silent?: boolean }) => {
     if (capturing.value) return
     const paymentID = currentPaymentID()
     if (!paymentID) return
     if (paymentProviderType.value !== 'moincash') return
-    if (!isMoinCashReturn.value) return
     if (!orderNoResolved.value || !order.value || order.value.status !== 'pending_payment') return
 
     capturing.value = true
-    error.value = ''
+    if (!options?.silent) {
+      error.value = ''
+    }
     try {
       if (isGuest.value) {
         if (!hasGuestAuth.value) {
-          guestAuthError.value = t('payment.guestAuthRequired')
+          if (!options?.silent) {
+            guestAuthError.value = t('payment.guestAuthRequired')
+          }
           return
         }
         await guestOrderAPI.capturePayment(paymentID, {
@@ -960,9 +989,27 @@ export function usePayment() {
       }
       await debouncedLoadOrder({ silent: true })
     } catch (err: any) {
-      error.value = resolvePaymentCreateErrorMessage(err?.message) || t('payment.captureFailed')
+      if (!options?.silent) {
+        error.value = resolvePaymentCreateErrorMessage(err?.message) || t('payment.captureFailed')
+      }
     } finally {
       capturing.value = false
+    }
+  }
+
+  const captureMoinCashIfNeeded = async () => {
+    if (!isMoinCashReturn.value) return
+    await captureMoinCashNow()
+  }
+
+  const handleMoinCashEmbeddedPaid = async () => {
+    moinCashVerifying.value = true
+    error.value = ''
+    await captureMoinCashNow({ silent: true })
+    await loadOrder({ silent: true })
+    if (order.value?.status === 'pending_payment') {
+      fastPollRemaining.value = 20
+      startPolling(1500)
     }
   }
 
@@ -1165,6 +1212,7 @@ export function usePayment() {
       debouncedLoadOrder.cancel()
     }
     paymentResult.value = null
+    moinCashVerifying.value = false
     error.value = ''
     openedPayWindow.value = false
     resetRedirectState()
@@ -1322,6 +1370,7 @@ export function usePayment() {
       }
       stopPolling()
       stopCountdown()
+      moinCashVerifying.value = false
       if (shouldRedirect(status)) {
         redirectToOrderDetail()
       }
@@ -1418,6 +1467,9 @@ export function usePayment() {
 
   const handleRefresh = async () => {
     await captureCurrentPayment()
+    if (paymentProviderType.value === 'moincash') {
+      await captureMoinCashNow({ silent: false })
+    }
     await Promise.all([
       debouncedLoadOrder(),
       loadWallet(),
@@ -1458,6 +1510,10 @@ export function usePayment() {
     paymentGuideTitle,
     paymentGuideTip,
     showPayLink,
+    showMoinCashEmbed,
+    moinCashClientSecret,
+    moinCashEmbedOrigin,
+    moinCashVerifying,
     showTelegramPayHint,
     payLinkOpenedTip,
     // crypto / qr
@@ -1505,6 +1561,7 @@ export function usePayment() {
     handleCopyPayLink,
     handleCopyWalletAddress,
     handleOpenPayLink,
+    handleMoinCashEmbeddedPaid,
     restoreCachedPayment,
     handleChangePaymentMethod,
     handlePayment,
