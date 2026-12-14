@@ -1,354 +1,539 @@
 <template>
-  <div class="nt-purchase-page" :class="{ 'is-inline-checkout': inlineCheckout }">
-    <div v-if="loading" class="purchase-loading" role="status" :aria-label="t('needtoken.common.loading')">
-      <div class="purchase-skeleton title-skeleton"></div>
-      <div class="purchase-skeleton panel-skeleton"></div>
+  <div class="nt-offer-page" data-offer-onescreen>
+    <div v-if="loading" class="nt-offer-loading" role="status" :aria-label="t('needtoken.common.loading')">
+      <div class="nt-offer-skeleton nt-offer-skeleton--back" />
+      <div class="nt-offer-skeleton nt-offer-skeleton--card" />
     </div>
 
     <template v-else-if="product">
-      <div class="purchase-hero-bar">
-        <div class="purchase-topline">
-          <button v-if="inlineCheckout" type="button" class="purchase-back" data-purchase-back :disabled="inlineSubmitting || inlineOrderCreated" @click="backToSelection"><ArrowLeft :size="15" aria-hidden="true" />{{ t('needtoken.purchaseFlow.backToPlans') }}</button>
-          <RouterLink v-else :to="backToListTo" class="purchase-back"><ArrowLeft :size="15" aria-hidden="true" />{{ t('productDetail.backToProducts') }}</RouterLink>
-
-          <ol class="purchase-steps" :aria-label="t('needtoken.purchaseServices.stepsLabel')">
-            <li :class="{ current: !inlineCheckout, done: inlineCheckout }" :aria-current="!inlineCheckout ? 'step' : undefined">
-              <span class="step-badge" aria-hidden="true"><Check v-if="inlineCheckout" :size="11" /><template v-else>1</template></span>
-              <span class="step-text">{{ t('needtoken.purchaseServices.stepChoose') }}</span>
-            </li>
-            <li class="step-connector" :class="{ active: inlineCheckout }" aria-hidden="true" />
-            <li :class="{ current: inlineCheckout }" :aria-current="inlineCheckout ? 'step' : undefined">
-              <span class="step-badge" aria-hidden="true">2</span>
-              <span class="step-text">{{ t('needtoken.purchaseCompact.stepPayShort') }}</span>
-            </li>
-            <li class="step-connector" aria-hidden="true" />
-            <li>
-              <span class="step-badge" aria-hidden="true">3</span>
-              <span class="step-text">{{ t('needtoken.purchaseCompact.stepDeliveryShort') }}</span>
-            </li>
-          </ol>
-        </div>
-
-        <header class="purchase-heading">
-          <img v-if="images[0]" class="purchase-product-image" :src="images[0]" :alt="getLocalizedText(product.title)" />
-          <div class="purchase-heading-copy">
-            <div class="purchase-title-row">
-              <h1>{{ selectedTitle }}</h1>
-              <span class="purchase-category-pill">{{ categoryName || t('needtoken.purchaseServices.eyebrow') }}</span>
-            </div>
-            <p v-if="descriptionSlots.headerSubtitle" class="purchase-intro" :title="descriptionSlots.headerSubtitle">{{ descriptionSlots.headerSubtitle }}</p>
-          </div>
-        </header>
+      <!-- 顶部极简返回栏 -->
+      <div class="nt-offer-topbar">
+        <RouterLink :to="backToListTo" class="nt-offer-back">
+          <ArrowLeft :size="15" aria-hidden="true" />
+          <span>{{ t('needtoken.offerPage.backToCatalog') }}</span>
+        </RouterLink>
       </div>
 
-      <Transition :name="stepTransitionName">
-        <div v-show="!inlineCheckout" class="purchase-grid">
-          <section class="purchase-main">
-            <div class="purchase-section-head">
-              <h2>{{ t('needtoken.purchaseServices.selectPlan') }}</h2>
-              <div class="purchase-display-controls"><DisplayCurrencySelector compact /><span class="purchase-count">{{ t('needtoken.purchaseServices.optionCount', { count: activeSkus.length }) }}</span></div>
-            </div>
+      <!-- 居中统一宽体圆角一体大卡（桌面左 62% 商品详情与流程 + 右 38% 一体化即时结账） -->
+      <div class="nt-offer-shell" data-offer-card>
+        <span class="nt-offer-shell-sheen" aria-hidden="true" />
 
-            <p v-if="requestedSkuInvalid" class="purchase-message warning" role="alert"><Info :size="16" aria-hidden="true" />{{ t('needtoken.purchaseServices.expiredSelection') }}</p>
-
-            <div id="purchase-plan-options" class="purchase-options" tabindex="-1" role="group" :aria-label="t('productDetail.skuTitle')">
-              <button
-                v-for="sku in activeSkus"
-                :key="sku.id"
-                type="button"
-                class="purchase-option"
-                :class="{ selected: normalizeSkuId(sku.id) === selectedSkuId, unavailable: !isOptionPurchasable(sku) }"
-                :aria-pressed="normalizeSkuId(sku.id) === selectedSkuId"
-                @click="selectSku(sku)"
-              >
-                <div class="option-top"><span :title="skuDisplayText(sku)">{{ skuDisplayText(sku) }}</span><span class="option-check"><Check v-if="normalizeSkuId(sku.id) === selectedSkuId" :size="12" aria-hidden="true" /></span></div>
-                <div class="option-price" :class="{ unconfirmed: !isKnownPurchasePrice(skuCatalogPrice(sku)) }">{{ isKnownPurchasePrice(skuCatalogPrice(sku)) ? formatDisplayPrice(skuCatalogPrice(sku)) : t('needtoken.purchaseServices.priceUnavailable') }}</div>
-                <div v-if="hasSkuPromotionPrice(sku) && isKnownPurchasePrice(sku.price_amount)" class="option-original">{{ formatDisplayPrice(sku.price_amount) }}</div>
-                <div class="option-stock">{{ optionStockText(sku) }}</div>
-              </button>
-            </div>
-            <p v-if="!activeSkus.length" class="purchase-message" role="status">{{ t('productDetail.stockUnavailable') }}</p>
-
-            <section v-if="selectedSku && selectedPresentation.features.length" class="purchase-highlights" aria-live="polite" aria-atomic="true">
-              <div class="highlights-head">{{ t('needtoken.purchaseCompact.highlightsTitle') }}</div>
-              <ul class="purchase-variant-features">
-                <li v-for="(feature, index) in selectedPresentation.features" :key="index"><Check :size="13" aria-hidden="true" /><span>{{ feature }}</span></li>
-              </ul>
-            </section>
-
-            <div v-if="hasPromotionRules(product)" class="purchase-promotion">
-              <h3>{{ t('products.promotionRulesTitle') }}</h3>
-              <ul><li v-for="rule in getPromotionRules(product)" :key="rule.id">{{ formatPromotionRule(rule) }}</li></ul>
-            </div>
-
-            <div v-if="selectedSkuWholesaleRules.length" class="purchase-promotion">
-              <h3>{{ t('products.wholesaleTag') }}</h3>
-              <ul><li v-for="(tier, index) in selectedSkuWholesaleRules" :key="index">{{ formatWholesaleTier(tier) }}</li></ul>
-            </div>
-
-            <section class="purchase-fulfillment-strip" :aria-label="t('needtoken.purchaseCompact.fulfillmentPreviewTitle')">
-              <span class="fulfillment-strip-label"><ShieldCheck :size="14" aria-hidden="true" />{{ t('needtoken.purchaseCompact.fulfillmentPreviewTitle') }}</span>
-              <ol class="fulfillment-strip-steps">
-                <li v-for="(stepText, idx) in fulfillmentPreviewSteps" :key="idx">
-                  <span class="fulfillment-step-num">{{ idx + 1 }}</span>
-                  <span>{{ stepText }}</span>
-                  <ChevronRight v-if="idx < fulfillmentPreviewSteps.length - 1" :size="13" class="fulfillment-step-arrow" aria-hidden="true" />
-                </li>
-              </ol>
-            </section>
-
-            <details class="purchase-collapsible">
-              <summary>
-                <span>{{ t('needtoken.purchaseCompact.detailsToggle') }}</span>
-                <ChevronRight :size="16" aria-hidden="true" />
-              </summary>
-              <div class="purchase-collapsible-body">
-                <section class="purchase-guidance">
-                  <h3><ShieldCheck :size="15" aria-hidden="true" />{{ t('needtoken.purchaseServices.beforeOrder') }}</h3>
-                  <p>{{ t('needtoken.purchaseServices.orderHint') }}</p>
-                  <p v-if="product.fulfillment_type === 'upstream'">{{ t('needtoken.purchaseServices.serviceHint') }}</p>
-                  <p v-else-if="product.fulfillment_type === 'auto'">{{ t('needtoken.purchaseServices.digitalHint') }}</p>
-                  <div class="guidance-links"><RouterLink to="/notice">{{ t('needtoken.purchaseServices.notices') }}<ArrowUpRight :size="13" aria-hidden="true" /></RouterLink><RouterLink to="/terms">{{ t('footer.terms') }}<ArrowUpRight :size="13" aria-hidden="true" /></RouterLink></div>
-                </section>
-
-                <section v-if="getLocalizedText(product.content)" class="purchase-content">
-                  <h3>{{ t('needtoken.purchaseServices.productInfo') }}</h3>
-                  <div class="prose dark:prose-invert max-w-none theme-prose" v-html="processHtmlForDisplay(getLocalizedText(product.content))"></div>
-                </section>
-
-                <section class="purchase-related">
-                  <div class="purchase-resources">
-                    <section class="resource-group">
-                      <div class="resource-heading"><h3>{{ t('productDetail.relatedPosts') }}</h3><RouterLink to="/blog">{{ t('needtoken.purchaseServices.allGuides') }}<ArrowUpRight :size="13" aria-hidden="true" /></RouterLink></div>
-                      <p v-if="!relatedPosts.length" class="resource-state" role="status">{{ t('needtoken.purchaseServices.noProductGuides') }}</p>
-                      <div v-else class="related-grid"><RouterLink v-for="post in relatedPosts" :key="post.id" :to="`/blog/${post.slug}`" class="related-card">
-                        <img v-if="post.thumbnail" :src="getImageUrl(post.thumbnail)" :alt="getLocalizedText(post.title)" loading="lazy" />
-                        <div><h4>{{ getLocalizedText(post.title) }}<ArrowUpRight :size="14" aria-hidden="true" /></h4><p v-if="post.summary">{{ getLocalizedText(post.summary) }}</p><time v-if="post.published_at">{{ formatRelatedPostDate(post.published_at) }}</time></div>
-                      </RouterLink></div>
-                    </section>
-                    <section class="resource-group notice-group">
-                      <div class="resource-heading"><h3><Bell :size="14" aria-hidden="true" />{{ t('needtoken.purchaseServices.siteNotices') }}</h3><RouterLink to="/notice">{{ t('needtoken.purchaseServices.allNotices') }}<ArrowUpRight :size="13" aria-hidden="true" /></RouterLink></div>
-                      <p v-if="siteNoticeState === 'idle' || siteNoticeState === 'loading'" class="resource-state" role="status">{{ t('needtoken.common.loading') }}</p>
-                      <div v-else-if="siteNoticeState === 'error'" class="resource-state notice-error" role="status"><p>{{ t('needtoken.purchaseServices.noticeLoadFailed') }}</p><button type="button" @click="loadSiteNotices"><RotateCw :size="12" aria-hidden="true" />{{ t('errorBoundary.retry') }}</button></div>
-                      <p v-else-if="!siteNotices.length" class="resource-state" role="status">{{ t('needtoken.purchaseServices.noSiteNotices') }}</p>
-                      <div v-else class="notice-list"><RouterLink v-for="post in siteNotices" :key="post.id" :to="`/blog/${post.slug}`" class="notice-card">
-                        <div><h4>{{ getLocalizedText(post.title) || t('nav.notice') }}</h4><p v-if="post.summary">{{ getLocalizedText(post.summary) }}</p><time v-if="post.published_at">{{ formatRelatedPostDate(post.published_at) }}</time></div><ArrowUpRight :size="14" aria-hidden="true" />
-                      </RouterLink></div>
-                    </section>
-                  </div>
-                </section>
-              </div>
-            </details>
-          </section>
-
-          <aside class="purchase-summary">
-            <div class="summary-head">
-              <div class="summary-label">{{ t('needtoken.purchaseServices.orderSummary') }}</div>
-              <span v-if="showSelectedSkuMemberBadge" class="summary-badge">{{ t('products.memberPriceTag') }}</span>
-            </div>
-            <p class="summary-option">{{ selectedSku ? skuDisplayText(selectedSku) : t('productDetail.skuRequired') }}</p>
-
-            <div class="summary-price-block">
-              <div class="summary-price" :class="{ unconfirmed: !selectedSku || !isKnownPurchasePrice(currentUnitPrice) }">
-                <span :key="`${selectedSkuId}-${currentUnitPrice ?? ''}`" class="summary-price-value">{{ !selectedSku ? t('productDetail.skuRequired') : isKnownPurchasePrice(currentUnitPrice) ? formatDisplayPrice(currentUnitPrice) : t('needtoken.purchaseServices.priceUnavailable') }}</span>
-                <span class="summary-price-unit">{{ selectedPresentation.priceSuffix || t('needtoken.purchaseServices.unitPrice') }}</span>
-              </div>
-              <div v-if="hasSelectedDiscount" class="summary-original">{{ formatDisplayPrice(selectedSku?.price_amount) }}</div>
-              <div v-if="(isConverted && selectedSku && isKnownPurchasePrice(currentUnitPrice)) || officialReference" class="summary-references">
-                <span v-if="isConverted && selectedSku && isKnownPurchasePrice(currentUnitPrice)">{{ t('needtoken.variants.settlementPrice', { price: formatSettlement(currentUnitPrice) }) }}</span>
-                <span v-if="officialReference">{{ t('needtoken.variants.officialReference', { price: officialReference }) }}</span>
-              </div>
-            </div>
-
-            <div class="quantity-row">
-              <div>
-                <label for="nt-purchase-quantity">{{ t('productDetail.quantity') }}</label>
-                <p class="summary-stock">{{ selectedSku ? optionStockText(selectedSku) : t('productDetail.skuRequired') }}</p>
-              </div>
-              <div class="quantity-control">
-                <button type="button" :aria-label="t('needtoken.purchaseServices.decreaseQuantity')" :disabled="quantity <= quantityEffectiveMin" @click="quantity = Math.max(quantityEffectiveMin, quantity - 1)"><Minus :size="14" aria-hidden="true" /></button>
-                <input id="nt-purchase-quantity" type="text" inputmode="numeric" :value="quantity" @change="handleQuantityInput($event)" @keydown.enter.prevent="($event.target as HTMLInputElement)?.blur()" />
-                <button type="button" :aria-label="t('needtoken.purchaseServices.increaseQuantity')" :disabled="quantityEffectiveLimit !== null && quantity >= quantityEffectiveLimit" @click="quantity += 1"><Plus :size="14" aria-hidden="true" /></button>
-              </div>
-            </div>
-
-            <InvoiceRequestEditor v-if="!inlineCheckout" />
-
-            <p v-if="cannotPurchaseReason" class="purchase-message warning" role="alert">{{ cannotPurchaseReason }}</p>
-            <p v-if="purchaseWarning" class="purchase-message warning" role="alert">{{ purchaseWarning }}</p>
-
-            <button type="button" class="purchase-primary nt-button-purchase" :disabled="!requiresLogin && !canOrder" @click="submitPurchase">
-              {{ requiresLogin ? t('productDetail.loginToBuy') : t('needtoken.purchaseCompact.confirmAndCheckout') }}<ArrowRight :size="16" aria-hidden="true" />
-            </button>
-            <div class="summary-secure"><LockKeyhole :size="12" aria-hidden="true" />{{ t('needtoken.purchaseServices.secureOrder') }}</div>
-          </aside>
-        </div>
-      </Transition>
-
-      <Transition :name="stepTransitionName">
-        <div v-if="checkoutReady" v-show="inlineCheckout" ref="inlineRegion" class="inline-checkout" tabindex="-1" :aria-label="t('needtoken.purchaseServices.stepPay')">
-          <CheckoutPanel embedded :active="inlineCheckout" @pending-change="inlineSubmitting = $event" @order-created="inlineOrderCreated = $event">
-            <template #details>
-              <div class="inline-plan-review">
-                <span class="inline-plan-summary">{{ t('needtoken.purchaseCompact.selectedPlanSummary', { plan: selectedSku ? skuDisplayText(selectedSku) : selectedTitle, count: quantity }) }}</span>
-                <button type="button" data-purchase-edit :disabled="inlineSubmitting || inlineOrderCreated" @click="backToSelection"><ArrowLeft :size="13" aria-hidden="true" />{{ t('needtoken.purchaseFlow.changePlan') }}</button>
-              </div>
-
-              <section class="purchase-fulfillment-strip is-checkout" :aria-label="t('needtoken.purchaseCompact.fulfillmentPreviewTitle')">
-                <span class="fulfillment-strip-label"><ShieldCheck :size="14" aria-hidden="true" />{{ t('needtoken.purchaseCompact.fulfillmentPreviewTitle') }}</span>
-                <ol class="fulfillment-strip-steps">
-                  <li v-for="(stepText, idx) in fulfillmentPreviewSteps" :key="idx">
-                    <span class="fulfillment-step-num">{{ idx + 1 }}</span>
-                    <span>{{ stepText }}</span>
-                    <ChevronRight v-if="idx < fulfillmentPreviewSteps.length - 1" :size="13" class="fulfillment-step-arrow" aria-hidden="true" />
-                  </li>
-                </ol>
-              </section>
-
-              <ul v-if="selectedPresentation.features.length" class="purchase-variant-features is-inline">
-                <li v-for="(feature, index) in selectedPresentation.features" :key="index"><Check :size="13" aria-hidden="true" /><span>{{ feature }}</span></li>
-              </ul>
-
-              <details class="purchase-collapsible inline-product-content">
-                <summary><span>{{ t('needtoken.purchaseCompact.checkoutDetailsToggle') }}</span><ChevronRight :size="16" aria-hidden="true" /></summary>
-                <div class="purchase-collapsible-body">
-                  <section class="purchase-guidance">
-                    <h3><ShieldCheck :size="15" aria-hidden="true" />{{ t('needtoken.purchaseServices.beforeOrder') }}</h3>
-                    <p>{{ t('needtoken.purchaseServices.orderHint') }}</p>
-                    <p v-if="product.fulfillment_type === 'upstream'">{{ t('needtoken.purchaseServices.serviceHint') }}</p>
-                    <p v-else-if="product.fulfillment_type === 'auto'">{{ t('needtoken.purchaseServices.digitalHint') }}</p>
-                    <div class="guidance-links"><RouterLink to="/notice">{{ t('needtoken.purchaseServices.notices') }}<ArrowUpRight :size="13" aria-hidden="true" /></RouterLink><RouterLink to="/terms">{{ t('footer.terms') }}<ArrowUpRight :size="13" aria-hidden="true" /></RouterLink></div>
-                  </section>
-                  <div v-if="getLocalizedText(product.content)" class="purchase-content">
-                    <div class="prose dark:prose-invert max-w-none theme-prose" v-html="processHtmlForDisplay(getLocalizedText(product.content))"></div>
-                  </div>
-                </div>
-              </details>
-            </template>
-          </CheckoutPanel>
-        </div>
-      </Transition>
-
-      <Teleport to="body">
-        <div v-if="!inlineCheckout" class="nt-purchase-mobile-bar" data-purchase-mobile-bar :aria-label="t('needtoken.purchaseServices.orderSummary')">
-          <div class="nt-mobile-purchase-info">
-            <strong>{{ !selectedSku ? t('productDetail.skuRequired') : isKnownPurchasePrice(currentUnitPrice) ? formatDisplayPrice(currentUnitPrice) : t('needtoken.purchaseServices.priceUnavailable') }}</strong>
-            <span v-if="selectedSku">{{ skuDisplayText(selectedSku) }} × {{ quantity }}</span>
+        <!-- 移动端精简顶部标题条（仅 <=960px 呈现，使标题→结账区→详情流程自然连贯） -->
+        <header class="nt-offer-mobile-header">
+          <div class="nt-offer-title-row">
+            <span class="nt-offer-brand-mark" aria-hidden="true">
+              <ProductBrandMark :brand="brand" />
+            </span>
+            <h2 class="nt-offer-title nt-offer-title--mobile">
+              {{ titleParts.before }}<span v-if="titleParts.tier" class="nt-offer-tier" :data-tier="titleParts.plan">{{ titleParts.tier }}</span>{{ titleParts.after }}
+            </h2>
           </div>
-          <button type="button" class="nt-mobile-purchase-action nt-button-purchase" :disabled="!requiresLogin && !canOrder" @click="submitPurchase">
-            {{ requiresLogin ? t('productDetail.loginToBuy') : t('needtoken.purchaseCompact.confirmAndCheckout') }}<ArrowRight :size="15" aria-hidden="true" />
-          </button>
-        </div>
-      </Teleport>
+          <div class="nt-offer-meta-row">
+            <span class="nt-offer-meta-primary">{{ metaSummaryText }}</span>
+            <span v-if="officialChipText" class="nt-offer-official-chip">
+              {{ t('needtoken.homeLibrary.officialChip', { price: officialChipText }) }}
+            </span>
+            <span class="nt-offer-stock-badge" :class="`is-${stockBadge.state}`">
+              <CheckCircle2 v-if="stockBadge.state === 'available'" :size="13" aria-hidden="true" />
+              <AlertCircle v-else-if="stockBadge.state === 'low'" :size="13" aria-hidden="true" />
+              <XCircle v-else :size="13" aria-hidden="true" />
+              <span>{{ stockBadgeText }}</span>
+            </span>
+          </div>
+        </header>
+
+        <!-- 左侧：标题氛围舞台 + 多规格 Chip（>4 规格时）+ 键值表 + 信任保障条 + 3 步流光流程胶囊 -->
+        <section class="nt-offer-detail" :aria-label="t('needtoken.purchaseServices.productInfo')">
+          <!-- 顶部标题 + 元信息胶囊 + 右上点阵微光 & 原创 PlanArtwork 舞台 -->
+          <header class="nt-offer-hero">
+            <div class="nt-offer-hero-copy">
+              <div class="nt-offer-title-row">
+                <span class="nt-offer-brand-mark" aria-hidden="true">
+                  <ProductBrandMark :brand="brand" />
+                </span>
+                <h1 class="nt-offer-title">
+                  {{ titleParts.before }}<span v-if="titleParts.tier" class="nt-offer-tier" :data-tier="titleParts.plan">{{ titleParts.tier }}</span>{{ titleParts.after }}
+                </h1>
+              </div>
+
+              <div class="nt-offer-meta-row">
+                <span class="nt-offer-meta-primary">{{ metaSummaryText }}</span>
+                <span v-if="officialChipText" class="nt-offer-official-chip">
+                  {{ t('needtoken.homeLibrary.officialChip', { price: officialChipText }) }}
+                </span>
+                <span class="nt-offer-stock-badge" :class="`is-${stockBadge.state}`">
+                  <CheckCircle2 v-if="stockBadge.state === 'available'" :size="13" aria-hidden="true" />
+                  <AlertCircle v-else-if="stockBadge.state === 'low'" :size="13" aria-hidden="true" />
+                  <XCircle v-else :size="13" aria-hidden="true" />
+                  <span>{{ stockBadgeText }}</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="nt-offer-stage" aria-hidden="true">
+              <span class="nt-offer-stage-dots" />
+              <span class="nt-offer-stage-glow" />
+              <div class="nt-offer-stage-art">
+                <img
+                  v-if="brand === 'unknown' && images[0] && !imageFailed"
+                  :src="images[0]"
+                  alt=""
+                  class="nt-offer-stage-img"
+                  @error="imageFailed = true"
+                />
+                <PlanArtwork v-else :plan="plan" :brand="brand" />
+              </div>
+            </div>
+          </header>
+
+          <!-- 失效 SKU 提示 -->
+          <p v-if="requestedSkuInvalid" class="nt-offer-warning-banner" role="alert">
+            <Info :size="15" aria-hidden="true" />
+            <span>{{ t('needtoken.purchaseServices.expiredSelection') }}</span>
+          </p>
+
+          <!-- >4 规格或二维轴时，在左侧标题下方呈现极紧凑规格 Chip 栏 -->
+          <div v-if="skuLayoutMode === 'left_chips' && activeSkus.length > 1" class="nt-offer-left-skus" role="group" :aria-label="t('productDetail.skuTitle')">
+            <button
+              v-for="sku in activeSkus"
+              :key="sku.id"
+              type="button"
+              class="nt-offer-sku-chip"
+              :class="{ 'is-selected': normalizeSkuId(sku.id) === selectedSkuId, 'is-unavailable': !isOptionPurchasable(sku) }"
+              :disabled="checkoutLocked"
+              :aria-pressed="normalizeSkuId(sku.id) === selectedSkuId"
+              @click="selectSku(sku)"
+            >
+              <span>{{ skuDisplayText(sku) }}</span>
+              <small v-if="isKnownPurchasePrice(skuCatalogPrice(sku))">{{ formatCompactPrice(skuCatalogPrice(sku)) }}</small>
+            </button>
+          </div>
+
+          <!-- 左标签右要点：3 组高密度结构化键值表 -->
+          <dl class="nt-offer-specs" data-offer-specs>
+            <!-- 行 1：套餐权益 -->
+            <div class="nt-offer-spec-row">
+              <dt>{{ t('needtoken.offerPage.labels.benefits') }}</dt>
+              <dd>
+                <ul class="nt-offer-bullet-list">
+                  <li v-for="(item, idx) in benefitBullets" :key="`b-${idx}`">
+                    <Sparkles :size="14" class="nt-offer-bullet-icon is-accent" aria-hidden="true" />
+                    <span>{{ item }}</span>
+                  </li>
+                  <li v-if="extraBenefitCount > 0 || descriptionSplit.truncated" class="nt-offer-bullet-more">
+                    <button type="button" class="nt-offer-inline-trigger" @click="detailsModalOpen = true">
+                      <span>{{ t('needtoken.offerPage.viewMoreBenefits') }}</span>
+                      <ArrowUpRight :size="12" aria-hidden="true" />
+                    </button>
+                  </li>
+                </ul>
+              </dd>
+            </div>
+
+            <!-- 行 2：买家须知 -->
+            <div class="nt-offer-spec-row">
+              <dt>{{ t('needtoken.offerPage.labels.notices') }}</dt>
+              <dd>
+                <ul class="nt-offer-bullet-list">
+                  <li v-for="notice in offerNotices" :key="notice.key">
+                    <Info v-if="notice.icon === 'info'" :size="14" class="nt-offer-bullet-icon is-warn" aria-hidden="true" />
+                    <CheckCircle2 v-else-if="notice.icon === 'check'" :size="14" class="nt-offer-bullet-icon is-accent" aria-hidden="true" />
+                    <Wrench v-else :size="14" class="nt-offer-bullet-icon is-muted" aria-hidden="true" />
+                    <span class="nt-offer-notice-copy">
+                      <span>{{ t(notice.key) }}</span>
+                      <template v-if="notice.links?.length">
+                        <RouterLink
+                          v-for="tool in notice.links"
+                          :key="tool.to"
+                          :to="tool.to"
+                          class="nt-offer-tool-chip"
+                        >
+                          <span>{{ t(tool.labelKey) }}</span>
+                          <ArrowUpRight :size="11" aria-hidden="true" />
+                        </RouterLink>
+                      </template>
+                    </span>
+                  </li>
+                </ul>
+              </dd>
+            </div>
+
+            <!-- 行 3：售后条款 -->
+            <div class="nt-offer-spec-row">
+              <dt>{{ t('needtoken.offerPage.labels.afterSales') }}</dt>
+              <dd>
+                <ul class="nt-offer-bullet-list">
+                  <li v-for="afterKey in offerAfterSales.keys" :key="afterKey">
+                    <ShieldCheck :size="14" class="nt-offer-bullet-icon is-warn" aria-hidden="true" />
+                    <span>{{ t(afterKey) }}</span>
+                  </li>
+                </ul>
+                <p v-if="offerAfterSales.showBrandSignature" class="nt-offer-signature">
+                  <span class="nt-offer-signature-dash" aria-hidden="true">—</span>
+                  <span>{{ t('needtoken.offerPage.brandSignature') }}</span>
+                  <Sparkles :size="13" class="nt-offer-signature-icon" aria-hidden="true" />
+                </p>
+              </dd>
+            </div>
+          </dl>
+
+          <!-- 底部 3 项横向信任保障条 -->
+          <div class="nt-offer-trust-bar" data-offer-trust-bar>
+            <RouterLink to="/terms" class="nt-offer-trust-item">
+              <ShieldCheck :size="15" class="nt-offer-trust-icon" aria-hidden="true" />
+              <strong>{{ t('needtoken.offerPage.trust.warrantyTitle') }}</strong>
+              <span>{{ t('needtoken.offerPage.trust.warrantySub') }}</span>
+            </RouterLink>
+
+            <button
+              type="button"
+              class="nt-offer-trust-item is-interactive"
+              :class="{ 'is-filled': Boolean(invoiceStore.request) }"
+              data-offer-invoice-trigger
+              :disabled="checkoutLocked"
+              @click="invoiceStore.openEditor()"
+            >
+              <CheckCircle2 v-if="invoiceStore.request" :size="15" class="nt-offer-trust-icon" aria-hidden="true" />
+              <ReceiptText v-else :size="15" class="nt-offer-trust-icon" aria-hidden="true" />
+              <strong>{{ invoiceStore.request ? t('needtoken.offerPage.trust.invoiceFilled') : t('needtoken.offerPage.trust.invoiceTitle') }}</strong>
+              <span class="nt-offer-trust-sub" :title="invoiceStore.request?.title || undefined">
+                {{ invoiceStore.request ? invoiceStore.request.title : t('needtoken.offerPage.trust.invoiceSub') }}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              class="nt-offer-trust-item is-interactive"
+              data-offer-support-trigger
+              @click="openSupport"
+            >
+              <MessageCircle :size="15" class="nt-offer-trust-icon" aria-hidden="true" />
+              <strong>{{ t('needtoken.offerPage.trust.supportTitle') }}</strong>
+              <span>{{ t('needtoken.offerPage.trust.supportSub') }}</span>
+            </button>
+          </div>
+
+          <!-- 最下方独立圆角 3 步动效流程胶囊条 -->
+          <OfferFlowStrip :kind="fulfillmentPreviewKind" />
+        </section>
+
+        <!-- 右侧：一体化即时结账栏 -->
+        <OfferCheckoutPane
+          :selected-sku-id="selectedSkuId"
+          :active-skus="activeSkus"
+          :sku-layout-mode="skuLayoutMode"
+          :sku-display-text="skuDisplayText"
+          :is-option-purchasable="isOptionPurchasable"
+          :current-unit-price="currentUnitPrice"
+          :original-unit-price="selectedSku?.price_amount"
+          :has-selected-discount="hasSelectedDiscount"
+          :show-member-badge="showSelectedSkuMemberBadge"
+          :has-wholesale-active="hasSelectedSkuWholesalePrice"
+          :price-suffix="priceSuffixClean"
+          :quantity="quantity"
+          :quantity-effective-min="quantityEffectiveMin"
+          :quantity-effective-limit="quantityEffectiveLimit"
+          :requires-login="requiresLogin"
+          :can-order="canOrder"
+          :cannot-purchase-reason="cannotPurchaseReason"
+          :purchase-warning="purchaseWarning"
+          :login-redirect-target="loginRedirectTarget"
+          :fulfillment-kind="fulfillmentPreviewKind"
+          @select-sku="selectSku"
+          @update:quantity="quantity = $event"
+          @quantity-input="handleQuantityInput"
+          @open-support="openSupport"
+          @pending-change="inlineSubmitting = $event"
+          @order-created="inlineOrderCreated = $event"
+          @guest-email-change="checkoutGuestEmail = $event"
+        />
+      </div>
+
+      <!-- 大卡外下方极简一行「相关说明」链接条 -->
+      <nav class="nt-offer-footer-links" :aria-label="t('needtoken.offerPage.relatedBarLabel')">
+        <span class="nt-offer-footer-label">{{ t('needtoken.offerPage.relatedBarLabel') }}</span>
+        <RouterLink v-for="post in relatedPosts.slice(0, 3)" :key="post.id" :to="`/blog/${post.slug}`" class="nt-offer-footer-link">
+          {{ getLocalizedText(post.title) }}
+        </RouterLink>
+        <button v-if="hasRichDetails" type="button" class="nt-offer-footer-link is-emphasis" data-offer-rich-details-trigger @click="detailsModalOpen = true">
+          {{ t('needtoken.offerPage.fullProductDetails') }}
+        </button>
+        <RouterLink to="/blog" class="nt-offer-footer-link">{{ t('needtoken.purchaseServices.allGuides') }}</RouterLink>
+        <RouterLink to="/faq" class="nt-offer-footer-link">{{ t('needtoken.nav.faq') }}</RouterLink>
+        <RouterLink to="/notice" class="nt-offer-footer-link">{{ t('needtoken.purchaseServices.notices') }}</RouterLink>
+        <RouterLink to="/guest/orders" class="nt-offer-footer-link">{{ t('needtoken.catalogServices.orders') }}</RouterLink>
+      </nav>
+
+      <!-- Headless 发票弹窗（由左侧信任条「可开发票」直接唤起，零占右侧结账区高度） -->
+      <InvoiceRequestEditor headless :email="checkoutGuestEmail || userAuthStore.user?.email" :disabled="checkoutLocked" />
+
+      <!-- 完整商品富文本说明弹窗（安全收纳历史长图文与完整权益列表，不撑爆首屏大卡） -->
+      <DialogRoot v-model:open="detailsModalOpen">
+        <DialogPortal>
+          <DialogOverlay class="nt-offer-modal-overlay" />
+          <DialogContent class="nt-offer-modal-dialog">
+            <div class="nt-offer-modal-head">
+              <DialogTitle>{{ selectedTitle }} · {{ t('needtoken.purchaseServices.productInfo') }}</DialogTitle>
+              <DialogClose :aria-label="t('needtoken.offerPage.closeDetails')"><X :size="18" /></DialogClose>
+            </div>
+            <div class="nt-offer-modal-body">
+              <section v-if="selectedPresentation.features.length" class="nt-offer-modal-section">
+                <h3>{{ t('needtoken.offerPage.labels.benefits') }}</h3>
+                <ul class="nt-offer-modal-features">
+                  <li v-for="(feat, idx) in selectedPresentation.features" :key="idx">
+                    <Check :size="14" aria-hidden="true" />
+                    <span>{{ feat }}</span>
+                  </li>
+                </ul>
+              </section>
+              <section v-if="selectedDescription" class="nt-offer-modal-section">
+                <p class="nt-offer-modal-desc">{{ selectedDescription }}</p>
+              </section>
+              <section v-if="localizedRichContent" class="nt-offer-modal-section">
+                <div class="prose dark:prose-invert max-w-none theme-prose" v-html="processHtmlForDisplay(localizedRichContent)" />
+              </section>
+            </div>
+          </DialogContent>
+        </DialogPortal>
+      </DialogRoot>
     </template>
 
-    <div v-else class="purchase-empty" role="status"><CircleHelp :size="34" /><h1>{{ t('productDetail.notFound') }}</h1><button type="button" class="purchase-secondary" @click="loadProduct"><RotateCw :size="15" />{{ t('errorBoundary.retry') }}</button></div>
+    <div v-else class="nt-offer-empty" role="status">
+      <CircleHelp :size="34" />
+      <h1>{{ t('productDetail.notFound') }}</h1>
+      <button type="button" class="nt-offer-retry" @click="loadProduct">
+        <RotateCw :size="15" />
+        <span>{{ t('errorBoundary.retry') }}</span>
+      </button>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check, ChevronRight, CircleHelp, Info, LockKeyhole, Minus, Plus, RotateCw, ShieldCheck } from 'lucide-vue-next'
-import { postAPI } from '../../../api/product'
+import { DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowUpRight,
+  Check,
+  CheckCircle2,
+  CircleHelp,
+  Info,
+  MessageCircle,
+  ReceiptText,
+  RotateCw,
+  ShieldCheck,
+  Sparkles,
+  Wrench,
+  X,
+  XCircle,
+} from 'lucide-vue-next'
 import { useAppStore } from '../../../stores/app'
+import { useBuyNowStore } from '../../../stores/buyNow'
+import { useInvoiceRequestStore } from '../../../stores/invoiceRequest'
+import { useUserAuthStore } from '../../../stores/userAuth'
 import { useProductDetail } from '../../../composables/useProductDetail'
 import { usePageSeo } from '../../../composables/usePageSeo'
-import { getImageUrl } from '../../../utils/image'
 import { amountToCents } from '../../../utils/money'
 import { processHtmlForDisplay } from '../../../utils/content'
-import { isKnownPurchasePrice, resolveRequestedSku } from '../lib/purchaseSelection'
-import { formatServiceMoney } from '../lib/displayMoney'
-import { serviceDescriptionText } from '../lib/serviceCatalog'
-import { serviceSkuPresentation, serviceVariantLabel } from '../lib/serviceVariants'
-import { resolveFulfillmentPreviewKind, resolvePurchaseDescriptionSlots } from '../lib/purchaseFlowPresentation'
 import { useDisplayCurrency } from '../composables/useDisplayCurrency'
-import DisplayCurrencySelector from './DisplayCurrencySelector.vue'
+import { formatServiceMoney } from '../lib/displayMoney'
+import { homeCardBrand, homeCardPlan, homeCardPriceSuffix, homeCardTitle } from '../lib/homeCardPresentation'
+import {
+  resolveOfferAfterSales,
+  resolveOfferNotices,
+  resolveOfferSkuLayoutMode,
+  resolveOfferStockBadgeState,
+  splitDescriptionToBullets,
+} from '../lib/offerCardPresentation'
+import { resolveFulfillmentPreviewKind } from '../lib/purchaseFlowPresentation'
+import { isKnownPurchasePrice, resolveRequestedSku } from '../lib/purchaseSelection'
+import { serviceDescriptionText } from '../lib/serviceCatalog'
+import { serviceSkuPresentation, serviceVariantAxes, serviceVariantLabel } from '../lib/serviceVariants'
+import { normalizeNeedtokenSupport } from '../lib/supportConfig'
+import ProductBrandMark from './ProductBrandMark.vue'
+import PlanArtwork from './PlanArtwork.vue'
+import OfferFlowStrip from './OfferFlowStrip.vue'
+import OfferCheckoutPane from './OfferCheckoutPane.vue'
 import InvoiceRequestEditor from './InvoiceRequestEditor.vue'
-import CheckoutPanel from './CheckoutPanel.vue'
-import { useInvoiceRequestStore } from '../../../stores/invoiceRequest'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+const userAuthStore = useUserAuthStore()
+const buyNowStore = useBuyNowStore()
+const invoiceStore = useInvoiceRequestStore()
+
 const requestedSkuInvalid = ref(false)
-const inlineCheckout = ref(false)
-const stepDirection = ref<'forward' | 'backward'>('forward')
-const stepTransitionName = computed(() => stepDirection.value === 'forward' ? 'nt-step-forward' : 'nt-step-backward')
-const checkoutReady = ref(false)
 const inlineSubmitting = ref(false)
 const inlineOrderCreated = ref(false)
-const inlineRegion = ref<HTMLElement | null>(null)
-const siteNotices = ref<any[]>([])
-const siteNoticeState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
-let noticeGeneration = 0
-let pageActive = true
+const checkoutGuestEmail = ref('')
+const detailsModalOpen = ref(false)
+const imageFailed = ref(false)
 
-async function loadSiteNotices() {
-  if (!pageActive) return
-  const generation = ++noticeGeneration
-  siteNoticeState.value = 'loading'
-  try {
-    // These are explicitly site-wide notices, not product associations. Use
-    // the same public endpoint and type contract as the native Notice page.
-    const response = await postAPI.list({ type: 'notice', page: 1, page_size: 3 })
-    const rows = response.data?.data
-    if (!Array.isArray(rows) || rows.some((row) => !row || row.type !== 'notice' || typeof row.slug !== 'string' || !row.slug.trim())) {
-      throw new Error('invalid public notice response')
-    }
-    if (!pageActive || generation !== noticeGeneration) return
-    siteNotices.value = rows.slice(0, 3)
-    siteNoticeState.value = 'ready'
-  } catch {
-    if (!pageActive || generation !== noticeGeneration) return
-    siteNoticeState.value = 'error'
-  }
-}
+const checkoutLocked = computed(() => inlineSubmitting.value || inlineOrderCreated.value)
 
-onUnmounted(() => {
-  pageActive = false
-  noticeGeneration += 1
-})
-
-// Keep native purchase/pricing/stock/authentication logic shared with the
-// original storefront. This view only changes presentation and link selection.
 const {
-  getLocalizedText, formatRelatedPostDate,
+  getLocalizedText,
   hasSkuPromotionPrice, getSkuPromotionPriceAmount, hasPromotionRules, getPromotionRules,
   formatPromotionRule, normalizeSkuId,
   loading, product, relatedPosts, selectedSkuId, quantity, purchaseWarning, activeSkus, selectedSku,
   selectedSkuMemberPrice, hasMemberPrice, hasSelectedSkuWholesalePrice, selectedSkuWholesaleFinalPrice,
   selectedSkuWholesaleRules, selectedSkuPromotionFinalPrice, showSelectedSkuMemberBadge,
   isSkuPurchasable, skuStockText, quantityEffectiveLimit, quantityEffectiveMin, handleQuantityInput,
-  requiresLogin, canPurchase, cannotPurchaseReason, categoryName, backToListTo, images,
+  requiresLogin, canPurchase, cannotPurchaseReason, backToListTo, images,
   prepareBuyNow, loadProduct,
-} = useProductDetail({ onLoaded: () => {
-  applyRequestedSku()
-  void loadSiteNotices()
-  if (route.query.checkout === '1') void nextTick(() => resumeInlineCheckout())
-} })
+} = useProductDetail({
+  onLoaded: () => {
+    applyRequestedSku()
+  },
+})
 
-const { format, formatSettlement, isConverted } = useDisplayCurrency()
-const formatDisplayPrice = (amount: unknown) => {
+const { format, isConverted } = useDisplayCurrency()
+const formatCompactPrice = (amount: unknown) => {
   const result = format(amount)
-  return result === null ? t('needtoken.purchaseServices.priceUnavailable') : `${isConverted.value ? '≈ ' : ''}${result}`
+  return result === null ? '' : `${isConverted.value ? '≈' : ''}${result}`
 }
+
 const skuPresentation = (sku: any) => serviceSkuPresentation(sku, appStore.locale)
 const selectedPresentation = computed(() => skuPresentation(selectedSku.value))
 const selectedTitle = computed(() => selectedPresentation.value.title || getLocalizedText(product.value?.title))
+const titleParts = computed(() => homeCardTitle(selectedTitle.value))
+const brand = computed(() => product.value ? homeCardBrand(product.value, selectedSku.value, appStore.locale) : 'unknown')
+const plan = computed(() => homeCardPlan(selectedTitle.value, selectedSku.value, appStore.locale))
+const priceSuffixClean = computed(() => homeCardPriceSuffix(selectedPresentation.value.priceSuffix))
 const selectedDescription = computed(() => selectedPresentation.value.description || serviceDescriptionText(getLocalizedText(product.value?.description)))
-const descriptionSlots = computed(() => resolvePurchaseDescriptionSlots(selectedDescription.value))
+const localizedRichContent = computed(() => getLocalizedText(product.value?.content))
 const fulfillmentPreviewKind = computed(() => resolveFulfillmentPreviewKind(product.value))
-const fulfillmentPreviewSteps = computed(() => [
-  t(`needtoken.purchaseCompact.fulfillmentSteps.${fulfillmentPreviewKind.value}.s1`),
-  t(`needtoken.purchaseCompact.fulfillmentSteps.${fulfillmentPreviewKind.value}.s2`),
-  t(`needtoken.purchaseCompact.fulfillmentSteps.${fulfillmentPreviewKind.value}.s3`),
-])
-const officialReference = computed(() => selectedPresentation.value.officialPriceUsd ? formatServiceMoney(selectedPresentation.value.officialPriceUsd, 'USD', appStore.locale) : null)
-const skuDisplayText = (sku: any) => serviceVariantLabel(sku, appStore.locale, t('needtoken.variants.optionNumber', { number: activeSkus.value.findIndex((item: any) => normalizeSkuId(item.id) === normalizeSkuId(sku.id)) + 1 }))
-const formatWholesaleTier = (tier: any) => t('products.wholesaleTier', { count: Number(tier?.min_quantity || 0), price: formatDisplayPrice(tier?.unit_price) })
+
+const variantAxes = computed(() => serviceVariantAxes(activeSkus.value, appStore.locale))
+const skuLayoutMode = computed(() => resolveOfferSkuLayoutMode(activeSkus.value.length, variantAxes.value.length))
+
+const skuDisplayText = (sku: any) => serviceVariantLabel(
+  sku,
+  appStore.locale,
+  t('needtoken.variants.optionNumber', {
+    number: activeSkus.value.findIndex((item: any) => normalizeSkuId(item.id) === normalizeSkuId(sku.id)) + 1,
+  }),
+)
+
+// 左侧元信息行（周期/规格 · 交付模式 + 官方参考价 + 实时库存状态）
+const metaSummaryText = computed(() => {
+  const modeText = t(`needtoken.offerPage.deliveryModes.${fulfillmentPreviewKind.value}`)
+  const skuLabel = selectedSku.value ? serviceVariantLabel(selectedSku.value, appStore.locale, '') : ''
+  const parts: string[] = []
+  if (skuLabel && !selectedTitle.value.toLowerCase().includes(skuLabel.toLowerCase())) {
+    parts.push(skuLabel)
+  } else if (priceSuffixClean.value) {
+    parts.push(t('needtoken.offerPage.perPeriodTag', { unit: priceSuffixClean.value }))
+  }
+  parts.push(modeText)
+  return parts.join(' · ')
+})
+
+const officialReference = computed(() => (
+  selectedPresentation.value.officialPriceUsd
+    ? formatServiceMoney(selectedPresentation.value.officialPriceUsd, 'USD', appStore.locale)
+    : ''
+))
+const officialChipText = computed(() => (
+  officialReference.value && priceSuffixClean.value
+    ? `${officialReference.value}/${priceSuffixClean.value}`
+    : officialReference.value
+))
+
+const stockBadge = computed(() => resolveOfferStockBadgeState(product.value, selectedSku.value))
+const stockBadgeText = computed(() => {
+  if (!selectedSku.value) return t('productDetail.skuRequired')
+  if (stockBadge.value.state === 'sold_out') return t('productDetail.skuStockOut')
+  if (stockBadge.value.showCount || stockBadge.value.state === 'low') {
+    return skuStockText(selectedSku.value)
+  }
+  return t('needtoken.offerPage.stockPurchasable')
+})
+
+// 左侧结构化键值表数据（严格去重、不撑破首屏）
+const descriptionSplit = computed(() => splitDescriptionToBullets(selectedDescription.value, 3, 76))
+const benefitBullets = computed(() => {
+  const list: string[] = []
+  if (selectedPresentation.value.features.length > 0) {
+    list.push(...selectedPresentation.value.features.slice(0, 3))
+  } else if (descriptionSplit.value.items.length > 0) {
+    list.push(...descriptionSplit.value.items)
+  } else {
+    list.push(t(`needtoken.offerPage.defaultBenefits.${fulfillmentPreviewKind.value}`))
+  }
+
+  if (product.value && hasPromotionRules(product.value)) {
+    const firstRule = getPromotionRules(product.value)[0]
+    if (firstRule && list.length < 4) list.push(formatPromotionRule(firstRule))
+  } else if (selectedSkuWholesaleRules.value.length > 0 && list.length < 4) {
+    const firstTier = selectedSkuWholesaleRules.value[0]
+    if (firstTier) {
+      list.push(t('products.wholesaleTier', {
+        count: Number(firstTier.min_quantity || 0),
+        price: formatCompactPrice(firstTier.unit_price) || String(firstTier.unit_price || ''),
+      }))
+    }
+  }
+  return list
+})
+
+const extraBenefitCount = computed(() => Math.max(0, selectedPresentation.value.features.length - 3))
+const hasRichDetails = computed(() => Boolean(localizedRichContent.value || extraBenefitCount.value > 0 || descriptionSplit.value.truncated))
+
+const offerNotices = computed(() => resolveOfferNotices(
+  fulfillmentPreviewKind.value,
+  brand.value,
+  appStore.isResellerTenant,
+))
+const offerAfterSales = computed(() => resolveOfferAfterSales(
+  fulfillmentPreviewKind.value,
+  appStore.isResellerTenant,
+))
+
+// 价格与可购性计算
+const isOptionPurchasable = (sku: any) => (
+  isKnownPurchasePrice(sku?.price_amount) &&
+  isKnownPurchasePrice(skuCatalogPrice(sku)) &&
+  sku?.is_sold_out !== true &&
+  sku?.stock_status !== 'out_of_stock' &&
+  isSkuPurchasable(sku)
+)
+const skuCatalogPrice = (sku: any) => (hasSkuPromotionPrice(sku) ? getSkuPromotionPriceAmount(sku) : sku.price_amount)
+const currentUnitPrice = computed(() => {
+  if (!selectedSku.value) return null
+  if (hasSelectedSkuWholesalePrice.value) return selectedSkuWholesaleFinalPrice.value
+  if (hasSkuPromotionPrice(selectedSku.value)) return selectedSkuPromotionFinalPrice.value
+  if (hasMemberPrice.value) return selectedSkuMemberPrice.value
+  return selectedSku.value.price_amount
+})
+const hasSelectedDiscount = computed(() => {
+  const current = amountToCents(currentUnitPrice.value)
+  const original = amountToCents(selectedSku.value?.price_amount)
+  return current !== null && original !== null && current < original
+})
+const canOrder = computed(() => (
+  canPurchase.value &&
+  Boolean(selectedSku.value) &&
+  isKnownPurchasePrice(currentUnitPrice.value) &&
+  isOptionPurchasable(selectedSku.value) &&
+  !requestedSkuInvalid.value
+))
+
+const loginRedirectTarget = computed(() => ({
+  path: '/auth/login',
+  query: {
+    redirect: router.resolve({
+      path: route.path,
+      query: { ...route.query, sku: selectedSkuId.value ? String(selectedSkuId.value) : undefined },
+    }).fullPath,
+  },
+}))
 
 usePageSeo({
   title: () => getLocalizedText(product.value?.title),
@@ -366,345 +551,668 @@ function applyRequestedSku() {
 }
 
 watch(() => route.query.sku, () => {
-  if (loading.value || !product.value) return
+  if (loading.value || !product.value || checkoutLocked.value) return
   applyRequestedSku()
-  // A URL-driven SKU change must update the native draft before checkout can continue.
-  if (inlineCheckout.value) void nextTick(() => {
-    if (canOrder.value) void showInlineCheckout(false, false)
-    else inlineCheckout.value = false
-  })
 })
 
+watch(images, () => { imageFailed.value = false })
+
 const selectSku = (sku: any) => {
-  if (inlineSubmitting.value || inlineOrderCreated.value) return
+  if (checkoutLocked.value) return
   if (!activeSkus.value.some((item: any) => normalizeSkuId(item.id) === normalizeSkuId(sku.id))) return
   selectedSkuId.value = normalizeSkuId(sku.id)
   requestedSkuInvalid.value = false
   void router.replace({ query: { ...route.query, sku: String(selectedSkuId.value) } })
 }
 
-// Public sold-out flags remain authoritative even when exact stock is hidden.
-const isOptionPurchasable = (sku: any) => isKnownPurchasePrice(sku?.price_amount) && isKnownPurchasePrice(skuCatalogPrice(sku)) && sku?.is_sold_out !== true && sku?.stock_status !== 'out_of_stock' && isSkuPurchasable(sku)
-const optionStockText = (sku: any) => sku?.is_sold_out === true ? t('productDetail.skuStockOut') : skuStockText(sku)
-const skuCatalogPrice = (sku: any) => hasSkuPromotionPrice(sku) ? getSkuPromotionPriceAmount(sku) : sku.price_amount
-const currentUnitPrice = computed(() => {
-  if (!selectedSku.value) return null
-  if (hasSelectedSkuWholesalePrice.value) return selectedSkuWholesaleFinalPrice.value
-  if (hasSkuPromotionPrice(selectedSku.value)) return selectedSkuPromotionFinalPrice.value
-  if (hasMemberPrice.value) return selectedSkuMemberPrice.value
-  return selectedSku.value.price_amount
-})
-const hasSelectedDiscount = computed(() => {
-  const current = amountToCents(currentUnitPrice.value)
-  const original = amountToCents(selectedSku.value?.price_amount)
-  return current !== null && original !== null && current < original
-})
-const canOrder = computed(() => canPurchase.value && !!selectedSku.value && isKnownPurchasePrice(currentUnitPrice.value) && isOptionPurchasable(selectedSku.value) && !requestedSkuInvalid.value)
-const invoiceStore = useInvoiceRequestStore()
-const stepRoute = (checkout: boolean) => ({
-  path: route.path,
-  query: { ...route.query, sku: String(selectedSkuId.value), checkout: checkout ? '1' : undefined },
-  hash: route.hash,
-})
-async function showInlineCheckout(updateRoute = true, focus = true) {
-  if (inlineSubmitting.value || inlineOrderCreated.value || !canOrder.value || requiresLogin.value) return
-  if (!prepareBuyNow()) return
-  stepDirection.value = 'forward'
-  checkoutReady.value = true
-  inlineCheckout.value = true
-  if (updateRoute) await router.replace(stepRoute(true))
-  if (focus) {
-    await nextTick()
-    inlineRegion.value?.focus({ preventScroll: true })
-    window.scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
-  }
-}
-function resumeInlineCheckout() {
-  if (route.query.checkout === '1' && !inlineCheckout.value && !requiresLogin.value && canOrder.value) void showInlineCheckout(false, false)
-}
-async function backToSelection() {
-  if (inlineSubmitting.value || inlineOrderCreated.value) return
-  stepDirection.value = 'backward'
-  inlineCheckout.value = false
-  await router.replace(stepRoute(false))
-  await nextTick()
-  document.getElementById('purchase-plan-options')?.querySelector<HTMLButtonElement>('button.selected')?.focus({ preventScroll: true })
-}
-const submitPurchase = async () => {
-  if (inlineSubmitting.value || inlineOrderCreated.value) return
-  if (requiresLogin.value) {
-    const redirect = router.resolve(stepRoute(true)).fullPath
-    await router.push({ path: '/auth/login', query: { redirect } })
+// 一屏一体核心联动：只要处于可购且非会员拦截状态，自动实时同步单品草稿到 buyNowStore
+watch(
+  () => [product.value?.id, selectedSkuId.value, quantity.value, canOrder.value, requiresLogin.value, checkoutLocked.value],
+  () => {
+    if (checkoutLocked.value) return
+    if (product.value && !requiresLogin.value && canOrder.value) {
+      prepareBuyNow()
+    } else if (!loading.value) {
+      buyNowStore.clear()
+    }
+  },
+  { immediate: true },
+)
+
+const supportConfig = computed(() => normalizeNeedtokenSupport(
+  appStore.isResellerTenant ? undefined : appStore.config?.needtoken_support,
+  !appStore.isResellerTenant,
+))
+
+function openSupport() {
+  if (supportConfig.value.enabled && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('nt:open-support'))
     return
   }
-  if (!invoiceStore.ready) { invoiceStore.openEditor(); return }
-  await showInlineCheckout()
+  void router.push('/faq')
 }
-watch(() => route.query.checkout, value => {
-  if (inlineSubmitting.value || inlineOrderCreated.value) return
-  if (value === '1') resumeInlineCheckout()
-  else inlineCheckout.value = false
-})
 </script>
 
 <style scoped>
-.nt-purchase-page { max-width: 1200px; margin: 0 auto; padding: 12px 24px 44px; animation: purchase-in var(--nt-motion-enter, 180ms) var(--nt-motion-ease, ease-out); }
+.nt-offer-page {
+  width: min(1140px, 100%);
+  margin: 0 auto;
+  padding: 16px 24px 36px;
+}
 
-/* 紧凑 2 行顶带（目标总高 <= 88px） */
-.purchase-hero-bar { padding-bottom: 10px; }
-.purchase-topline { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; min-height: 24px; }
-.purchase-back { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; color: var(--ui-text-muted); font-size: 13px; white-space: nowrap; transition: color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
-.purchase-back:hover { color: var(--ui-text-primary); }
-.purchase-back:disabled { opacity: .5; cursor: not-allowed; }
+/* 顶部极简返回链 */
+.nt-offer-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.nt-offer-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: var(--ui-text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  transition: color var(--nt-motion-fast, 120ms) var(--nt-motion-ease);
+}
+.nt-offer-back:hover { color: var(--ui-text-primary); }
 
-/* 显式横向 3 步进度条（带连接线与高亮实心圆环） */
-.purchase-steps { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 12px; color: var(--ui-text-muted); min-width: 0; }
-.purchase-steps li { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; transition: color 200ms var(--nt-motion-ease); }
-.purchase-steps .step-badge { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border: 1.5px solid var(--ui-border-strong); border-radius: 50%; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; transition: border-color 200ms var(--nt-motion-ease), background-color 200ms var(--nt-motion-ease), color 200ms var(--nt-motion-ease), box-shadow 200ms var(--nt-motion-ease); }
-.purchase-steps .current { color: var(--ui-text-primary); font-weight: 600; }
-.purchase-steps .current .step-badge { border-color: var(--ui-accent); background: var(--ui-accent); color: var(--ui-text-on-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 18%, transparent); }
-.purchase-steps .done { color: var(--ui-accent); font-weight: 500; }
-.purchase-steps .done .step-badge { border-color: var(--ui-accent); background: var(--ui-accent-soft); color: var(--ui-accent); }
-.purchase-steps .step-connector { width: 24px; height: 1.5px; border-radius: 999px; background: var(--ui-border-strong); transition: background-color 200ms var(--nt-motion-ease); }
-.purchase-steps .step-connector.active { background: var(--ui-accent); }
+/* 统一宽体圆角一体大卡（左 62% 右 38%，共用外框与极细竖分隔线） */
+.nt-offer-shell {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1.58fr) minmax(356px, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--nt-offer-shell-border);
+  border-radius: 20px;
+  background: var(--nt-offer-shell-bg);
+  box-shadow: var(--nt-card-shadow);
+  animation: nt-offer-enter 260ms var(--nt-ease-spring-soft) backwards;
+}
+@keyframes nt-offer-enter {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
 
-.purchase-heading { display: flex; align-items: center; gap: 12px; margin-top: 3px; min-width: 0; }
-.purchase-product-image { width: 40px; height: 40px; flex: none; object-fit: contain; border-radius: 10px; border: 1px solid var(--ui-border); background: var(--ui-bg-elevated); transition: transform var(--nt-motion-enter, 180ms) var(--nt-motion-ease, ease-out); }
-.purchase-heading-copy { min-width: 0; flex: 1; }
-.purchase-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; min-width: 0; }
-.purchase-heading h1 { font-size: clamp(20px, 2vw, 24px); font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; color: var(--ui-text-primary); }
-.purchase-category-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--ui-border); background: var(--ui-bg-soft); color: var(--ui-text-secondary); font-size: 11px; font-weight: 500; white-space: nowrap; }
-.purchase-intro { margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: var(--ui-text-secondary); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }
+.nt-offer-shell-sheen {
+  position: absolute;
+  top: 0;
+  left: 12%;
+  right: 12%;
+  height: 1px;
+  background: var(--nt-offer-top-sheen);
+  pointer-events: none;
+  z-index: 2;
+}
 
-.purchase-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 376px); gap: 20px; align-items: start; }
-.purchase-main, .purchase-summary { border: 1px solid var(--ui-border); border-radius: 18px; background: var(--ui-bg-elevated); box-shadow: var(--nt-card-shadow); }
-.purchase-main { padding: 18px 20px; min-width: 0; }
-.purchase-section-head { display: flex; gap: 12px; justify-content: space-between; align-items: center; margin-bottom: 14px; }
-.purchase-section-head h2 { font-size: 16px; font-weight: 600; color: var(--ui-text-primary); }
-.purchase-count { flex: none; font-size: 12px; color: var(--ui-text-muted); font-variant-numeric: tabular-nums; }
-.purchase-display-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; min-width: 0; }
+.nt-offer-mobile-header {
+  display: none;
+}
 
-.purchase-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
-.purchase-option { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--ui-border); background: transparent; color: var(--ui-text-primary); text-align: left; min-width: 0; transition: border-color var(--nt-motion-enter, 180ms) var(--nt-motion-ease), background-color var(--nt-motion-enter, 180ms) var(--nt-motion-ease), box-shadow var(--nt-motion-enter, 180ms) var(--nt-motion-ease), transform var(--nt-duration-rebound, 480ms) var(--nt-ease-spring); }
+.nt-offer-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 26px 28px 24px;
+  border-right: 1px solid var(--nt-offer-divider);
+}
+
+/* 左侧顶部标题 + 点阵微光氛围舞台 */
+.nt-offer-hero {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--nt-offer-divider);
+}
+
+.nt-offer-hero-copy {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  flex: 1;
+}
+
+.nt-offer-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nt-offer-brand-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+}
+
+.nt-offer-title {
+  margin: 0;
+  color: var(--ui-text-primary);
+  font-size: clamp(21px, 2.1vw, 26px);
+  font-weight: 660;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.nt-offer-tier { color: var(--nt-tier-default); font-weight: 560; }
+.nt-offer-tier[data-tier="5x"] { color: var(--nt-tier-5x); }
+.nt-offer-tier[data-tier="20x"] { color: var(--nt-tier-20x); }
+.nt-offer-tier[data-tier="50x"] { color: var(--nt-tier-50x); }
+
+.nt-offer-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--ui-text-secondary);
+}
+.nt-offer-meta-primary {
+  color: var(--ui-text-secondary);
+}
+.nt-offer-official-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--nt-offer-divider);
+  border-radius: 7px;
+  background: var(--nt-offer-note-bg);
+  color: var(--ui-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.nt-offer-stock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.nt-offer-stock-badge.is-available { color: var(--ui-text-primary); }
+.nt-offer-stock-badge.is-available svg { color: var(--ui-accent); }
+.nt-offer-stock-badge.is-low { color: var(--nt-warning-ink); }
+.nt-offer-stock-badge.is-sold_out,
+.nt-offer-stock-badge.is-pending { color: var(--nt-danger-ink); }
+
+/* 右上氛围舞台（原创 PlanArtwork + 极淡点阵微光） */
+.nt-offer-stage {
+  position: relative;
+  flex: none;
+  width: 156px;
+  height: 78px;
+  margin: -10px -8px -12px 0;
+  pointer-events: none;
+  overflow: visible;
+}
+.nt-offer-stage-dots {
+  position: absolute;
+  inset: -12px -18px -8px -48px;
+  background-image: radial-gradient(circle, var(--nt-offer-dot-color) 1.1px, transparent 1.1px);
+  background-size: 12px 12px;
+  mask-image: radial-gradient(ellipse 82% 85% at 72% 45%, #000 18%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 82% 85% at 72% 45%, #000 18%, transparent 78%);
+}
+.nt-offer-stage-glow {
+  position: absolute;
+  inset: -18px -10px -6px -16px;
+  background: radial-gradient(circle at 68% 45%, var(--nt-offer-ambient-glow), transparent 70%);
+}
+.nt-offer-stage-art {
+  position: relative;
+  z-index: 1;
+  width: 118px;
+  margin-left: auto;
+  transform: translateY(-2px);
+  transition: transform 440ms var(--nt-ease-spring);
+}
 @media (hover: hover) {
-  .purchase-option:not(.selected):hover { border-color: var(--ui-border-strong); background: var(--nt-surface-subtle); transform: translateY(-1px); }
+  .nt-offer-hero:hover .nt-offer-stage-art {
+    transform: translateY(-5px) rotate(-1.5deg);
+  }
 }
-.purchase-option.selected { border-color: var(--ui-accent); background: var(--ui-accent-soft); box-shadow: 0 0 0 1px var(--nt-accent-border); }
-.purchase-option:active { transform: scale(0.985); transition-duration: var(--nt-duration-press, 80ms); }
-.purchase-option.unavailable { border-style: dashed; }
-.purchase-option.unavailable:not(.selected) { color: var(--ui-text-muted); }
-.option-top { display: flex; justify-content: space-between; align-items: start; gap: 8px; font-size: 13px; line-height: 1.45; font-weight: 500; overflow-wrap: anywhere; }
-.option-top > span:first-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.option-check { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--ui-border-strong); display: grid; place-items: center; flex: none; transition: border-color 180ms var(--nt-motion-ease), background-color 180ms var(--nt-motion-ease); }
-.selected .option-check { border-color: var(--ui-accent); background: var(--ui-accent); color: var(--ui-text-on-accent); }
-.selected .option-check svg { animation: nt-check-pop 280ms var(--nt-ease-spring) backwards; }
-@keyframes nt-check-pop { from { opacity: 0; transform: scale(0.45); } to { opacity: 1; transform: scale(1); } }
-.option-price { margin-top: 8px; font-size: 20px; line-height: 1.2; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.option-price.unconfirmed, .summary-price.unconfirmed { font-size: 15px; font-weight: 400; color: var(--ui-text-muted); }
-.option-original { font-size: 11.5px; color: var(--ui-text-muted); text-decoration: line-through; margin-top: 2px; font-variant-numeric: tabular-nums; }
-.option-stock { margin-top: 4px; font-size: 11.5px; line-height: 1.5; color: var(--ui-text-secondary); }
-
-/* 核心权益短点（去除与页头重复的简介文本） */
-.purchase-highlights { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-bg-soft); }
-.highlights-head { font-size: 12px; font-weight: 600; color: var(--ui-text-secondary); margin-bottom: 8px; }
-.purchase-variant-features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; }
-.purchase-variant-features.is-inline { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--ui-border); border-radius: 10px; background: var(--ui-bg-soft); }
-.purchase-variant-features li { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; line-height: 1.55; color: var(--ui-text-secondary); min-width: 0; overflow-wrap: anywhere; }
-.purchase-variant-features svg { flex: none; margin-top: 3px; color: var(--ui-accent); }
-
-.purchase-promotion { margin-top: 12px; padding: 10px 14px; border: 1px solid var(--ui-border); border-radius: 10px; background: var(--ui-bg-soft); }
-.purchase-promotion h3 { font-size: 12px; font-weight: 600; color: var(--ui-text-primary); }
-.purchase-promotion ul { margin-top: 4px; font-size: 12px; line-height: 1.6; color: var(--ui-text-secondary); }
-
-/* 极简 3 步履约预览条 */
-.purchase-fulfillment-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 14px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border)); border-radius: 12px; background: color-mix(in srgb, var(--ui-accent-soft) 55%, var(--ui-bg-elevated)); }
-.purchase-fulfillment-strip.is-checkout { margin-top: 0; }
-.fulfillment-strip-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--ui-accent); white-space: nowrap; }
-.fulfillment-strip-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; flex: 1; font-size: 12px; color: var(--ui-text-primary); }
-.fulfillment-strip-steps li { display: inline-flex; align-items: center; gap: 5px; line-height: 1.45; }
-.fulfillment-step-num { display: inline-grid; place-items: center; width: 17px; height: 17px; flex: none; border-radius: 50%; background: var(--ui-bg-elevated); border: 1px solid color-mix(in srgb, var(--ui-accent) 36%, var(--ui-border)); color: var(--ui-accent); font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.fulfillment-step-arrow { color: var(--ui-text-muted); flex: none; }
-
-/* 默认折叠的商品说明与使用须知 */
-.purchase-collapsible { margin-top: 14px; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-bg-soft); overflow: hidden; }
-.purchase-collapsible > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 8px 14px; color: var(--ui-text-secondary); cursor: pointer; list-style: none; font-size: 13px; font-weight: 500; transition: color var(--nt-motion-fast, 120ms) var(--nt-motion-ease); }
-.purchase-collapsible > summary::-webkit-details-marker { display: none; }
-.purchase-collapsible > summary:hover { color: var(--ui-text-primary); }
-.purchase-collapsible > summary > svg { flex: none; transition: transform 260ms var(--nt-ease-spring); }
-.purchase-collapsible[open] > summary { border-bottom: 1px solid var(--ui-border); color: var(--ui-text-primary); }
-.purchase-collapsible[open] > summary > svg { transform: rotate(90deg); }
-.purchase-collapsible-body { padding: 14px; background: var(--ui-bg-elevated); display: grid; gap: 16px; }
-
-.purchase-guidance h3, .purchase-content h3 { display: flex; gap: 6px; align-items: center; font-size: 13.5px; font-weight: 600; color: var(--ui-text-primary); margin-bottom: 8px; }
-.purchase-guidance h3 svg { color: var(--ui-accent); }
-.purchase-guidance p { font-size: 12.5px; line-height: 1.7; color: var(--ui-text-secondary); margin-top: 6px; }
-.guidance-links { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-top: 10px; }
-.guidance-links a { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ui-accent); }
-
-/* 右侧订单摘要卡（一屏紧凑预算） */
-.purchase-summary { position: sticky; top: 76px; padding: 18px 20px; min-width: 0; }
-.summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.summary-label { font-size: 12px; font-weight: 500; color: var(--ui-text-muted); }
-.summary-badge { display: inline-flex; background: var(--ui-accent-soft); color: var(--ui-accent); font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; }
-.summary-option { font-size: 14px; font-weight: 500; color: var(--ui-text-primary); margin-top: 6px; line-height: 1.45; overflow-wrap: anywhere; }
-.summary-price-block { margin-top: 12px; }
-.summary-price { font-size: clamp(28px, 2.6vw, 34px); line-height: 1.15; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.summary-price-value { display: inline-block; animation: nt-summary-tick 200ms var(--nt-ease-spring-soft) backwards; }
-@keyframes nt-summary-tick { from { opacity: 0.45; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-.summary-price > .summary-price-unit { margin-left: 6px; color: var(--ui-text-muted); font-size: 13px; font-weight: 400; }
-.summary-original { font-size: 12px; color: var(--ui-text-muted); text-decoration: line-through; margin-top: 4px; font-variant-numeric: tabular-nums; }
-.summary-references { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; color: var(--ui-text-muted); font-size: 11.5px; line-height: 1.5; }
-
-.quantity-row { margin-top: 14px; border-top: 1px solid var(--ui-border); padding-top: 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
-.quantity-row label { display: block; font-weight: 500; color: var(--ui-text-primary); }
-.summary-stock { margin-top: 2px; font-size: 11.5px; color: var(--ui-text-muted); }
-.quantity-control { display: flex; min-height: 40px; overflow: hidden; border: 1px solid var(--ui-border-strong); border-radius: 8px; transition: border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), box-shadow var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
-.quantity-control:focus-within { border-color: var(--ui-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 18%, transparent); }
-.quantity-control button { display: grid; place-items: center; width: 38px; border-radius: 0; transition: background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
-.quantity-control button:hover:not(:disabled) { background: var(--ui-bg-soft); }
-.quantity-control button:active:not(:disabled) { background: var(--ui-bg-muted); }
-.quantity-control button:focus-visible { outline: none; background: var(--ui-accent-soft); color: var(--ui-accent); }
-.quantity-control button:disabled { color: var(--ui-text-muted); opacity: .5; cursor: not-allowed; }
-.quantity-control input { width: 40px; text-align: center; background: transparent; border: 0; border-left: 1px solid var(--ui-border); border-right: 1px solid var(--ui-border); font-size: 13px; font-variant-numeric: tabular-nums; }
-.quantity-control input:focus-visible { outline: none; box-shadow: none; border-color: var(--ui-border); }
-
-.purchase-primary, .purchase-secondary { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 10px; font-size: 14px; font-weight: 600; transition: background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), transform var(--nt-duration-rebound, 480ms) var(--nt-ease-spring); }
-.purchase-primary { margin-top: 14px; }
-.purchase-secondary { border: 1px solid var(--ui-border-strong); color: var(--ui-text-secondary); margin-top: 10px; }
-.purchase-secondary:hover:not(:disabled) { background: var(--ui-bg-soft); color: var(--ui-text-primary); }
-.purchase-primary:active:not(:disabled), .purchase-secondary:active:not(:disabled) { transform: scale(0.985); transition-duration: var(--nt-duration-press, 80ms); }
-.purchase-primary:disabled, .purchase-secondary:disabled { cursor: not-allowed; }
-.purchase-secondary:disabled { color: var(--ui-text-muted); background: var(--ui-bg-soft); border-color: var(--ui-border); opacity: .6; }
-.summary-secure { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 10px; font-size: 11.5px; color: var(--ui-text-muted); }
-
-.purchase-message { display: flex; gap: 8px; align-items: start; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--ui-border); font-size: 12px; line-height: 1.6; margin: 12px 0 0; color: var(--ui-text-muted); }
-.purchase-message svg { flex: none; margin-top: 2px; }
-.purchase-message.warning { color: var(--nt-warning-ink); background: var(--nt-warning-bg); border-color: var(--nt-warning-border); }
-
-.purchase-content { padding-top: 12px; border-top: 1px solid var(--ui-border); }
-.purchase-content :deep(.prose) { font-size: 13.5px; line-height: 1.75; }
-.purchase-content :deep(img) { max-width: 100%; height: auto; border-radius: 8px; }
-.purchase-content :deep(pre) { overflow-x: auto; }
-.purchase-content :deep(table) { display: block; overflow-x: auto; }
-.purchase-content :deep(a) { overflow-wrap: anywhere; }
-.purchase-related { padding-top: 12px; border-top: 1px solid var(--ui-border); }
-.purchase-resources { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
-.resource-group { min-width: 0; }
-.resource-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
-.resource-heading h3 { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
-.resource-heading h3 svg { color: var(--ui-text-secondary); }
-.resource-heading > a { display: inline-flex; align-items: center; gap: 3px; color: var(--ui-accent); font-size: 12px; flex: none; }
-.resource-state { border: 1px solid var(--ui-border); border-radius: 8px; padding: 12px; color: var(--ui-text-muted); font-size: 12px; line-height: 1.6; }
-.related-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.notice-list { display: flex; flex-direction: column; gap: 8px; }
-.notice-card, .related-card { border: 1px solid var(--ui-border); border-radius: 8px; background: transparent; transition: border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out), background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease, ease-out); }
-.notice-card { display: flex; justify-content: space-between; align-items: start; gap: 12px; padding: 12px; }
-.notice-card:hover, .related-card:hover { border-color: var(--ui-border-strong); background: var(--ui-bg-soft); }
-.notice-card h4, .related-card h4 { color: var(--ui-text-primary); font-size: 13px; line-height: 1.5; font-weight: 500; overflow-wrap: anywhere; }
-.notice-card p, .related-card p { font-size: 12px; line-height: 1.6; margin-top: 4px; color: var(--ui-text-muted); }
-.notice-card time, .related-card time { display: block; font-size: 11.5px; color: var(--ui-text-muted); margin-top: 6px; }
-.notice-card > svg { flex: none; color: var(--ui-text-muted); margin-top: 2px; }
-.notice-error button { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; font-size: 12px; color: var(--ui-accent); margin-top: 6px; }
-.related-card { overflow: hidden; display: flex; }
-.related-card > img { width: 84px; height: auto; object-fit: cover; flex: none; }
-.related-card > div { padding: 12px; min-width: 0; }
-.related-card h4 { display: flex; gap: 6px; align-items: start; }
-.related-card h4 svg { flex: none; margin-top: 2px; color: var(--ui-text-muted); }
-
-.purchase-empty { display: flex; flex-direction: column; align-items: center; padding: 80px 24px; gap: 16px; color: var(--ui-text-muted); text-align: center; }
-.purchase-empty h1 { font-size: 20px; font-weight: 500; color: var(--ui-text-primary); }
-.purchase-empty button { max-width: 192px; }
-.purchase-skeleton { border-radius: 12px; background: var(--ui-bg-soft); animation: purchase-pulse 1.4s ease-in-out infinite; }
-.title-skeleton { width: 48%; height: 32px; margin: 16px 0 20px; }
-.panel-skeleton { height: 380px; }
-
-.nt-purchase-page :deep(svg) { stroke-width: 1.6; }
-button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
-@media (forced-colors: active) { .quantity-control:focus-within { outline: 2px solid Highlight; outline-offset: 1px; box-shadow: none; } }
-@keyframes purchase-pulse { 50% { opacity: .6; } }
-@keyframes purchase-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-
-.inline-checkout { scroll-margin-top: 76px; }
-.inline-checkout:focus { outline: none; }
-.inline-plan-review { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--ui-border); font-size: 13px; line-height: 1.5; }
-.inline-plan-summary { font-weight: 500; color: var(--ui-text-primary); min-width: 0; overflow-wrap: anywhere; }
-.inline-plan-review button { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 2px 8px; border-radius: 8px; color: var(--ui-accent); font-size: 12.5px; font-weight: 500; }
-.inline-plan-review button:hover:not(:disabled) { background: var(--ui-accent-soft); }
-.inline-plan-review button:disabled { opacity: .5; cursor: not-allowed; }
-
-.nt-step-forward-enter-active,
-.nt-step-backward-enter-active { transition: opacity 200ms var(--nt-ease-emphasized), transform 240ms var(--nt-ease-spring-soft); }
-.nt-step-forward-leave-active,
-.nt-step-backward-leave-active { display: none; }
-.nt-step-forward-enter-from { opacity: 0; transform: translateX(14px); }
-.nt-step-backward-enter-from { opacity: 0; transform: translateX(-14px); }
-
-@media (max-width: 1050px) and (min-width: 851px) {
-  .purchase-grid { grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; }
-  .purchase-main, .purchase-summary { padding: 16px; }
-  .purchase-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.nt-offer-stage-img {
+  width: 78px;
+  height: 70px;
+  margin-left: auto;
+  object-fit: contain;
+  border-radius: 12px;
 }
-@media (max-width: 850px) {
-  .purchase-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .purchase-summary { position: static; }
-  .purchase-resources { grid-template-columns: minmax(0, 1fr); }
+
+.nt-offer-warning-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--nt-warning-border);
+  border-radius: 10px;
+  background: var(--nt-warning-bg);
+  color: var(--nt-warning-ink);
+  font-size: 12px;
 }
-@media (max-width: 768px) {
-  .nt-purchase-page { padding: 12px 16px calc(92px + env(safe-area-inset-bottom)); }
-  .purchase-topline { flex-wrap: wrap; gap: 8px 12px; }
-  .purchase-steps { width: 100%; justify-content: flex-start; gap: 6px; font-size: 11.5px; }
-  .purchase-steps .step-connector { flex: 1; min-width: 10px; max-width: 36px; }
-  .purchase-heading h1 { font-size: 20px; }
-  .purchase-product-image { width: 36px; height: 36px; border-radius: 8px; }
-  .purchase-main, .purchase-summary { padding: 16px; border-radius: 16px; }
-  .purchase-variant-features { grid-template-columns: minmax(0, 1fr); }
-  .purchase-collapsible > summary { min-height: 44px; }
-  .quantity-control { min-height: 44px; }
-  .quantity-control button { width: 44px; }
-  .inline-plan-review button { min-height: 44px; }
+
+/* >4 SKU 左侧紧凑 Chip 栏 */
+.nt-offer-left-skus {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--nt-offer-divider);
 }
-@media (max-width: 480px) {
-  .purchase-options { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .purchase-option { padding: 12px; }
-  .option-price { font-size: 18px; }
-  .purchase-count { display: none; }
-  .purchase-fulfillment-strip { flex-direction: column; align-items: flex-start; gap: 6px; }
-  .fulfillment-strip-steps { flex-direction: column; align-items: flex-start; gap: 5px; }
-  .fulfillment-step-arrow { display: none; }
+.nt-offer-sku-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--nt-offer-divider);
+  border-radius: 9px;
+  background: var(--nt-offer-note-bg);
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
 }
-@media (max-width: 360px) {
-  .purchase-options { grid-template-columns: minmax(0, 1fr); }
+.nt-offer-sku-chip small {
+  color: var(--ui-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
+.nt-offer-sku-chip:hover:not(:disabled):not(.is-selected) {
+  border-color: var(--ui-border-strong);
+  color: var(--ui-text-primary);
+}
+.nt-offer-sku-chip.is-selected {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+  font-weight: 600;
+}
+.nt-offer-sku-chip.is-selected small { color: var(--ui-accent); }
+.nt-offer-sku-chip.is-unavailable {
+  border-style: dashed;
+  opacity: 0.58;
+}
+
+/* 左标签右要点：结构化键值表 */
+.nt-offer-specs {
+  display: grid;
+  gap: 14px;
+  margin: 18px 0 0;
+  padding: 0;
+}
+
+.nt-offer-spec-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.nt-offer-spec-row + .nt-offer-spec-row {
+  padding-top: 13px;
+  border-top: 1px solid color-mix(in srgb, var(--nt-offer-divider) 65%, transparent);
+}
+
+.nt-offer-spec-row dt {
+  color: var(--ui-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.65;
+}
+
+.nt-offer-spec-row dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.nt-offer-bullet-list {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nt-offer-bullet-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ui-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.nt-offer-bullet-icon {
+  flex: none;
+  margin-top: 3.5px;
+}
+.nt-offer-bullet-icon.is-accent { color: var(--ui-accent); }
+.nt-offer-bullet-icon.is-warn { color: var(--nt-warning-ink); }
+.nt-offer-bullet-icon.is-muted { color: var(--ui-text-muted); }
+
+.nt-offer-notice-copy {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.nt-offer-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border: 1px solid var(--nt-accent-border);
+  border-radius: 6px;
+  background: var(--nt-accent-subtle);
+  color: var(--ui-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  transition: background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease), border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease);
+}
+.nt-offer-tool-chip:hover {
+  background: var(--ui-accent-soft);
+  border-color: var(--ui-accent);
+}
+
+.nt-offer-bullet-more {
+  padding-left: 22px;
+}
+.nt-offer-inline-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--ui-accent);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.nt-offer-inline-trigger:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.nt-offer-signature {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-left: 22px;
+  color: var(--ui-accent);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.nt-offer-signature-dash { opacity: 0.65; }
+.nt-offer-signature-icon { flex: none; opacity: 0.85; }
+
+/* 底部 3 项横向信任保障条 */
+.nt-offer-trust-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  margin: 18px 0 16px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--nt-offer-divider) 65%, transparent);
+}
+
+.nt-offer-trust-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 6px;
+  margin: -3px -6px;
+  border-radius: 8px;
+  color: var(--ui-text-primary);
+  font-size: 12.5px;
+  line-height: 1.4;
+  transition: background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease), color var(--nt-motion-fast, 120ms) var(--nt-motion-ease);
+}
+.nt-offer-trust-item strong {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.nt-offer-trust-item span {
+  color: var(--ui-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.nt-offer-trust-sub {
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nt-offer-trust-icon {
+  flex: none;
+  color: var(--ui-accent);
+}
+.nt-offer-trust-item:hover:not(:disabled) {
+  background: var(--nt-surface-subtle);
+}
+.nt-offer-trust-item.is-interactive { cursor: pointer; }
+.nt-offer-trust-item.is-filled {
+  padding-inline: 8px;
+  margin-inline: -2px;
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+}
+.nt-offer-trust-item.is-filled span { color: var(--ui-accent); opacity: 0.88; }
+.nt-offer-trust-item:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* 大卡外下方极简单行链接条 */
+.nt-offer-footer-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 14px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--ui-text-muted);
+}
+.nt-offer-footer-label {
+  color: var(--ui-text-muted);
+  opacity: 0.78;
+}
+.nt-offer-footer-link {
+  color: var(--ui-text-secondary);
+  cursor: pointer;
+  transition: color var(--nt-motion-fast, 120ms) var(--nt-motion-ease);
+}
+.nt-offer-footer-link:hover { color: var(--ui-accent); }
+.nt-offer-footer-link.is-emphasis {
+  color: var(--ui-text-primary);
+  font-weight: 550;
+}
+
+/* 加载骨架与空态 */
+.nt-offer-loading { display: grid; gap: 14px; }
+.nt-offer-skeleton {
+  border-radius: 16px;
+  background: var(--nt-skeleton-base);
+  animation: nt-offer-pulse 1.4s ease-in-out infinite;
+}
+.nt-offer-skeleton--back { width: 112px; height: 26px; border-radius: 8px; }
+.nt-offer-skeleton--card { height: 540px; border-radius: 20px; }
+@keyframes nt-offer-pulse { 50% { opacity: 0.58; } }
+
+.nt-offer-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 72px 24px;
+  color: var(--ui-text-muted);
+  text-align: center;
+}
+.nt-offer-empty h1 { font-size: 20px; font-weight: 600; color: var(--ui-text-primary); }
+.nt-offer-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 18px;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: 10px;
+  color: var(--ui-text-primary);
+  font-size: 13px;
+  font-weight: 550;
+}
+.nt-offer-retry:hover { border-color: var(--ui-accent); color: var(--ui-accent); }
+
+/* 1280 宽中等屏幕紧凑呼吸 */
+@media (max-width: 1320px) and (min-width: 961px) {
+  .nt-offer-page { padding: 12px 20px 28px; }
+  .nt-offer-topbar { margin-bottom: 10px; }
+  .nt-offer-detail { padding: 22px 24px 20px; }
+  .nt-offer-hero { padding-bottom: 14px; }
+  .nt-offer-specs { gap: 11px; margin-top: 14px; }
+  .nt-offer-spec-row + .nt-offer-spec-row { padding-top: 10px; }
+  .nt-offer-trust-bar { margin: 14px 0 13px; padding-top: 12px; gap: 8px 16px; }
+}
+
+/* 移动端响应式（≤960px 单栏统一大卡，标题头→结账区→详情流程） */
+@media (max-width: 960px) {
+  .nt-offer-page {
+    padding: 12px 16px calc(92px + env(safe-area-inset-bottom));
+  }
+  .nt-offer-shell {
+    grid-template-columns: minmax(0, 1fr);
+    border-radius: 18px;
+  }
+  .nt-offer-mobile-header {
+    display: block;
+    order: 0;
+    padding: 16px 18px 14px;
+    border-bottom: 1px solid var(--nt-offer-divider);
+  }
+  .nt-offer-title--mobile {
+    font-size: 20px;
+  }
+  .nt-offer-detail {
+    order: 2;
+    padding: 16px 18px 20px;
+    border-right: 0;
+    border-top: 1px solid var(--nt-offer-divider);
+  }
+  .nt-offer-detail > .nt-offer-hero {
+    display: none;
+  }
+  .nt-offer-detail > .nt-offer-specs {
+    margin-top: 4px;
+  }
+  .nt-offer-shell :deep(.nt-offer-checkout) {
+    order: 1;
+  }
+}
+
+@media (max-width: 600px) {
+  .nt-offer-detail { padding: 16px 15px 18px; }
+  .nt-offer-spec-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .nt-offer-signature { padding-left: 0; }
+  .nt-offer-trust-bar { gap: 10px 14px; }
+  .nt-offer-stage { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .nt-purchase-page, .summary-price-value, .selected .option-check svg, .purchase-skeleton { animation: none; }
-  .purchase-option, .purchase-primary, .purchase-secondary, .purchase-steps li, .purchase-steps .step-badge, .purchase-steps .step-connector, .purchase-product-image, .purchase-collapsible > summary > svg, .nt-step-forward-enter-active, .nt-step-backward-enter-active { transition: none; }
-  .nt-step-forward-enter-from, .nt-step-backward-enter-from, .purchase-option:hover, .purchase-option:active, .purchase-primary:active, .purchase-secondary:active { transform: none; }
+  .nt-offer-shell,
+  .nt-offer-skeleton { animation: none; }
+  .nt-offer-stage-art { transition: none; }
+  .nt-offer-hero:hover .nt-offer-stage-art { transform: none; }
 }
 </style>
 
 <style>
-.nt-purchase-mobile-bar { display: none; }
-@media (max-width: 768px) {
-  .nt-purchase-mobile-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    position: fixed;
-    inset-inline: 0;
-    bottom: 0;
-    z-index: 60;
-    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
-    border-top: 1px solid var(--ui-border-strong);
-    background: color-mix(in srgb, var(--ui-bg-elevated) 96%, transparent);
-    backdrop-filter: blur(12px);
-    box-shadow: 0 -6px 24px rgba(15, 23, 20, 0.08);
-    font: inherit;
-  }
-  .nt-mobile-purchase-info { min-width: 0; flex: 1; }
-  .nt-mobile-purchase-info strong { display: block; font-size: 19px; line-height: 1.2; font-weight: 650; color: var(--ui-text-primary); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-  .nt-mobile-purchase-info span { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ui-text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .nt-mobile-purchase-action { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; max-width: 58%; flex: none; padding: 10px 16px; border-radius: 10px; font-size: 13.5px; font-weight: 600; white-space: nowrap; }
-  .nt-mobile-purchase-action:disabled { cursor: not-allowed; }
+.nt-offer-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: var(--nt-overlay-scrim, rgba(15, 23, 20, 0.48));
+  backdrop-filter: blur(3px);
+}
+.nt-offer-modal-dialog {
+  position: fixed;
+  z-index: 121;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(86dvh, 780px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: 20px;
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-primary);
+  box-shadow: var(--nt-popover-shadow);
+}
+.nt-offer-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--ui-border);
+  font-size: 16px;
+  font-weight: 650;
+}
+.nt-offer-modal-head button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--ui-bg-soft);
+  color: var(--ui-text-secondary);
+}
+.nt-offer-modal-head button:hover { color: var(--ui-text-primary); }
+.nt-offer-modal-body {
+  padding: 18px 22px 24px;
+  overflow-y: auto;
+  display: grid;
+  gap: 16px;
+}
+.nt-offer-modal-section h3 {
+  font-size: 13.5px;
+  font-weight: 650;
+  margin-bottom: 8px;
+}
+.nt-offer-modal-features {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ui-text-secondary);
+}
+.nt-offer-modal-features li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  line-height: 1.55;
+}
+.nt-offer-modal-features svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--ui-accent);
+}
+.nt-offer-modal-desc {
+  color: var(--ui-text-secondary);
+  font-size: 13.5px;
+  line-height: 1.75;
 }
 </style>

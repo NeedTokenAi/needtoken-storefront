@@ -10,6 +10,16 @@ import {
   resolveFulfillmentPreviewKind,
   resolvePurchaseDescriptionSlots,
 } from '../src/templates/needtoken/lib/purchaseFlowPresentation.ts'
+import {
+  computeFallbackTotalAmount,
+  resolveOfferAfterSales,
+  resolveOfferNotices,
+  resolveOfferPaymentMethodMeta,
+  resolveOfferSkuLayoutMode,
+  resolveOfferStockBadgeState,
+  shouldShowOfferQuantityStepper,
+  splitDescriptionToBullets,
+} from '../src/templates/needtoken/lib/offerCardPresentation.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const USER_ROOT = path.resolve(__dirname, '..')
@@ -125,57 +135,195 @@ test('resolvePurchaseDescriptionSlots deduplicates description so detail card ne
   assert.equal(emptySlots.showDetailDescription, false)
 })
 
-test('ServicePurchasePage and CheckoutPanel enforce deduplicated description, default-collapsed notes and gated gift card UI', () => {
+test('offerCardPresentation handles SKU layout modes, quantity stepper gating and long description truncation', () => {
+  assert.equal(resolveOfferSkuLayoutMode(1, 0), 'single')
+  assert.equal(resolveOfferSkuLayoutMode(2, 1), 'inline_segmented')
+  assert.equal(resolveOfferSkuLayoutMode(4, 0), 'inline_segmented')
+  assert.equal(resolveOfferSkuLayoutMode(5, 1), 'left_chips')
+  assert.equal(resolveOfferSkuLayoutMode(4, 2), 'left_chips')
+
+  assert.equal(shouldShowOfferQuantityStepper(1, 1), false)
+  assert.equal(shouldShowOfferQuantityStepper(null, 1), true)
+  assert.equal(shouldShowOfferQuantityStepper(5, 1), true)
+  assert.equal(shouldShowOfferQuantityStepper(2, 2), false)
+
+  const shortSplit = splitDescriptionToBullets('正规开通；支持续费。数分钟到账')
+  assert.deepEqual(shortSplit.items, ['正规开通', '支持续费', '数分钟到账'])
+  assert.equal(shortSplit.truncated, false)
+
+  const longSplit = splitDescriptionToBullets(
+    '• 第一条特别长的内容' + '测试'.repeat(50) + '\n第二条\n第三条\n第四条被收纳到完整弹窗',
+    3,
+    40,
+  )
+  assert.equal(longSplit.items.length, 3)
+  assert.equal(longSplit.items[0]?.endsWith('…'), true)
+  assert.equal(longSplit.truncated, true)
+
+  assert.equal(computeFallbackTotalAmount('1588.00', 2), '3176.00')
+  assert.equal(computeFallbackTotalAmount('invalid', 1), null)
+})
+
+test('offerCardPresentation injects platform tool links for NeedToken and strips them for reseller white-label tenants', () => {
+  const gptRecharge = resolveOfferNotices('recharge', 'gpt', false)
+  const gptTools = gptRecharge.flatMap(item => item.links ?? []).map(link => link.to)
+  assert.deepEqual(gptTools, ['/tools/codex-account', '/tools/radar'])
+
+  const claudeRecharge = resolveOfferNotices('recharge', 'claude', false)
+  assert.deepEqual(
+    claudeRecharge.flatMap(item => item.links ?? []).map(link => link.to),
+    ['/tools/environment'],
+  )
+
+  const accountNotices = resolveOfferNotices('account', 'gpt', false)
+  assert.deepEqual(
+    accountNotices.flatMap(item => item.links ?? []).map(link => link.to),
+    ['/free-apple-id'],
+  )
+
+  const resellerGpt = resolveOfferNotices('recharge', 'gpt', true)
+  assert.deepEqual(resellerGpt.flatMap(item => item.links ?? []), [])
+
+  assert.equal(resolveOfferAfterSales('recharge', false).showBrandSignature, true)
+  assert.equal(resolveOfferAfterSales('recharge', true).showBrandSignature, false)
+})
+
+test('resolveOfferPaymentMethodMeta maps real channel data without fabricating discounts', () => {
+  const alipay = resolveOfferPaymentMethodMeta({
+    id: 1,
+    name: '支付宝',
+    channel_type: 'alipay',
+    provider_type: 'epay',
+  })
+  assert.equal(alipay.mark, 'alipay')
+  assert.equal(alipay.fallbackIconSrc, '/payment/alipay.svg')
+  assert.equal(alipay.descriptionKey, 'needtoken.offerPage.paymentDesc.alipay')
+  assert.equal(alipay.badgeText, '')
+
+  const usdt = resolveOfferPaymentMethodMeta({
+    id: 2,
+    name: 'USDT (TRC20)',
+    channel_type: 'tron-usdt',
+    provider_type: 'dujiaopay',
+  })
+  assert.equal(usdt.mark, 'usdt')
+  assert.equal(usdt.networkLabel, 'TRC20')
+  assert.equal(usdt.descriptionKey, 'needtoken.offerPage.paymentDesc.usdtNetwork')
+  assert.equal(usdt.badgeText, '')
+
+  const withFee = resolveOfferPaymentMethodMeta(
+    {
+      id: 3,
+      name: 'Stripe',
+      channel_type: 'stripe',
+      fee_policy: 'customer_surcharge',
+      fee_rate: '2.5',
+      fixed_fee: '0.00',
+    },
+    { feeRateText: '2.50%' },
+  )
+  assert.equal(withFee.badgeTone, 'fee')
+  assert.equal(withFee.badgeText, '+2.50%')
+
+  const hiddenStock = resolveOfferStockBadgeState(
+    { stock_status: 'in_stock', stock_quantity_hidden: true },
+    { stock_status: 'in_stock', stock_quantity_hidden: true, auto_stock_available: 3 },
+  )
+  assert.equal(hiddenStock.state, 'available')
+  assert.equal(hiddenStock.showCount, false)
+})
+
+test('one-screen offer page, CheckoutPanel and guest credential banner enforce all architecture invariants', () => {
   const purchaseSrc = fs.readFileSync(
     path.join(USER_ROOT, 'src/templates/needtoken/components/ServicePurchasePage.vue'),
     'utf8',
   )
-  const checkoutSrc = fs.readFileSync(
+  const offerCheckoutSrc = fs.readFileSync(
+    path.join(USER_ROOT, 'src/templates/needtoken/components/OfferCheckoutPane.vue'),
+    'utf8',
+  )
+  const offerFlowSrc = fs.readFileSync(
+    path.join(USER_ROOT, 'src/templates/needtoken/components/OfferFlowStrip.vue'),
+    'utf8',
+  )
+  const checkoutPanelSrc = fs.readFileSync(
     path.join(USER_ROOT, 'src/templates/needtoken/components/CheckoutPanel.vue'),
     'utf8',
   )
+  const paymentViewSrc = fs.readFileSync(path.join(USER_ROOT, 'src/views/Payment.vue'), 'utf8')
+  const guestOrderViewSrc = fs.readFileSync(path.join(USER_ROOT, 'src/views/GuestOrderDetail.vue'), 'utf8')
+  const bannerSrc = fs.readFileSync(path.join(USER_ROOT, 'src/components/GuestAutoPasswordBanner.vue'), 'utf8')
 
-  // 描述绝不在 SKU 详情区复读
-  assert.equal(purchaseSrc.includes('selected-description'), false)
-  assert.equal(purchaseSrc.includes('descriptionSlots.headerSubtitle'), true)
+  // ServicePurchasePage 彻底取消两步拆页，合为单张一屏一体大卡
+  assert.equal(purchaseSrc.includes('data-offer-onescreen'), true)
+  assert.equal(purchaseSrc.includes('data-offer-card'), true)
+  assert.equal(purchaseSrc.includes('inlineCheckout'), false)
+  assert.equal(purchaseSrc.includes('<InvoiceRequestEditor headless'), true)
+  assert.equal(purchaseSrc.includes('data-offer-invoice-trigger'), true)
+  assert.equal(purchaseSrc.includes('data-offer-support-trigger'), true)
 
-  // 所有商品说明与须知 <details> 默认折叠，不再受 compactCheckout 强制桌面展开
-  assert.equal(purchaseSrc.includes(':open="!compactCheckout"'), false)
-  assert.equal(purchaseSrc.includes('<details class="purchase-collapsible">'), true)
-  assert.equal(purchaseSrc.includes('<details class="purchase-collapsible inline-product-content">'), true)
+  // OfferCheckoutPane 启用自动预选渠道 + 游客单邮箱自动签发密码 + 严格礼品卡门禁
+  assert.equal(offerCheckoutSrc.includes('autoSelectFirstChannel: true'), true)
+  assert.equal(offerCheckoutSrc.includes('guestAutoPassword: true'), true)
+  assert.equal(offerCheckoutSrc.includes('v-if="voucherUi.allowGiftCard"'), true)
+  assert.equal(offerCheckoutSrc.includes('data-offer-optional-password'), true)
+  assert.equal(offerCheckoutSrc.includes('data-offer-mobile-bar'), true)
 
-  // CheckoutPanel 不再存在绕过 showBalanceOption 的裸礼品卡块，且必须具备折叠双码与移动端吸底支付栏
-  assert.equal(checkoutSrc.includes('v-if="userAuthStore.isAuthenticated && !isResellerTenant" class="nt-checkout-giftcard"'), false)
-  assert.equal(checkoutSrc.includes('v-if="voucherUi.allowGiftCard" class="nt-voucher-tabs"'), true)
-  assert.equal(checkoutSrc.includes('data-checkout-vouchers'), true)
-  assert.equal(checkoutSrc.includes('data-checkout-mobile-bar'), true)
+  // OfferFlowStrip 具备授权安全气泡
+  assert.equal(offerFlowSrc.includes('data-offer-auth-help-trigger'), true)
+  assert.equal(offerFlowSrc.includes('data-offer-auth-popover'), true)
+
+  // CheckoutPanel 仍保留给 /checkout 独立路由使用并守卫礼品卡门禁
+  assert.equal(checkoutPanelSrc.includes('v-if="voucherUi.allowGiftCard" class="nt-voucher-tabs"'), true)
+  assert.equal(checkoutPanelSrc.includes('data-checkout-vouchers'), true)
+
+  // /pay 与 /guest/orders/:order_no 均接入游客自动查单密码防丢横幅，且绝不写 localStorage 或 console.log
+  assert.equal(paymentViewSrc.includes('GuestAutoPasswordBanner'), true)
+  assert.equal(guestOrderViewSrc.includes('GuestAutoPasswordBanner'), true)
+  assert.equal(bannerSrc.includes('localStorage'), false)
+  assert.equal(bannerSrc.includes('console.log'), false)
 })
 
-test('all three locale files define complete checkoutVouchers and purchaseCompact keys', () => {
+test('all three locale files define complete checkoutVouchers, purchaseCompact and offerPage keys', () => {
   const requiredVoucherKeys = [
-    'summaryBoth',
-    'summaryCouponOnly',
-    'tabCoupon',
-    'tabGiftCard',
-    'tabsLabel',
-    'applyAction',
-    'clearAction',
-    'appliedBadge',
-    'savedBadge',
+    'summaryBoth', 'summaryCouponOnly', 'tabCoupon', 'tabGiftCard',
+    'tabsLabel', 'applyAction', 'clearAction', 'appliedBadge', 'savedBadge',
   ]
   const requiredCompactKeys = [
-    'confirmAndCheckout',
-    'payNow',
-    'stepPayShort',
-    'stepDeliveryShort',
-    'highlightsTitle',
-    'fulfillmentPreviewTitle',
-    'detailsToggle',
-    'checkoutDetailsToggle',
-    'selectedPlanSummary',
-    'securePaymentHint',
-    'invoiceRequestShort',
+    'confirmAndCheckout', 'payNow', 'stepPayShort', 'stepDeliveryShort',
+    'highlightsTitle', 'fulfillmentPreviewTitle', 'detailsToggle', 'checkoutDetailsToggle',
+    'selectedPlanSummary', 'securePaymentHint', 'invoiceRequestShort',
   ]
+  const requiredOfferLeafPaths = [
+    'backToCatalog', 'unitPriceLabel', 'orderTotalLabel', 'defaultUnit',
+    'totalUnitSuffix', 'unitMultiplyHint', 'perPeriodTag', 'stockPurchasable',
+    'memberOnlyHint', 'secureHint', 'submitOrder', 'paymentModePrefix',
+    'paymentFeeSuffix', 'noChannelsHint', 'contactSupportAction',
+    'contactEmailLabel', 'contactEmailPlaceholder', 'contactEmailHint',
+    'contactEmailRequired', 'haveAccountLogin', 'customPasswordToggle',
+    'customPasswordPlaceholder', 'signedInAs', 'voucherTriggerCoupon',
+    'voucherTriggerBoth', 'viewMoreBenefits', 'fullProductDetails',
+    'closeDetails', 'relatedBarLabel', 'brandSignature',
+    'labels.benefits', 'labels.notices', 'labels.afterSales',
+    'deliveryModes.recharge', 'deliveryModes.account', 'deliveryModes.auto',
+    'defaultBenefits.recharge', 'defaultBenefits.account', 'defaultBenefits.auto',
+    'tools.accountCheck', 'tools.resetRadar', 'tools.envCheck', 'tools.appleId', 'tools.apiDocs',
+    'afterSales.recharge', 'afterSales.account', 'afterSales.auto',
+    'trust.warrantyTitle', 'trust.warrantySub', 'trust.invoiceTitle',
+    'trust.invoiceSub', 'trust.invoiceFilled', 'trust.supportTitle', 'trust.supportSub',
+    'flow.recharge.s1', 'flow.recharge.s2', 'flow.recharge.s3',
+    'flow.account.s1', 'flow.account.s2', 'flow.account.s3',
+    'flow.auto.s1', 'flow.auto.s2', 'flow.auto.s3',
+    'authHelp.triggerAria', 'authHelp.title', 'authHelp.body', 'authHelp.note',
+    'paymentDesc.alipay', 'paymentDesc.wechat', 'paymentDesc.usdt',
+    'paymentDesc.usdtNetwork', 'paymentDesc.crypto', 'paymentDesc.cryptoNetwork',
+    'paymentDesc.paypal', 'paymentDesc.card', 'paymentDesc.unionpay', 'paymentDesc.generic',
+    'guestCredBanner.title', 'guestCredBanner.hint', 'guestCredBanner.copyAction',
+    'guestCredBanner.copied', 'guestCredBanner.dismiss',
+    'guestCredBanner.orderNoLabel', 'guestCredBanner.emailLabel', 'guestCredBanner.passwordLabel',
+  ]
+
+  const getPath = (obj: any, dotPath: string): unknown => dotPath.split('.').reduce((acc, seg) => acc?.[seg], obj)
 
   for (const localeFile of ['zh-CN.json', 'zh-TW.json', 'en-US.json']) {
     const data = JSON.parse(
@@ -183,23 +331,30 @@ test('all three locale files define complete checkoutVouchers and purchaseCompac
     )
     const vouchers = data?.needtoken?.checkoutVouchers
     const compact = data?.needtoken?.purchaseCompact
+    const offerPage = data?.needtoken?.offerPage
     assert.ok(vouchers, `${localeFile} missing needtoken.checkoutVouchers`)
     assert.ok(compact, `${localeFile} missing needtoken.purchaseCompact`)
+    assert.ok(offerPage, `${localeFile} missing needtoken.offerPage`)
 
     for (const key of requiredVoucherKeys) {
       assert.equal(typeof vouchers[key], 'string', `${localeFile} checkoutVouchers.${key} must be string`)
-      assert.ok(vouchers[key].trim().length > 0, `${localeFile} checkoutVouchers.${key} must not be empty`)
+      assert.ok(vouchers[key].trim().length > 0)
     }
     for (const key of requiredCompactKeys) {
       assert.equal(typeof compact[key], 'string', `${localeFile} purchaseCompact.${key} must be string`)
-      assert.ok(compact[key].trim().length > 0, `${localeFile} purchaseCompact.${key} must not be empty`)
+      assert.ok(compact[key].trim().length > 0)
     }
     for (const kind of ['recharge', 'account', 'auto']) {
       for (const step of ['s1', 's2', 's3']) {
         const text = compact?.fulfillmentSteps?.[kind]?.[step]
-        assert.equal(typeof text, 'string', `${localeFile} fulfillmentSteps.${kind}.${step} must be string`)
-        assert.ok(text.trim().length > 0, `${localeFile} fulfillmentSteps.${kind}.${step} must not be empty`)
+        assert.equal(typeof text, 'string')
+        assert.ok(text.trim().length > 0)
       }
+    }
+    for (const leaf of requiredOfferLeafPaths) {
+      const value = getPath(offerPage, leaf)
+      assert.equal(typeof value, 'string', `${localeFile} offerPage.${leaf} must be string`)
+      assert.ok((value as string).trim().length > 0, `${localeFile} offerPage.${leaf} must not be empty`)
     }
   }
 })

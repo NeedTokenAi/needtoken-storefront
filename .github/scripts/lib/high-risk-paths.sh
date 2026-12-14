@@ -90,6 +90,8 @@ is_high_risk_path() {
       frontend/user/src/composables/useOrderDetail.ts | \
       frontend/user/src/composables/useGuestOrderDetail.ts | \
       frontend/user/src/views/OrderDetail.vue | frontend/user/src/views/GuestOrderDetail.vue | \
+      frontend/user/src/views/Payment.vue | frontend/user/src/utils/guestOrderAuth.ts | \
+      frontend/user/src/components/GuestAutoPasswordBanner.vue | \
       frontend/user/src/templates/vault/OrderDetail.vue | frontend/user/src/templates/vault/GuestOrderDetail.vue | \
       frontend/user/src/templates/atelier/OrderDetail.vue | frontend/user/src/templates/atelier/GuestOrderDetail.vue | \
       frontend/user/src/views/PersonalCenter.vue | frontend/user/src/views/personal/GiftCardPanel.vue | \

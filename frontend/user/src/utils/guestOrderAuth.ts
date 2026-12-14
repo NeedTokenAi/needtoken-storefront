@@ -4,6 +4,9 @@ export interface GuestOrderAuth {
 }
 
 const GUEST_ORDER_AUTH_KEY = 'guest_order_auth'
+const GUEST_ORDER_AUTO_ISSUED_KEY = 'guest_order_auto_auth_order'
+const AUTO_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+const AUTO_PASSWORD_DEFAULT_LENGTH = 12
 const EMPTY_GUEST_ORDER_AUTH: GuestOrderAuth = {
   email: '',
   order_password: '',
@@ -12,6 +15,7 @@ const EMPTY_GUEST_ORDER_AUTH: GuestOrderAuth = {
 type GuestOrderAuthStorage = 'sessionStorage' | 'localStorage'
 
 let volatileGuestOrderAuth: GuestOrderAuth | null = null
+let volatileAutoIssuedOrderNo = ''
 
 const normalizeGuestOrderAuth = (auth: Partial<GuestOrderAuth>): GuestOrderAuth => ({
   email: typeof auth.email === 'string' ? auth.email : '',
@@ -93,7 +97,78 @@ export const saveGuestOrderAuth = (auth: GuestOrderAuth) => {
 
 export const clearGuestOrderAuth = () => {
   volatileGuestOrderAuth = null
+  volatileAutoIssuedOrderNo = ''
   if (typeof window === 'undefined') return
   removeStorage('sessionStorage', GUEST_ORDER_AUTH_KEY)
   removeStorage('localStorage', GUEST_ORDER_AUTH_KEY)
+  removeStorage('sessionStorage', GUEST_ORDER_AUTO_ISSUED_KEY)
+  removeStorage('localStorage', GUEST_ORDER_AUTO_ISSUED_KEY)
+}
+
+/**
+ * 使用浏览器 CSPRNG 生成无歧义高强度游客查单密码（默认 12 位，排除 0/O/1/I/l）。
+ * 字符表长度恰为 32（2^5），按位掩码采样零模偏差；仅驻留内存与 sessionStorage。
+ */
+export const generateAutoGuestPassword = (
+  length = AUTO_PASSWORD_DEFAULT_LENGTH,
+  fillRandomBytes?: (bytes: Uint8Array) => void,
+): string => {
+  const safeLength = Math.max(8, Math.min(32, Math.floor(length) || AUTO_PASSWORD_DEFAULT_LENGTH))
+  const bytes = new Uint8Array(safeLength)
+  if (typeof fillRandomBytes === 'function') {
+    fillRandomBytes(bytes)
+  } else if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    throw new Error('secure random generator unavailable')
+  }
+  let output = ''
+  for (let i = 0; i < safeLength; i += 1) {
+    output += AUTO_PASSWORD_ALPHABET[bytes[i]! & 31]!
+  }
+  return output
+}
+
+/**
+ * 标记当前浏览器标签页会话中该订单使用了前端自动签发的查单密码，
+ * 用于在 /pay 与 /guest/orders/:order_no 顶部渲染一次性复制横幅。
+ * 严格仅存内存与 sessionStorage，绝不写入 localStorage。
+ */
+export const markGuestOrderAutoPasswordIssued = (orderNo: string) => {
+  const normalized = String(orderNo || '').trim()
+  volatileAutoIssuedOrderNo = normalized
+  if (typeof window === 'undefined') return
+  if (normalized) {
+    writeStorage('sessionStorage', GUEST_ORDER_AUTO_ISSUED_KEY, normalized)
+  } else {
+    removeStorage('sessionStorage', GUEST_ORDER_AUTO_ISSUED_KEY)
+  }
+  removeStorage('localStorage', GUEST_ORDER_AUTO_ISSUED_KEY)
+}
+
+export const isGuestOrderAutoPasswordIssued = (orderNo: string): boolean => {
+  const normalized = String(orderNo || '').trim()
+  if (!normalized) return false
+  const auth = loadGuestOrderAuth()
+  if (!auth.email || !auth.order_password) return false
+  if (volatileAutoIssuedOrderNo === normalized) return true
+  if (typeof window === 'undefined') return false
+  const stored = String(readStorage('sessionStorage', GUEST_ORDER_AUTO_ISSUED_KEY) || '').trim()
+  if (stored === normalized) {
+    volatileAutoIssuedOrderNo = stored
+    return true
+  }
+  return false
+}
+
+export const clearGuestOrderAutoPasswordIssued = (orderNo?: string) => {
+  const normalized = String(orderNo || '').trim()
+  if (!normalized || volatileAutoIssuedOrderNo === normalized) {
+    volatileAutoIssuedOrderNo = ''
+  }
+  if (typeof window === 'undefined') return
+  if (!normalized || String(readStorage('sessionStorage', GUEST_ORDER_AUTO_ISSUED_KEY) || '').trim() === normalized) {
+    removeStorage('sessionStorage', GUEST_ORDER_AUTO_ISSUED_KEY)
+  }
+  removeStorage('localStorage', GUEST_ORDER_AUTO_ISSUED_KEY)
 }

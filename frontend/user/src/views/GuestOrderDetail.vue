@@ -42,6 +42,7 @@
       </div>
 
       <div v-else-if="viewState === 'detail' && order" class="space-y-6">
+        <GuestAutoPasswordBanner :order-no="order.order_no" />
         <InvoiceRequestNotice v-if="invoiceEnabled" :order="order" />
         <AssetVaultClaimPanel :order="order" :guest-auth="auth" />
         <SubscriptionAuthorizationPanel :order="order" :guest-auth="auth" />
@@ -419,6 +420,7 @@
 import SubscriptionAuthorizationPanel from "../components/SubscriptionAuthorizationPanel.vue"
 import AssetVaultClaimPanel from "../components/AssetVaultClaimPanel.vue"
 import OrderAfterSalesPanel from "../components/OrderAfterSalesPanel.vue"
+import GuestAutoPasswordBanner from "../components/GuestAutoPasswordBanner.vue"
 import { Copy, Check, Download, Info, Image as ImageIcon } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'

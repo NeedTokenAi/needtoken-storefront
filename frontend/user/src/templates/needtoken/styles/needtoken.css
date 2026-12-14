@@ -144,6 +144,21 @@ body.nt-tokens {
   --nt-art-stroke: #c4d0c7;
   --nt-art-line: #d4ddd5;
   --nt-art-shadow: rgba(38, 57, 47, 0.1);
+
+  /* 一屏一体化购买大卡令牌（浅色：清透翠绿白底极光） */
+  --nt-offer-shell-bg: linear-gradient(180deg, #ffffff 0%, #fbfdfc 100%);
+  --nt-offer-checkout-bg: rgba(241, 246, 243, 0.44);
+  --nt-offer-shell-border: rgba(15, 23, 20, 0.1);
+  --nt-offer-divider: rgba(15, 23, 20, 0.08);
+  --nt-offer-top-sheen: linear-gradient(90deg, transparent, rgba(13, 148, 115, 0.28), transparent);
+  --nt-offer-dot-color: rgba(13, 148, 115, 0.18);
+  --nt-offer-ambient-glow: rgba(13, 148, 115, 0.085);
+  --nt-offer-flow-bg: #f3f7f5;
+  --nt-offer-flow-line: rgba(15, 23, 20, 0.13);
+  --nt-offer-flow-pulse: linear-gradient(90deg, transparent, #0d9473, transparent);
+  --nt-offer-note-bg: #f2f6f4;
+  --nt-offer-cta-bg: #0d9473;
+  --nt-offer-cta-shadow: 0 6px 20px -6px rgba(13, 148, 115, 0.45);
 }
 
 /* ---------- 深色主题令牌 ---------- */
@@ -260,6 +275,21 @@ body.nt-tokens {
   --nt-art-stroke: rgba(148, 163, 184, 0.28);
   --nt-art-line: rgba(148, 163, 184, 0.18);
   --nt-art-shadow: rgba(0, 0, 0, 0.45);
+
+  /* 一屏一体化购买大卡令牌（深色：深邃翡翠炭黑微光） */
+  --nt-offer-shell-bg: linear-gradient(180deg, #101614 0%, #0b100e 100%);
+  --nt-offer-checkout-bg: rgba(255, 255, 255, 0.018);
+  --nt-offer-shell-border: rgba(148, 179, 165, 0.15);
+  --nt-offer-divider: rgba(148, 179, 165, 0.11);
+  --nt-offer-top-sheen: linear-gradient(90deg, transparent, rgba(45, 212, 167, 0.34), transparent);
+  --nt-offer-dot-color: rgba(45, 212, 167, 0.2);
+  --nt-offer-ambient-glow: rgba(45, 212, 167, 0.1);
+  --nt-offer-flow-bg: rgba(255, 255, 255, 0.03);
+  --nt-offer-flow-line: rgba(148, 179, 165, 0.18);
+  --nt-offer-flow-pulse: linear-gradient(90deg, transparent, #2dd4a7, transparent);
+  --nt-offer-note-bg: rgba(255, 255, 255, 0.038);
+  --nt-offer-cta-bg: #2dd4a7;
+  --nt-offer-cta-shadow: 0 8px 26px -8px rgba(45, 212, 167, 0.36);
 }
 
 .nt-scope {

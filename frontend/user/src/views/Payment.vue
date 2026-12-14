@@ -12,6 +12,12 @@
         <CheckoutSteps plain class="w-full sm:w-[26rem]" current-step="payment" />
       </div>
 
+      <GuestAutoPasswordBanner
+        v-if="!loading && !showGuestAuthForm && order"
+        :order-no="order.order_no"
+        class="mb-6"
+      />
+
       <!-- Loading Skeleton -->
       <div v-if="loading" class="space-y-6">
         <div class="theme-float rounded-[22px] bg-card p-5 md:p-6 space-y-4">
@@ -497,6 +503,7 @@ import PaymentAmountBreakdown from '../components/payment/PaymentAmountBreakdown
 import PaymentChannelSelector from '../components/payment/PaymentChannelSelector.vue'
 import EmptyState from '../components/EmptyState.vue'
 import CheckoutSteps from '../components/checkout/CheckoutSteps.vue'
+import GuestAutoPasswordBanner from '../components/GuestAutoPasswordBanner.vue'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
