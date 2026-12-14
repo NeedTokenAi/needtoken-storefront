@@ -72,10 +72,7 @@
               </button>
               <Transition name="nt-menu" @before-enter="showEnteringPanel" @before-leave="hideLeavingPanel">
               <div v-if="openGroup === node.key" :id="`nt-nav-panel-${node.key}`" class="nt-nav-dropdown" :aria-labelledby="`nt-nav-${node.key}`">
-                <template v-for="item in node.items" :key="item.key">
-                  <span v-if="item.disabled" class="nt-nav-dropdown-link is-disabled" aria-disabled="true">{{ item.label }}<em>{{ item.badge }}</em></span>
-                  <RouterLink v-else :to="item.path" class="nt-nav-dropdown-link" :class="isActive(item) ? 'text-primary bg-primary/5' : 'text-muted-foreground'" :aria-current="isActive(item) ? 'page' : undefined" @click="closeMenus">{{ item.label }}<ArrowUpRight class="h-3.5 w-3.5 opacity-50" /></RouterLink>
-                </template>
+                <RouterLink v-for="item in node.items" :key="item.key" :to="item.path" class="nt-nav-dropdown-link" :class="isActive(item) ? 'text-primary bg-primary/5' : 'text-muted-foreground'" :aria-current="isActive(item) ? 'page' : undefined" @click="closeMenus">{{ item.label }}<ArrowUpRight class="h-3.5 w-3.5 opacity-50" /></RouterLink>
               </div>
               </Transition>
             </div>
@@ -179,10 +176,7 @@
                     <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="mobileGroup === node.key ? 'rotate-180' : ''" />
                   </button>
                   <div v-if="mobileGroup === node.key" :id="`nt-mobile-${node.key}`" class="ml-3 border-l border-border pl-2">
-                    <template v-for="item in node.items" :key="`m-${item.key}`">
-                      <span v-if="item.disabled" class="nt-mobile-disabled flex items-center justify-between rounded px-3 py-2 text-sm text-muted-foreground" aria-disabled="true">{{ item.label }}<em class="text-[11px] not-italic">{{ item.badge }}</em></span>
-                      <RouterLink v-else :to="item.path" class="block rounded px-3 py-2 text-sm hover:bg-secondary" :class="isActive(item) ? 'text-primary' : 'text-muted-foreground'" :aria-current="isActive(item) ? 'page' : undefined" @click="closeMenus">{{ item.label }}</RouterLink>
-                    </template>
+                    <RouterLink v-for="item in node.items" :key="`m-${item.key}`" :to="item.path" class="block rounded px-3 py-2 text-sm hover:bg-secondary" :class="isActive(item) ? 'text-primary' : 'text-muted-foreground'" :aria-current="isActive(item) ? 'page' : undefined" @click="closeMenus">{{ item.label }}</RouterLink>
                   </div>
                 </div>
               </template>
@@ -249,9 +243,10 @@ import { useAppStore } from '../../../stores/app'
 import { useUserAuthStore } from '../../../stores/userAuth'
 import { getImageUrl } from '../../../utils/image'
 import { authReturnPath as safeAuthReturnPath } from '../../../utils/authReturnPath'
-import { API_PLANS_PATH, API_SERVICES_PATH, CATEGORY_SLUGS, NEEDTOKEN_BRAND_NAME, NEEDTOKEN_BRAND_ICON, NEEDTOKEN_TOUCH_ICON } from '../config'
+import { API_PLANS_PATH, API_SERVICES_PATH, NEEDTOKEN_BRAND_NAME, NEEDTOKEN_BRAND_ICON, NEEDTOKEN_TOUCH_ICON } from '../config'
 import BrandMark from '../components/BrandMark.vue'
-import NavAnimatedIcon, { type NavIconName } from '../components/NavAnimatedIcon.vue'
+import NavAnimatedIcon from '../components/NavAnimatedIcon.vue'
+import { buildNeedtokenNavNodes, isNeedtokenNavItemActive } from '../lib/navigation'
 import NeedtokenFooter from '../components/NeedtokenFooter.vue'
 import GhostFibersBackground from '../components/GhostFibersBackground.vue'
 import SupportWidget from '../components/SupportWidget.vue'
@@ -366,39 +361,10 @@ watch(() => appStore.isResellerTenant, (isReseller) => {
 const support = computed(() => normalizeNeedtokenSupport(appStore.isResellerTenant ? undefined : appStore.config?.needtoken_support, !appStore.isResellerTenant))
 const raiseSupport = computed(() => /^\/(?:products\/|checkout(?:\/|$)|pay(?:ment)?(?:\/|$))/.test(route.path))
 
-interface NavLink { kind: 'link'; key: string; path: string; label: string; icon?: NavIconName; disabled?: boolean; badge?: string }
-interface NavTopLink extends NavLink { icon: NavIconName }
-interface NavGroup { kind: 'group'; key: string; label: string; icon: NavIconName; items: NavLink[] }
+const navNodes = computed(() => buildNeedtokenNavNodes(t, { apiServicesPath: API_SERVICES_PATH }))
 
-const link = (key: string, path: string, label: string, extra: Partial<NavLink> = {}): NavLink => ({ kind: 'link', key, path, label, ...extra })
-const navNodes = computed<(NavTopLink | NavGroup)[]>(() => [
-  { kind: 'link', key: 'home', path: '/', label: t('needtoken.nav.home'), icon: 'home' },
-  { kind: 'group', key: 'personal', label: t('needtoken.nav.personal'), icon: 'personal', items: [
-    link('recharge', `/categories/${CATEGORY_SLUGS.recharge}`, t('needtoken.nav.recharge')),
-    link('rental', `/categories/${CATEGORY_SLUGS.rental}`, t('needtoken.nav.rental')),
-    link('workstation', '', t('needtoken.nav.workstation'), { disabled: true, badge: t('needtoken.nav.comingSoon') }),
-  ] },
-  { kind: 'link', key: 'redeem', path: '/redeem', label: t('needtoken.nav.redeem'), icon: 'redeem' },
-  { kind: 'group', key: 'gateway', label: t('needtoken.nav.gateway'), icon: 'gateway', items: [
-    link('plans', API_SERVICES_PATH, t('needtoken.nav.plans')),
-    link('models', '/models', t('needtoken.nav.models')),
-    link('rankings', '/rankings', t('needtoken.nav.rankings')),
-    link('docs', '/docs', t('needtoken.nav.docs')),
-  ] },
-  { kind: 'link', key: 'radar', path: '/tools/radar', label: t('needtoken.nav.radar'), icon: 'radar' },
-  { kind: 'link', key: 'accountCheck', path: '/tools/codex-account', label: t('needtoken.nav.accountCheck'), icon: 'accountCheck' },
-  { kind: 'group', key: 'help', label: t('needtoken.nav.help'), icon: 'help', items: [
-    link('blog', '/blog', t('needtoken.nav.blog')),
-    link('faq', '/faq', t('needtoken.nav.faq')),
-  ] },
-])
-
-const isActive = (item: { key: string; path?: string; disabled?: boolean }) => {
-  if (item.disabled || !item.path) return false
-  if (item.key === 'plans') return [API_PLANS_PATH, API_SERVICES_PATH].some(path => route.path === path || route.path.startsWith(`${path}/`))
-  if (item.key === 'accountCheck') return ['/tools/codex-account', '/tools/environment'].some(path => route.path === path || route.path.startsWith(`${path}/`))
-  return item.path === '/' ? route.path === '/' : route.path === item.path || route.path.startsWith(`${item.path}/`)
-}
+const isActive = (item: { key: string; path?: string }) =>
+  isNeedtokenNavItemActive(route.path, item, { apiPlansPath: API_PLANS_PATH, apiServicesPath: API_SERVICES_PATH })
 
 function setGroupEl(key: string, el: Element | ComponentPublicInstance | null) {
   if (el instanceof HTMLElement) groupEls.set(key, el)
@@ -517,8 +483,6 @@ onUnmounted(() => {
 .nt-nav-dropdown { position: absolute; top: calc(100% + 10px); left: 0; z-index: 60; width: max-content; min-width: 192px; max-width: min(320px, 70vw); padding: 8px; border: 1px solid var(--ui-border); border-radius: 16px; background: var(--ui-bg-elevated); box-shadow: var(--nt-popover-shadow); transform-origin: top left; }
 .nt-nav-dropdown-link { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 40px; padding: 8px 12px; border-radius: 10px; font-size: 13px; }
 .nt-nav-dropdown-link:hover { color: var(--ui-accent); background: var(--ui-bg-soft); }
-.nt-nav-dropdown-link.is-disabled { color: var(--ui-text-muted); cursor: default; }
-.nt-nav-dropdown-link.is-disabled em, .nt-mobile-disabled em { font-style: normal; font-size: 11px; color: var(--nt-warning-ink); }
 .nt-language-options, .nt-mobile-navigation, .nt-account-menu { box-shadow: var(--nt-popover-shadow); transform-origin: top right; }
 .nt-account-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; padding: 7px 10px; border-radius: 9px; font-size: 13px; color: var(--ui-text-primary); text-align: left; }
 .nt-account-item:hover:not(:disabled) { background: var(--ui-bg-soft); color: var(--ui-accent); }
