@@ -64,6 +64,8 @@ func registerChannelRoutes(
 		channelAPI.POST("/needtoken-ops/redemptions/batches/:batch_no/void", opsHandler.VoidRedemptionBatch)
 		channelAPI.GET("/needtoken-ops/pricing", opsHandler.Pricing)
 		channelAPI.PATCH("/needtoken-ops/pricing", opsHandler.UpdatePricing)
+		channelAPI.GET("/needtoken-ops/display-settings", opsHandler.DisplaySettings)
+		channelAPI.PATCH("/needtoken-ops/display-settings", opsHandler.UpdateDisplaySettings)
 		channelAPI.GET("/needtoken-ops/acquiring/channels", opsHandler.AcquiringChannels)
 		channelAPI.POST("/needtoken-ops/acquiring/channels/sync", opsHandler.UpsertAcquiringChannel)
 		channelAPI.PATCH("/needtoken-ops/acquiring/channels/:id/status", opsHandler.UpdateAcquiringChannelStatus)

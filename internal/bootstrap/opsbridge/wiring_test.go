@@ -1947,3 +1947,165 @@ func TestOpsBridgeAcquiringSummaryPaymentsRefreshAndWebhookLogs(t *testing.T) {
 		t.Fatalf("unexpected webhook log item: %+v", logResp.Data.Items[0])
 	}
 }
+
+func setupDisplaySettingsTestEnv(t *testing.T) (*gin.Engine, *settingsapp.Service) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	dsn := fmt.Sprintf("file:opsbridge_display_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql.DB: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+
+	if err := db.AutoMigrate(&settingsgormstore.SettingRecord{}); err != nil {
+		t.Fatalf("auto migrate settings: %v", err)
+	}
+
+	settingsSvc := settingsapp.NewService(settingsgormstore.New(db))
+	handler := NewHandler(&container.Container{
+		SettingService: settingsSvc,
+	})
+
+	router := gin.New()
+	router.GET("/api/v1/channel/needtoken-ops/display-settings", handler.DisplaySettings)
+	router.PATCH("/api/v1/channel/needtoken-ops/display-settings", handler.UpdateDisplaySettings)
+	return router, settingsSvc
+}
+
+func TestOpsBridgeDisplaySettingsHTTPAndSiteConfigPreservation(t *testing.T) {
+	router, settingsSvc := setupDisplaySettingsTestEnv(t)
+
+	// 1. Cold start without site_config defaults to fiat_cards_only.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/channel/needtoken-ops/display-settings", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET cold start status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var env struct {
+		StatusCode int                         `json:"status_code"`
+		Data       opscontract.DisplaySettings `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode GET response: %v", err)
+	}
+	if env.StatusCode != 0 || env.Data.Source != "storefront" || env.Data.Freshness != "fresh" || env.Data.HomePaymentBadgesMode != opscontract.HomePaymentBadgesModeFiatCardsOnly {
+		t.Fatalf("unexpected cold start payload: %+v", env)
+	}
+
+	// 2. Seed existing site_config keys to ensure PATCH preserves every sibling field.
+	if _, err := settingsSvc.Update(constants.SettingKeySiteConfig, map[string]interface{}{
+		"currency": "CNY",
+		"brand": map[string]interface{}{
+			"site_name": "NeedToken.AI",
+			"site_url":  "https://needtoken.ai",
+		},
+		"needtoken_pricing": map[string]interface{}{
+			"default_display_currency": "USD",
+			"usd_cny_rate":             "7.25",
+		},
+		"needtoken_support": map[string]interface{}{
+			"enabled":        true,
+			"business_email": "business@needtoken.ai",
+		},
+	}); err != nil {
+		t.Fatalf("seed site_config: %v", err)
+	}
+
+	// 3. Cycle through all 3 valid modes via PATCH and verify both GET and GetConfig().
+	for _, want := range []string{
+		opscontract.HomePaymentBadgesModeAll,
+		opscontract.HomePaymentBadgesModeHidden,
+		opscontract.HomePaymentBadgesModeFiatCardsOnly,
+	} {
+		body, _ := json.Marshal(map[string]string{"home_payment_badges_mode": want})
+		patchRec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/channel/needtoken-ops/display-settings", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(patchRec, req)
+		if patchRec.Code != http.StatusOK {
+			t.Fatalf("PATCH(%s) status = %d body = %s", want, patchRec.Code, patchRec.Body.String())
+		}
+		var patchEnv struct {
+			StatusCode int                         `json:"status_code"`
+			Data       opscontract.DisplaySettings `json:"data"`
+		}
+		if err := json.Unmarshal(patchRec.Body.Bytes(), &patchEnv); err != nil {
+			t.Fatalf("decode PATCH(%s): %v", want, err)
+		}
+		if patchEnv.Data.HomePaymentBadgesMode != want {
+			t.Fatalf("PATCH(%s) returned mode %q", want, patchEnv.Data.HomePaymentBadgesMode)
+		}
+
+		// Verify public config projection reflects the latest value and keeps all sibling keys.
+		pubCfg, err := settingsSvc.GetConfig(nil)
+		if err != nil {
+			t.Fatalf("GetConfig after PATCH(%s): %v", want, err)
+		}
+		display := pubCfg["needtoken_display"].(map[string]interface{})
+		if display["home_payment_badges_mode"] != want {
+			t.Fatalf("public config mode = %v, want %q", display["home_payment_badges_mode"], want)
+		}
+		brand := pubCfg["brand"].(map[string]interface{})
+		if brand["site_name"] != "NeedToken.AI" || pubCfg["currency"] != "CNY" {
+			t.Fatalf("sibling site_config keys mutated: brand=%#v currency=%v", brand, pubCfg["currency"])
+		}
+		pricing := pubCfg["needtoken_pricing"].(map[string]interface{})
+		if pricing["default_display_currency"] != "USD" || pricing["usd_cny_rate"] != "7.25" {
+			t.Fatalf("sibling needtoken_pricing mutated: %#v", pricing)
+		}
+	}
+
+	// 4. Reject invalid enum with HTTP 400 and keep stored value intact.
+	for _, payload := range []string{
+		`{"home_payment_badges_mode":"crypto_only"}`,
+		`{"home_payment_badges_mode":""}`,
+		`not-json`,
+	} {
+		badRec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/channel/needtoken-ops/display-settings", bytes.NewBufferString(payload))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(badRec, req)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("PATCH(%s) status = %d, want 400, body = %s", payload, badRec.Code, badRec.Body.String())
+		}
+	}
+}
+
+func TestDisplaySettingsStoreAdapterInvalidatesPublicConfigCacheOnWrite(t *testing.T) {
+	_, settingsSvc := setupDisplaySettingsTestEnv(t)
+
+	invalidations := 0
+	adapter := &displaySettingsStoreAdapter{
+		settings: settingsSvc,
+		invalidatePublicConfig: func(context.Context) error {
+			invalidations++
+			return nil
+		},
+	}
+
+	// Invalid mode must fail before invalidating cache.
+	if _, err := adapter.UpdateHomePaymentBadgesMode("crypto_only"); err != opscontract.ErrInvalidInput {
+		t.Fatalf("expected ErrInvalidInput, got %v", err)
+	}
+	if invalidations != 0 {
+		t.Fatalf("cache invalidation count = %d after failed write, want 0", invalidations)
+	}
+
+	// Successful write must invalidate public config cache immediately.
+	updated, err := adapter.UpdateHomePaymentBadgesMode(opscontract.HomePaymentBadgesModeAll)
+	if err != nil {
+		t.Fatalf("UpdateHomePaymentBadgesMode failed: %v", err)
+	}
+	if updated != opscontract.HomePaymentBadgesModeAll {
+		t.Fatalf("updated mode = %q, want %q", updated, opscontract.HomePaymentBadgesModeAll)
+	}
+	if invalidations != 1 {
+		t.Fatalf("cache invalidation count = %d after successful write, want 1", invalidations)
+	}
+}

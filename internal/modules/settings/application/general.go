@@ -83,6 +83,7 @@ func (s *Service) GetConfig(defaults map[string]interface{}) (map[string]interfa
 		data[k] = v
 	}
 	if s == nil {
+		data["needtoken_display"] = publicNeedtokenDisplay(data["needtoken_display"])
 		return data, nil
 	}
 
@@ -91,6 +92,7 @@ func (s *Service) GetConfig(defaults map[string]interface{}) (map[string]interfa
 		return nil, err
 	}
 	if value == nil {
+		data["needtoken_display"] = publicNeedtokenDisplay(data["needtoken_display"])
 		return data, nil
 	}
 
@@ -106,6 +108,7 @@ func (s *Service) GetConfig(defaults map[string]interface{}) (map[string]interfa
 	if raw, ok := value["needtoken_pricing"]; ok {
 		data["needtoken_pricing"] = publicNeedtokenPricing(raw, normalizeSiteCurrency(data[constants.SettingFieldSiteCurrency]))
 	}
+	data["needtoken_display"] = publicNeedtokenDisplay(value["needtoken_display"])
 	return data, nil
 }
 

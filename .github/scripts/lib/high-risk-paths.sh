@@ -119,7 +119,9 @@ is_high_risk_path() {
       internal/modules/affiliate/transport/http/handler.go | \
       internal/modules/settings/contract/wallet_recharge_bonus.go | \
       internal/modules/settings/application/general.go | \
+      internal/modules/settings/application/site_normalize.go | \
       internal/modules/settings/transport/http/public/handler.go | \
+      frontend/user/public/payment/* | \
       frontend/user/src/views/personal/SecurityPanel.vue | \
       frontend/user/src/components/security/* | \
       frontend/user/src/views/personal/AffiliatePanel.vue | \

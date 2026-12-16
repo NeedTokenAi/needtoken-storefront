@@ -994,3 +994,106 @@ func TestNeedtokenRateNormalizesNumericAndPaddedDecimalInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestNeedtokenDisplayDefaultValidationAndPublicProjection(t *testing.T) {
+	// Cold start (empty DB) and nil service always project fiat_cards_only.
+	var nilSvc *Service
+	nilCfg, err := nilSvc.GetConfig(nil)
+	if err != nil {
+		t.Fatalf("nil service GetConfig failed: %v", err)
+	}
+	if display, ok := nilCfg["needtoken_display"].(map[string]interface{}); !ok || display["home_payment_badges_mode"] != HomePaymentBadgesModeFiatCardsOnly {
+		t.Fatalf("nil service default needtoken_display = %#v", nilCfg["needtoken_display"])
+	}
+
+	emptyRepo := newMockSettingRepo()
+	emptySvc := NewService(emptyRepo)
+	coldCfg, err := emptySvc.GetConfig(nil)
+	if err != nil {
+		t.Fatalf("cold GetConfig failed: %v", err)
+	}
+	if display, ok := coldCfg["needtoken_display"].(map[string]interface{}); !ok || display["home_payment_badges_mode"] != HomePaymentBadgesModeFiatCardsOnly {
+		t.Fatalf("cold GetConfig needtoken_display = %#v", coldCfg["needtoken_display"])
+	}
+
+	// Legacy/corrupt DB rows safely normalize to fiat_cards_only on read.
+	for _, raw := range []interface{}{
+		nil,
+		"unexpected",
+		map[string]interface{}{},
+		map[string]interface{}{"home_payment_badges_mode": ""},
+		map[string]interface{}{"home_payment_badges_mode": "crypto_only"},
+		map[string]interface{}{"home_payment_badges_mode": 42},
+	} {
+		repo := newMockSettingRepo()
+		repo.store[constants.SettingKeySiteConfig] = map[string]interface{}{
+			"brand":             map[string]interface{}{"site_name": "NeedToken"},
+			"needtoken_display": raw,
+		}
+		cfg, err := NewService(repo).GetConfig(nil)
+		if err != nil {
+			t.Fatalf("GetConfig(%#v) failed: %v", raw, err)
+		}
+		display, ok := cfg["needtoken_display"].(map[string]interface{})
+		if !ok || display["home_payment_badges_mode"] != HomePaymentBadgesModeFiatCardsOnly || len(display) != 1 {
+			t.Fatalf("GetConfig(%#v) needtoken_display = %#v", raw, cfg["needtoken_display"])
+		}
+	}
+
+	// Valid modes persist cleanly and drop unknown keys.
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{input: "fiat_cards_only", want: HomePaymentBadgesModeFiatCardsOnly},
+		{input: " ALL ", want: HomePaymentBadgesModeAll},
+		{input: "hidden", want: HomePaymentBadgesModeHidden},
+	} {
+		repo := newMockSettingRepo()
+		svc := NewService(repo)
+		stored, err := svc.Update(constants.SettingKeySiteConfig, map[string]interface{}{
+			"needtoken_display": map[string]interface{}{
+				"home_payment_badges_mode": tc.input,
+				"extra_secret":             "drop-me",
+			},
+		})
+		if err != nil {
+			t.Fatalf("Update(%q) failed: %v", tc.input, err)
+		}
+		display := stored["needtoken_display"].(map[string]interface{})
+		if display["home_payment_badges_mode"] != tc.want || len(display) != 1 {
+			t.Fatalf("stored needtoken_display(%q) = %#v", tc.input, display)
+		}
+		pub, err := svc.GetConfig(nil)
+		if err != nil {
+			t.Fatalf("GetConfig(%q) failed: %v", tc.input, err)
+		}
+		pubDisplay := pub["needtoken_display"].(map[string]interface{})
+		if pubDisplay["home_payment_badges_mode"] != tc.want {
+			t.Fatalf("public needtoken_display(%q) = %#v", tc.input, pubDisplay)
+		}
+	}
+
+	// Write path strictly rejects non-whitelist values without persisting.
+	for _, invalid := range []interface{}{
+		"all",
+		map[string]interface{}{"home_payment_badges_mode": ""},
+		map[string]interface{}{"home_payment_badges_mode": "   "},
+		map[string]interface{}{"home_payment_badges_mode": "crypto_only"},
+		map[string]interface{}{"home_payment_badges_mode": 123},
+		map[string]interface{}{"home_payment_badges_mode": nil},
+	} {
+		repo := newMockSettingRepo()
+		svc := NewService(repo)
+		_, err := svc.Update(constants.SettingKeySiteConfig, map[string]interface{}{
+			"needtoken_display": invalid,
+		})
+		var fieldErr *SettingFieldError
+		if !errors.As(err, &fieldErr) || fieldErr.Field != "needtoken_display" {
+			t.Fatalf("Update(%#v): expected SettingFieldError(needtoken_display), got %v", invalid, err)
+		}
+		if _, exists := repo.store[constants.SettingKeySiteConfig]; exists {
+			t.Fatalf("Update(%#v): invalid display setting must not persist", invalid)
+		}
+	}
+}

@@ -3,4 +3,5 @@ Alipay, WeChat and PayPal: Simple Icons, CC0 1.0.
 Source: https://github.com/simple-icons/simple-icons
 Tether (USDT), BNB and TRON: Cryptocurrency Icons, CC0 1.0.
 Source: https://github.com/spothq/cryptocurrency-icons
+Visa and Mastercard: Minimal geometric vector badges created in-house for storefront payment method display.
 Trademarks belong to their respective owners.
