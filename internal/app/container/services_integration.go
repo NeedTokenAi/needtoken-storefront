@@ -149,6 +149,9 @@ func (c *Container) initIntegrationServices() {
 		PlanEligibility:         c.ProductMappingService,
 		AutoFulfill:             autoFulfillFn,
 	})
+	if c.OrderService != nil && c.PaymentService != nil {
+		c.OrderService.SetGatewayPaymentCanceler(c.PaymentService)
+	}
 	queueEnabled := c.QueueClient != nil && c.QueueClient.Enabled()
 	c.ProcurementOrderService = procurementapp.NewService(procurementapp.Options{
 		Repository:                c.ProcurementOrderRepo,

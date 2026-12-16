@@ -98,6 +98,25 @@ type GatewaySecurityTester interface {
 	TestSecurity(ctx context.Context, cfg jsonmap.JSON) (*GatewaySecurityTestResult, error)
 }
 
+// GatewayCancelInput 是主动取消网关未支付会话的输入。
+type GatewayCancelInput struct {
+	PaymentID      uint
+	OrderID        uint
+	OrderNo        string
+	ProviderRef    string
+	ChannelType    string
+	Reason         string
+	IdempotencyKey string
+}
+
+// GatewayCanceler 是支持商户侧 S2S 取消未支付会话的网关可选能力。
+// 当上游会话已取消、已过期或已终态关闭时，实现方应幂等返回 nil；
+// 若上游明确返回已支付或已检测到资金入账冲突，必须返回 ErrGatewayCancelAlreadyPaid，绝不静默吞掉。
+type GatewayCanceler interface {
+	GatewayProvider
+	CancelPayment(ctx context.Context, cfg jsonmap.JSON, input GatewayCancelInput) error
+}
+
 // GatewayRefundInput 是原路退款输入（供二期退款扩展实现）。
 type GatewayRefundInput struct {
 	PaymentID      uint

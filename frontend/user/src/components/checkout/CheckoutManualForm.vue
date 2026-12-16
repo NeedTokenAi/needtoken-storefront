@@ -6,15 +6,16 @@
         ? 'nt-manual-form-compact rounded-xl border border-border/80 bg-card/90 p-3.5 text-card-foreground'
         : 'rounded-2xl border bg-card p-6 text-card-foreground'
     "
+    :aria-label="compact ? t('checkout.manualFormTitle') : undefined"
     :data-manual-form-compact="compact ? 'true' : undefined"
   >
-    <h2 :class="compact ? 'mb-1 text-sm font-semibold text-foreground' : 'mb-2 text-lg font-bold text-foreground'">
+    <h2 v-if="!compact" class="mb-2 text-lg font-bold text-foreground">
       {{ t('checkout.manualFormTitle') }}
     </h2>
-    <p :class="compact ? 'mb-3 text-xs leading-relaxed text-muted-foreground' : 'mb-4 text-xs text-muted-foreground'">
+    <p v-if="!compact" class="mb-4 text-xs text-muted-foreground">
       {{ t('checkout.manualFormTip') }}
     </p>
-    <div :class="compact ? 'space-y-3.5' : 'space-y-5'">
+    <div :class="compact ? 'space-y-3' : 'space-y-5'">
       <div
         v-for="manualItem in manualFormProducts"
         :key="manualItem.itemKey"
@@ -25,7 +26,10 @@
         "
         data-manual-form-item
       >
-        <h3 :class="compact ? 'mb-2.5 text-[13px] font-semibold text-foreground' : 'mb-3 text-sm font-semibold text-foreground'">
+        <h3
+          v-if="!compact || manualFormProducts.length > 1"
+          :class="compact ? 'mb-2 text-[13px] font-semibold text-foreground' : 'mb-3 text-sm font-semibold text-foreground'"
+        >
           {{ manualItemTitle(manualItem) }}
         </h3>
         <div

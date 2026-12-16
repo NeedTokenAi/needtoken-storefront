@@ -795,3 +795,329 @@ func TestMoinCashTitleResolutionAndCryptoChannelTypes(t *testing.T) {
 	require.Len(t, capturedBodies, 4)
 	assert.Equal(t, "NeedToken API Credit Pack", capturedBodies[3]["title"])
 }
+
+func TestMoinCashQueryPaymentExtractsPaidAndLatestOrderID(t *testing.T) {
+	var respBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(respBody)
+	}))
+	defer server.Close()
+
+	adapter := &moinCashAdapter{client: server.Client(), now: time.Now}
+	cfg := jsonmap.JSON{
+		"api_url":             server.URL,
+		"api_key":             "ck_live_query_order_ids",
+		"webhook_secret":      "whsec_live_query_order_ids_12345",
+		"payment_environment": "live",
+	}
+
+	// 1. data envelope: unified completed with both paidOrderId and latestOrderId (paidOrderId takes precedence)
+	respBody = map[string]any{
+		"ok": true,
+		"data": map[string]any{
+			"mode":          "unified",
+			"sessionId":     "sess-ids-1",
+			"latestOrderId": "att-latest-2",
+			"paidOrderId":   "att-paid-1",
+			"session": map[string]any{
+				"id":          "sess-ids-1",
+				"environment": "live",
+				"status":      "completed",
+				"currency":    "USD",
+				"amount":      "49.99",
+				"paidAmount":  "49.990000000000000000",
+				"paidCount":   1,
+				"completedAt": "2026-12-16T12:00:00Z",
+			},
+		},
+	}
+	res, err := adapter.QueryPayment(context.Background(), cfg, "sess-ids-1")
+	require.NoError(t, err)
+	assert.Equal(t, constants.PaymentStatusSuccess, res.Status)
+	assert.Equal(t, "att-paid-1", res.Payload["moincash_attempt_order_id"])
+	assert.Equal(t, "att-paid-1", res.Payload["moincash_paid_order_id"])
+	assert.Equal(t, "att-latest-2", res.Payload["moincash_latest_order_id"])
+
+	// 2. top-level payload: completed with only latestOrderId falls back to moincash_attempt_order_id
+	respBody = map[string]any{
+		"ok":            true,
+		"mode":          "unified",
+		"sessionId":     "sess-ids-2",
+		"latestOrderId": "att-latest-only",
+		"paidOrderId":   nil,
+		"session": map[string]any{
+			"id":          "sess-ids-2",
+			"environment": "live",
+			"status":      "completed",
+			"currency":    "USD",
+			"amount":      "12.00",
+			"paidAmount":  "12.00",
+			"paidCount":   1,
+		},
+	}
+	res, err = adapter.QueryPayment(context.Background(), cfg, "sess-ids-2")
+	require.NoError(t, err)
+	assert.Equal(t, constants.PaymentStatusSuccess, res.Status)
+	assert.Equal(t, "att-latest-only", res.Payload["moincash_attempt_order_id"])
+	assert.Equal(t, "att-latest-only", res.Payload["moincash_latest_order_id"])
+	_, hasPaidKey := res.Payload["moincash_paid_order_id"]
+	assert.False(t, hasPaidKey)
+
+	// 3. pending unified session with latestOrderId only MUST NOT populate moincash_attempt_order_id
+	respBody = map[string]any{
+		"ok": true,
+		"data": map[string]any{
+			"mode":          "unified",
+			"sessionId":     "sess-ids-3",
+			"latestOrderId": "att-pending-3",
+			"paidOrderId":   nil,
+			"session": map[string]any{
+				"id":          "sess-ids-3",
+				"environment": "live",
+				"status":      "active",
+				"currency":    "USD",
+				"amount":      "12.00",
+				"paidCount":   0,
+			},
+		},
+	}
+	res, err = adapter.QueryPayment(context.Background(), cfg, "sess-ids-3")
+	require.NoError(t, err)
+	assert.Equal(t, constants.PaymentStatusPending, res.Status)
+	assert.Equal(t, "att-pending-3", res.Payload["moincash_latest_order_id"])
+	_, hasAttemptKey := res.Payload["moincash_attempt_order_id"]
+	assert.False(t, hasAttemptKey)
+
+	// 4. nested inside session object + void status maps to expired
+	respBody = map[string]any{
+		"ok": true,
+		"data": map[string]any{
+			"mode":      "unified",
+			"sessionId": "sess-ids-4",
+			"session": map[string]any{
+				"id":            "sess-ids-4",
+				"environment":   "live",
+				"status":        "void",
+				"currency":      "USD",
+				"amount":        "12.00",
+				"latestOrderId": "att-nested-4",
+			},
+		},
+	}
+	res, err = adapter.QueryPayment(context.Background(), cfg, "sess-ids-4")
+	require.NoError(t, err)
+	assert.Equal(t, constants.PaymentStatusExpired, res.Status)
+	assert.Equal(t, "att-nested-4", res.Payload["moincash_latest_order_id"])
+
+	// 5. single_channel settled falls back to session.id for moincash_attempt_order_id
+	respBody = map[string]any{
+		"ok":   true,
+		"mode": "single_channel",
+		"session": map[string]any{
+			"id":          "ord-single-5",
+			"environment": "live",
+			"status":      "settled",
+			"currency":    "USD",
+			"amount":      "15.00",
+		},
+	}
+	res, err = adapter.QueryPayment(context.Background(), cfg, "ord-single-5")
+	require.NoError(t, err)
+	assert.Equal(t, constants.PaymentStatusSuccess, res.Status)
+	assert.Equal(t, "ord-single-5", res.Payload["moincash_attempt_order_id"])
+}
+
+func TestMoinCashCancelPayment(t *testing.T) {
+	t.Setenv("MOINCASH_CANCEL_TEST_KEY", "ck_live_cancel_env_secret_value")
+
+	type serverReply struct {
+		status int
+		body   any
+		raw    string
+	}
+	var (
+		reply        serverReply
+		gotMethod    string
+		gotPath      string
+		gotAuth      string
+		gotIdemKey   string
+		gotBody      map[string]any
+		requestCount int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotIdemKey = r.Header.Get("Idempotency-Key")
+		gotBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+
+		if reply.status == http.StatusNoContent {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(reply.status)
+		if reply.raw != "" {
+			_, _ = w.Write([]byte(reply.raw))
+			return
+		}
+		if reply.body != nil {
+			_ = json.NewEncoder(w).Encode(reply.body)
+		}
+	}))
+	defer server.Close()
+
+	adapter := &moinCashAdapter{client: server.Client(), now: time.Now}
+	cfg := jsonmap.JSON{
+		"api_url":             server.URL,
+		"api_key":             "env:MOINCASH_CANCEL_TEST_KEY",
+		"webhook_secret":      "whsec_live_cancel_secret_123456",
+		"payment_environment": "live",
+	}
+
+	// 1. 200 OK success with Bearer token, Idempotency-Key, and reason
+	reply = serverReply{
+		status: http.StatusOK,
+		body: map[string]any{
+			"ok":   true,
+			"code": 200,
+			"data": map[string]any{
+				"mode":             "unified",
+				"sessionId":        "sess-cancel-1",
+				"cancelled":        true,
+				"alreadyCancelled": false,
+			},
+		},
+	}
+	err := adapter.CancelPayment(context.Background(), cfg, paymentcontract.GatewayCancelInput{
+		PaymentID:   88,
+		OrderID:     42,
+		OrderNo:     "DJP-CANCEL-1",
+		ProviderRef: "sess-cancel-1",
+		ChannelType: "moincash",
+		Reason:      "order_canceled_by_user",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, gotMethod)
+	assert.Equal(t, "/cash/v1/merchant/checkout/sessions/sess-cancel-1/cancel", gotPath)
+	assert.Equal(t, "Bearer ck_live_cancel_env_secret_value", gotAuth)
+	assert.Equal(t, "cancel:88:sess-cancel-1", gotIdemKey)
+	assert.Equal(t, "order_canceled_by_user", gotBody["reason"])
+
+	// 2. 200 OK idempotent alreadyCancelled=true
+	reply = serverReply{
+		status: http.StatusOK,
+		body: map[string]any{
+			"ok":   true,
+			"code": 200,
+			"data": map[string]any{
+				"mode":             "unified",
+				"sessionId":        "sess-cancel-1",
+				"cancelled":        true,
+				"alreadyCancelled": true,
+			},
+		},
+	}
+	require.NoError(t, adapter.CancelPayment(context.Background(), cfg, paymentcontract.GatewayCancelInput{
+		ProviderRef:    "sess-cancel-1",
+		IdempotencyKey: "custom-idem-1",
+	}))
+	assert.Equal(t, "custom-idem-1", gotIdemKey)
+
+	// 3. 204 No Content & 410 Gone are idempotent successes
+	reply = serverReply{status: http.StatusNoContent}
+	require.NoError(t, adapter.CancelPayment(context.Background(), cfg, paymentcontract.GatewayCancelInput{ProviderRef: "sess-204"}))
+	reply = serverReply{status: http.StatusGone, body: map[string]any{"ok": false, "error": map[string]any{"code": "CASH_CHECKOUT_SESSION_EXPIRED"}}}
+	require.NoError(t, adapter.CancelPayment(context.Background(), cfg, paymentcontract.GatewayCancelInput{ProviderRef: "sess-410"}))
+
+	// 4. 409 expired / void / closed are idempotent successes
+	for _, closedStatus := range []string{"expired", "void", "closed", "cancelled", "archived"} {
+		reply = serverReply{
+			status: http.StatusConflict,
+			body: map[string]any{
+				"ok": false,
+				"error": map[string]any{
+					"code":    "CASH_CHECKOUT_NOT_CANCELLABLE",
+					"message": "Checkout session cannot be cancelled in status " + closedStatus + ".",
+					"details": map[string]any{"status": closedStatus},
+				},
+			},
+		}
+		require.NoError(t, adapter.CancelPayment(context.Background(), cfg, paymentcontract.GatewayCancelInput{
+			ProviderRef: "sess-closed-" + closedStatus,
+		}), "status=%s should be idempotent", closedStatus)
+	}
+
+	// 5. 409 already paid / settled / detected funds MUST return ErrGatewayCancelAlreadyPaid (never swallowed)
+	paidCases := []struct {
+		name    string
+		status  string
+		message string
+	}{
+		{name: "paid status", status: "paid", message: "Checkout session cannot be cancelled in status paid."},
+		{name: "settled status", status: "settled", message: "Checkout session cannot be cancelled in status settled."},
+		{name: "completed status", status: "completed", message: "Checkout session cannot be cancelled in status completed."},
+		{name: "underpaid status", status: "underpaid", message: "Checkout session has an attempt in status underpaid."},
+		{name: "active with recorded payments", status: "active", message: "Checkout session already has recorded payments."},
+		{name: "pending with upstream Stripe paid", status: "pending_payment", message: "Payment has already been submitted or completed at the payment provider."},
+	}
+	for _, tc := range paidCases {
+		t.Run("409_"+tc.name, func(t *testing.T) {
+			reply = serverReply{
+				status: http.StatusConflict,
+				body: map[string]any{
+					"ok": false,
+					"error": map[string]any{
+						"code":    "CASH_CHECKOUT_NOT_CANCELLABLE",
+						"message": tc.message,
+						"details": map[string]any{"status": tc.status},
+					},
+				},
+			}
+			err := adapter.CancelPayment(context.Background(), cfg, paymentcontract.GatewayCancelInput{
+				ProviderRef: "sess-paid-conflict",
+			})
+			require.ErrorIs(t, err, paymentcontract.ErrGatewayCancelAlreadyPaid)
+			assert.NotContains(t, err.Error(), "ck_live_cancel_env_secret_value")
+		})
+	}
+
+	// 6. 409 concurrent attempt retry returns ErrGatewayRequestFailed (neither nil nor already paid)
+	reply = serverReply{
+		status: http.StatusConflict,
+		body: map[string]any{
+			"ok": false,
+			"error": map[string]any{
+				"code":    "CASH_CHECKOUT_NOT_CANCELLABLE",
+				"message": "A new payment attempt was created concurrently; retry cancellation.",
+				"details": map[string]any{"status": "active"},
+			},
+		},
+	}
+	err = adapter.CancelPayment(context.Background(), cfg, paymentcontract.GatewayCancelInput{ProviderRef: "sess-race"})
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayRequestFailed)
+	assert.False(t, errors.Is(err, paymentcontract.ErrGatewayCancelAlreadyPaid))
+
+	// 7. 503 unavailable & 401 auth errors mapped cleanly without secret leakage
+	reply = serverReply{
+		status: http.StatusServiceUnavailable,
+		body:   map[string]any{"ok": false, "error": map[string]any{"code": "CASH_CHECKOUT_CANCEL_VERIFY_UNAVAILABLE"}},
+	}
+	err = adapter.CancelPayment(context.Background(), cfg, paymentcontract.GatewayCancelInput{ProviderRef: "sess-503"})
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayUnavailable)
+	assert.NotContains(t, err.Error(), "ck_live_cancel_env_secret_value")
+
+	// 8. Missing sessionId or invalid config fails before HTTP call
+	prevCount := requestCount
+	err = adapter.CancelPayment(context.Background(), cfg, paymentcontract.GatewayCancelInput{ProviderRef: "   "})
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayRequestFailed)
+	assert.Equal(t, prevCount, requestCount)
+
+	err = adapter.CancelPayment(context.Background(), jsonmap.JSON{"api_url": "not-a-url"}, paymentcontract.GatewayCancelInput{ProviderRef: "sess-x"})
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayConfigInvalid)
+	assert.Equal(t, prevCount, requestCount)
+}

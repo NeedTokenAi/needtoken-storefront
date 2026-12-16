@@ -12,6 +12,7 @@ import (
 	"github.com/dujiao-next/internal/shared/jsonmap"
 
 	orderapp "github.com/dujiao-next/internal/modules/order/application"
+	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
@@ -342,6 +343,7 @@ func (s *PaymentService) ReconcileUnifiedDebitOrder(op *walletdomain.UnifiedOp) 
 	var shouldRollback bool
 	var paidOrder *orderdomain.Order
 	var paidPayment *paymentdomain.Payment
+	var canceledOtherPayments []paymentdomain.Payment
 
 	txErr := s.paymentRepo.WithinTransaction(func(tx paymentcontract.Transaction) error {
 		currentOp, err := tx.Wallets().Wallets().GetUnifiedOpByOpID(op.OpID)
@@ -426,9 +428,14 @@ func (s *PaymentService) ReconcileUnifiedDebitOrder(op *walletdomain.UnifiedOp) 
 		if err := tx.Payments().Create(createdPayment); err != nil {
 			return err
 		}
+		orderPayments, listErr := tx.Payments().ListByOrderID(lockedOrder.ID)
+		if listErr != nil {
+			return listErr
+		}
 		if _, err := tx.Payments().SupersedePendingByOrderID(lockedOrder.ID, createdPayment.ID, now); err != nil {
 			return err
 		}
+		canceledOtherPayments = collectCancelablePendingPayments(orderPayments, createdPayment.ID)
 		if err := s.markOrderPaid(tx, &lockedOrder, now); err != nil {
 			return err
 		}
@@ -447,6 +454,7 @@ func (s *PaymentService) ReconcileUnifiedDebitOrder(op *walletdomain.UnifiedOp) 
 		return false, false, txErr
 	}
 	if applied && paidOrder != nil && paidPayment != nil {
+		s.scheduleCancelSupersededPayments(canceledOtherPayments, paidOrder.OrderNo, "order_paid_by_wallet")
 		log := paymentLogger("order_id", paidOrder.ID, "payment_id", paidPayment.ID, "op_id", op.OpID)
 		log.Infow("unified_wallet_recovery_order_paid",
 			"order_id", paidOrder.ID,
@@ -456,4 +464,230 @@ func (s *PaymentService) ReconcileUnifiedDebitOrder(op *walletdomain.UnifiedOp) 
 		s.enqueueOrderPaidAsync(paidOrder, paidPayment, log)
 	}
 	return applied, shouldRollback, nil
+}
+
+const gatewayCancelTimeout = 6 * time.Second
+
+// GatewayCancelTarget 描述需要在 DB 事务外通知支付网关取消的单个待支付快照。
+type GatewayCancelTarget struct {
+	PaymentID         uint
+	OrderID           uint
+	OrderNo           string
+	ChannelID         uint
+	ProviderType      string
+	ChannelType       string
+	ProviderRef       string
+	GatewayOrderNo    string
+	FrozenEnvironment string
+}
+
+// CancelGatewayPayment 在 DB 事务外对单笔支持 GatewayCanceler 的支付单执行 S2S 关单。
+// - 若网关未实现 GatewayCanceler，直接跳过返回 nil；
+// - 若上游明确返回已支付冲突（ErrGatewayCancelAlreadyPaid），记录高优先级告警并原样返回，绝不静默吞掉；
+// - 若网络超时或 5xx 等临时失败，记录结构化告警日志并返回错误，调用方在异步场景下不会阻塞本地事务。
+func (s *PaymentService) CancelGatewayPayment(ctx context.Context, target GatewayCancelTarget, reason string) error {
+	if s == nil || s.paymentProviderRegistry == nil || s.channelRepo == nil {
+		return nil
+	}
+	providerRef := strings.TrimSpace(target.ProviderRef)
+	if providerRef == "" || target.ChannelID == 0 {
+		return nil
+	}
+	log := paymentLogger(
+		"payment_id", target.PaymentID,
+		"order_id", target.OrderID,
+		"order_no", strings.TrimSpace(target.OrderNo),
+		"channel_id", target.ChannelID,
+		"provider_type", strings.TrimSpace(target.ProviderType),
+		"channel_type", strings.TrimSpace(target.ChannelType),
+		"provider_ref", providerRef,
+		"cancel_reason", strings.TrimSpace(reason),
+	)
+
+	channel, err := s.channelRepo.GetByID(target.ChannelID)
+	if err != nil {
+		log.Warnw("payment_gateway_cancel_channel_fetch_failed", "error", err)
+		return err
+	}
+	if channel == nil {
+		log.Warnw("payment_gateway_cancel_channel_not_found")
+		return nil
+	}
+
+	provider, ok := s.paymentProviderRegistry.Lookup(channel.ProviderType, channel.ChannelType)
+	if !ok {
+		return nil
+	}
+	canceler, ok := provider.(paymentcontract.GatewayCanceler)
+	if !ok {
+		return nil
+	}
+
+	frozenEnv := strings.ToLower(strings.TrimSpace(target.FrozenEnvironment))
+	if frozenEnv == "live" || frozenEnv == "sandbox" {
+		if channelEnv := channel.ResolvePaymentEnvironment(); (channelEnv == "live" || channelEnv == "sandbox") && channelEnv != frozenEnv {
+			log.Warnw("payment_gateway_cancel_env_mismatch_skipped",
+				"frozen_env", frozenEnv,
+				"channel_env", channelEnv,
+			)
+			return paymentcontract.ErrGatewayEnvMismatch
+		}
+	}
+
+	validateParam := channel.InteractionMode
+	if !strings.EqualFold(strings.TrimSpace(channel.ProviderType), constants.PaymentProviderOfficial) {
+		validateParam = strings.ToLower(strings.TrimSpace(channel.ChannelType))
+	}
+	if err := canceler.ValidateConfig(channel.ConfigJSON, validateParam); err != nil {
+		log.Warnw("payment_gateway_cancel_config_invalid", "error", err)
+		return err
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cancelCtx, cancel := context.WithTimeout(ctx, gatewayCancelTimeout)
+	defer cancel()
+
+	idempotencyKey := "cancel:" + providerRef
+	if target.PaymentID > 0 {
+		idempotencyKey = fmt.Sprintf("cancel:%d:%s", target.PaymentID, providerRef)
+	}
+	cancelInput := paymentcontract.GatewayCancelInput{
+		PaymentID:      target.PaymentID,
+		OrderID:        target.OrderID,
+		OrderNo:        pickFirstNonEmpty(target.GatewayOrderNo, target.OrderNo),
+		ProviderRef:    providerRef,
+		ChannelType:    channel.ChannelType,
+		Reason:         strings.TrimSpace(reason),
+		IdempotencyKey: idempotencyKey,
+	}
+
+	if err := canceler.CancelPayment(cancelCtx, channel.ConfigJSON, cancelInput); err != nil {
+		if errors.Is(err, paymentcontract.ErrGatewayCancelAlreadyPaid) {
+			log.Warnw("payment_gateway_cancel_already_paid_conflict", "error", err)
+			return err
+		}
+		log.Warnw("payment_gateway_cancel_failed", "error", err)
+		return err
+	}
+	log.Infow("payment_gateway_cancel_success")
+	return nil
+}
+
+// CancelOrderGatewayPayments 实现订单模块的 GatewayPaymentCanceler 端口：
+// 在订单取消/超时关单事务提交后，于事务外异步调度 S2S 关单，绝不阻塞本地关单。
+func (s *PaymentService) CancelOrderGatewayPayments(payments []ordercontract.CanceledPaymentSnapshot, reason string) {
+	if s == nil || len(payments) == 0 {
+		return
+	}
+	targets := make([]GatewayCancelTarget, 0, len(payments))
+	for _, p := range payments {
+		if strings.TrimSpace(p.ProviderRef) == "" || p.ChannelID == 0 {
+			continue
+		}
+		targets = append(targets, GatewayCancelTarget{
+			PaymentID:         p.PaymentID,
+			OrderID:           p.OrderID,
+			OrderNo:           strings.TrimSpace(p.OrderNo),
+			ChannelID:         p.ChannelID,
+			ProviderType:      strings.TrimSpace(p.ProviderType),
+			ChannelType:       strings.TrimSpace(p.ChannelType),
+			ProviderRef:       strings.TrimSpace(p.ProviderRef),
+			GatewayOrderNo:    strings.TrimSpace(p.GatewayOrderNo),
+			FrozenEnvironment: strings.TrimSpace(p.FrozenEnvironment),
+		})
+	}
+	s.scheduleCancelGatewayTargets(targets, reason)
+}
+
+// WaitGatewayCancelTasks 等待全部已提交的异步 S2S 关单任务完成（主要用于确定性测试）。
+func (s *PaymentService) WaitGatewayCancelTasks() {
+	if s == nil || s.gatewayCancelRunner == nil {
+		return
+	}
+	s.gatewayCancelRunner.Wait()
+}
+
+func (s *PaymentService) scheduleCancelSupersededPayments(payments []paymentdomain.Payment, orderNo string, reason string) {
+	if s == nil || len(payments) == 0 {
+		return
+	}
+	targets := make([]GatewayCancelTarget, 0, len(payments))
+	for _, p := range payments {
+		ref := strings.TrimSpace(p.ProviderRef)
+		if ref == "" || p.ChannelID == 0 {
+			continue
+		}
+		targets = append(targets, GatewayCancelTarget{
+			PaymentID:         p.ID,
+			OrderID:           p.OrderID,
+			OrderNo:           strings.TrimSpace(orderNo),
+			ChannelID:         p.ChannelID,
+			ProviderType:      strings.TrimSpace(p.ProviderType),
+			ChannelType:       strings.TrimSpace(p.ChannelType),
+			ProviderRef:       ref,
+			GatewayOrderNo:    strings.TrimSpace(p.GatewayOrderNo),
+			FrozenEnvironment: p.FrozenPaymentEnvironment(),
+		})
+	}
+	s.scheduleCancelGatewayTargets(targets, reason)
+}
+
+func (s *PaymentService) scheduleCancelGatewayTargets(targets []GatewayCancelTarget, reason string) {
+	if s == nil || s.paymentProviderRegistry == nil || s.channelRepo == nil || len(targets) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		ref := strings.TrimSpace(target.ProviderRef)
+		if ref == "" || target.ChannelID == 0 {
+			continue
+		}
+		// 快速过滤仅支持 GatewayCanceler 的 provider，避免为不支持关单的渠道投递无意义异步任务。
+		if target.ProviderType != "" {
+			p, ok := s.paymentProviderRegistry.Lookup(target.ProviderType, target.ChannelType)
+			if !ok {
+				continue
+			}
+			if _, ok := p.(paymentcontract.GatewayCanceler); !ok {
+				continue
+			}
+		}
+		dedupKey := fmt.Sprintf("%d:%s", target.ChannelID, ref)
+		if _, exists := seen[dedupKey]; exists {
+			continue
+		}
+		seen[dedupKey] = struct{}{}
+
+		t := target
+		taskName := fmt.Sprintf("gateway_cancel:%d:%s", t.PaymentID, ref)
+		if s.gatewayCancelRunner != nil {
+			s.gatewayCancelRunner.Submit(taskName, func(ctx context.Context) error {
+				return s.CancelGatewayPayment(ctx, t, reason)
+			})
+		} else {
+			_ = s.CancelGatewayPayment(context.Background(), t, reason)
+		}
+	}
+}
+
+func collectCancelablePendingPayments(payments []paymentdomain.Payment, excludePaymentID uint) []paymentdomain.Payment {
+	if len(payments) == 0 {
+		return nil
+	}
+	var out []paymentdomain.Payment
+	for _, p := range payments {
+		if p.ID == excludePaymentID {
+			continue
+		}
+		if p.Status != constants.PaymentStatusInitiated && p.Status != constants.PaymentStatusPending {
+			continue
+		}
+		if strings.TrimSpace(p.ProviderRef) == "" || p.ChannelID == 0 {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }

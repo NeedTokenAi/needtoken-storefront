@@ -232,6 +232,8 @@ func (s *PaymentService) ExpireWalletRechargePayment(paymentID uint) (*paymentdo
 	}
 
 	var output *paymentdomain.Payment
+	var canceledPayment *paymentdomain.Payment
+	var rechargeNo string
 	err := s.paymentRepo.WithinTransaction(func(tx paymentcontract.Transaction) error {
 		locked, err := tx.Payments().GetByIDForUpdate(paymentID)
 		if err != nil {
@@ -273,10 +275,18 @@ func (s *PaymentService) ExpireWalletRechargePayment(paymentID uint) (*paymentdo
 			return ErrPaymentUpdateFailed
 		}
 		output = &payment
+		if strings.TrimSpace(payment.ProviderRef) != "" {
+			copied := payment
+			canceledPayment = &copied
+			rechargeNo = recharge.RechargeNo
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if canceledPayment != nil {
+		s.scheduleCancelSupersededPayments([]paymentdomain.Payment{*canceledPayment}, rechargeNo, "recharge_expired")
 	}
 	return output, nil
 }

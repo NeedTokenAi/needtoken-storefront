@@ -74,6 +74,20 @@ type ResellerOrderStore interface {
 	CreateOrderSnapshot(snapshot *resellerdomain.OrderSnapshot) error
 }
 
+// CanceledPaymentSnapshot 记录订单取消事务中被作废的待支付在线单快照，
+// 供事务提交后在事务外调用支付网关 S2S 关单，严禁在 DB 事务内发起外部 HTTP。
+type CanceledPaymentSnapshot struct {
+	PaymentID         uint
+	OrderID           uint
+	OrderNo           string
+	ChannelID         uint
+	ProviderType      string
+	ChannelType       string
+	ProviderRef       string
+	GatewayOrderNo    string
+	FrozenEnvironment string
+}
+
 // Transaction 是已打开事务的订单工作单元。
 // 每个方法只暴露相应领域端口，保证事务原子性同时隔离 GORM。
 type Transaction interface {
@@ -88,5 +102,6 @@ type Transaction interface {
 	Affiliates() affiliatecontract.Store
 	ResellerOrders() ResellerOrderStore
 	ResellerAccounting() resellercontract.AccountingLedgerStore
+	ListPendingPaymentsByOrderIDs(orderIDs []uint) ([]CanceledPaymentSnapshot, error)
 	ExpirePendingPaymentsByOrderIDs(orderIDs []uint, expiredAt time.Time) (int64, error)
 }

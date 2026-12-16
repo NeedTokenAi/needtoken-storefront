@@ -84,6 +84,7 @@ type PaymentService struct {
 	resellerAccounting      resellerAccountingTransactions
 	autoFulfill             func(orderID uint) error
 	autoFulfillRunner       *asyncfallback.Runner
+	gatewayCancelRunner     *asyncfallback.Runner
 }
 
 type MemberLevelProgressor interface {
@@ -185,6 +186,17 @@ func NewPaymentService(opts PaymentServiceOptions) *PaymentService {
 			},
 			OnDrop: func(name string) {
 				logger.Warnw("payment_auto_fulfill_fallback_dropped", "task", name)
+			},
+		}),
+		gatewayCancelRunner: asyncfallback.New(asyncfallback.Options{
+			MaxConcurrency: 4,
+			QueueSize:      128,
+			Timeout:        gatewayCancelTimeout,
+			OnPanic: func(name string, recovered any, stack []byte) {
+				logger.Errorw("payment_gateway_cancel_panic", "task", name, "panic", recovered, "stack", string(stack))
+			},
+			OnDrop: func(name string) {
+				logger.Warnw("payment_gateway_cancel_dropped", "task", name)
 			},
 		}),
 	}

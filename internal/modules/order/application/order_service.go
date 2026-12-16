@@ -54,6 +54,7 @@ type OrderService struct {
 	resellerAccounting      resellerAccountingTransactions
 	riskControlSvc          orderriskcontract.Controller
 	productMappingService   upstreamStockEnsurer
+	gatewayPaymentCanceler  GatewayPaymentCanceler
 	expireMinutes           int
 }
 
@@ -86,6 +87,11 @@ type upstreamStockEnsurer interface {
 	EnsureUpstreamStockForOrder(localSKUID uint, quantity int) error
 }
 
+// GatewayPaymentCanceler 是订单取消/超时关单事务提交后在事务外异步取消上游支付会话的最小端口。
+type GatewayPaymentCanceler interface {
+	CancelOrderGatewayPayments(payments []ordercontract.CanceledPaymentSnapshot, reason string)
+}
+
 // OrderServiceOptions 订单服务构造参数
 type OrderServiceOptions struct {
 	OrderStore              ordercontract.Store
@@ -105,6 +111,7 @@ type OrderServiceOptions struct {
 	ResellerAccounting      resellerAccountingTransactions
 	RiskControlService      orderriskcontract.Controller
 	ProductMappingService   upstreamStockEnsurer
+	GatewayPaymentCanceler  GatewayPaymentCanceler
 	ExpireMinutes           int
 }
 
@@ -115,6 +122,15 @@ func (s *OrderService) SetProductMappingService(svc upstreamStockEnsurer) {
 		return
 	}
 	s.productMappingService = svc
+}
+
+// SetGatewayPaymentCanceler 注入支付网关取消器（用于订单取消/超时关单后在事务外 S2S 作废上游未支付会话）。
+// 由容器在 PaymentService 构造之后注入，避免订单域与支付域循环依赖。
+func (s *OrderService) SetGatewayPaymentCanceler(canceler GatewayPaymentCanceler) {
+	if s == nil {
+		return
+	}
+	s.gatewayPaymentCanceler = canceler
 }
 
 // NewOrderService 创建订单服务
@@ -137,6 +153,7 @@ func NewOrderService(opts OrderServiceOptions) *OrderService {
 		resellerAccounting:      opts.ResellerAccounting,
 		riskControlSvc:          opts.RiskControlService,
 		productMappingService:   opts.ProductMappingService,
+		gatewayPaymentCanceler:  opts.GatewayPaymentCanceler,
 		expireMinutes:           opts.ExpireMinutes,
 	}
 }
@@ -766,7 +783,7 @@ func (s *OrderService) createOrder(input orderCreateParams) (*orderdomain.Order,
 					"error", fetchErr,
 				)
 			} else if full != nil {
-				if cancelErr := s.cancelOrderWithChildren(full, true); cancelErr != nil {
+				if cancelErr := s.cancelOrderWithChildren(full, true, "order_create_timeout_rollback"); cancelErr != nil {
 					logger.Errorw("order_timeout_rollback_cancel_failed",
 						"order_id", order.ID,
 						"order_no", order.OrderNo,

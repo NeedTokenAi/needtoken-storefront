@@ -280,6 +280,11 @@ test('one-screen offer page, CheckoutPanel and guest credential banner enforce a
   assert.equal(manualFormSrc.includes("new Set(['textarea', 'radio', 'checkbox'])"), true)
   assert.equal(manualFormSrc.includes('compact?: boolean'), true)
   assert.equal(manualFormSrc.includes('p-3.5'), true)
+  // compact 一屏商品页移除占高度的 h2 主标题与说明文案，单商品隐藏重复商品名 h3（非 compact 与多商品仍保留）
+  assert.match(manualFormSrc, /<h2\s+v-if="!compact"/)
+  assert.match(manualFormSrc, /<p\s+v-if="!compact"/)
+  assert.match(manualFormSrc, /<h3[\s\S]*?v-if="!compact \|\| manualFormProducts\.length > 1"/)
+  assert.equal(manualFormSrc.includes(`:aria-label="compact ? t('checkout.manualFormTitle') : undefined"`), true)
 
   // OfferFlowStrip 具备授权安全气泡
   assert.equal(offerFlowSrc.includes('data-offer-auth-help-trigger'), true)

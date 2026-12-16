@@ -190,3 +190,273 @@ func TestCapturePayment_MoinCashPassesChannelTypeAndUpdatesOrder(t *testing.T) {
 		t.Fatalf("order status = %q, want paid", refreshedOrder.Status)
 	}
 }
+
+func TestCapturePayment_MoinCashPersistsPaidAndLatestOrderIDWithoutWebhook(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/cash/v1/merchant/checkout/sessions/sess-paid-id-1" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"mode":          "unified",
+				"sessionId":     "sess-paid-id-1",
+				"latestOrderId": "att-latest-99",
+				"paidOrderId":   "att-paid-88",
+				"session": map[string]any{
+					"id":          "sess-paid-id-1",
+					"environment": "live",
+					"status":      "completed",
+					"currency":    "USD",
+					"amount":      "30.00",
+					"paidAmount":  "30.000000000000000000",
+					"paidCount":   1,
+					"completedAt": time.Now().UTC().Format(time.RFC3339),
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	svc, db := setupPaymentServiceWalletTest(t)
+	channel := &paymentdomain.PaymentChannel{
+		Name:            "MoinCash Live",
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "moincash",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		IsActive:        true,
+		ConfigJSON: jsonmap.JSON{
+			"api_url":             server.URL,
+			"api_key":             "ck_live_paid_id_test_key",
+			"webhook_secret":      "whsec_paid_id_test_secret_123456",
+			"payment_environment": "live",
+		},
+	}
+	if err := db.Create(channel).Error; err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	order := &orderdomain.Order{
+		OrderNo:          "NT_PAID_ID_001",
+		Status:           constants.OrderStatusPendingPayment,
+		Currency:         "USD",
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("30.00")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("30.00")),
+	}
+	if err := db.Create(order).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	payment := &paymentdomain.Payment{
+		OrderID:         order.ID,
+		ChannelID:       channel.ID,
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "moincash",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		Amount:          money.FromDecimal(decimal.RequireFromString("30.00")),
+		Currency:        "USD",
+		Status:          constants.PaymentStatusPending,
+		ProviderRef:     "sess-paid-id-1",
+		GatewayOrderNo:  "DJP_PAID_ID_001",
+		ProviderPayload: jsonmap.JSON{
+			paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+		},
+	}
+	if err := db.Create(payment).Error; err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+
+	updated, err := svc.CapturePayment(CapturePaymentInput{PaymentID: payment.ID, Context: context.Background()})
+	if err != nil {
+		t.Fatalf("CapturePayment failed: %v", err)
+	}
+	if updated.Status != constants.PaymentStatusSuccess {
+		t.Fatalf("payment status = %q, want success", updated.Status)
+	}
+
+	var persisted paymentdomain.Payment
+	if err := db.First(&persisted, payment.ID).Error; err != nil {
+		t.Fatalf("reload payment: %v", err)
+	}
+	if got := persisted.ProviderPayload["moincash_attempt_order_id"]; got != "att-paid-88" {
+		t.Fatalf("persisted moincash_attempt_order_id = %v, want att-paid-88", got)
+	}
+	if got := persisted.ProviderPayload["moincash_latest_order_id"]; got != "att-latest-99" {
+		t.Fatalf("persisted moincash_latest_order_id = %v, want att-latest-99", got)
+	}
+	if got := persisted.ProviderPayload[paymentcontract.GatewayPayloadPaymentEnvironment]; got != "live" {
+		t.Fatalf("frozen payment environment overwritten: got %v, want live", got)
+	}
+}
+
+func TestCancelGatewayPayment_AlreadyPaidAndEnvMismatchAndChannelSwitch(t *testing.T) {
+	canceledPaths := make(chan string, 8)
+	var cancelStatus int
+	var cancelBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/cash/v1/merchant/checkout/sessions":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":          true,
+				"mode":        "unified",
+				"sessionId":   "sess-new-switch-2",
+				"checkoutUrl": "https://pay.moin.cash/s/sess-new-switch-2",
+				"session": map[string]any{
+					"id":          "sess-new-switch-2",
+					"environment": "live",
+					"status":      "active",
+					"currency":    "USD",
+					"amount":      "18.00",
+				},
+			})
+		case r.Method == http.MethodPost && len(r.URL.Path) > len("/cancel") && r.URL.Path[len(r.URL.Path)-len("/cancel"):] == "/cancel":
+			canceledPaths <- r.URL.Path
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(cancelStatus)
+			_ = json.NewEncoder(w).Encode(cancelBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	svc, db := setupPaymentServiceWalletTest(t)
+	channelA := &paymentdomain.PaymentChannel{
+		Name:            "MoinCash A",
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "usdt-trc20",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		IsActive:        true,
+		ConfigJSON: jsonmap.JSON{
+			"api_url":             server.URL,
+			"api_key":             "ck_live_cancel_svc_a",
+			"webhook_secret":      "whsec_cancel_svc_secret_a_12345",
+			"payment_environment": "live",
+		},
+	}
+	channelB := &paymentdomain.PaymentChannel{
+		Name:            "MoinCash B",
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "card",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		IsActive:        true,
+		ConfigJSON: jsonmap.JSON{
+			"api_url":             server.URL,
+			"api_key":             "ck_live_cancel_svc_b",
+			"webhook_secret":      "whsec_cancel_svc_secret_b_12345",
+			"payment_environment": "live",
+		},
+	}
+	if err := db.Create(channelA).Error; err != nil {
+		t.Fatalf("create channelA: %v", err)
+	}
+	if err := db.Create(channelB).Error; err != nil {
+		t.Fatalf("create channelB: %v", err)
+	}
+
+	// 1. 409 already paid conflict MUST be surfaced by CancelGatewayPayment
+	cancelStatus = http.StatusConflict
+	cancelBody = map[string]any{
+		"ok": false,
+		"error": map[string]any{
+			"code":    "CASH_CHECKOUT_NOT_CANCELLABLE",
+			"message": "Checkout session cannot be cancelled in status paid.",
+			"details": map[string]any{"status": "paid"},
+		},
+	}
+	err := svc.CancelGatewayPayment(context.Background(), GatewayCancelTarget{
+		PaymentID:         101,
+		OrderID:           10,
+		ChannelID:         channelA.ID,
+		ProviderType:      constants.PaymentProviderMoinCash,
+		ChannelType:       channelA.ChannelType,
+		ProviderRef:       "sess-already-paid",
+		FrozenEnvironment: "live",
+	}, "order_canceled_by_user")
+	if !errors.Is(err, paymentcontract.ErrGatewayCancelAlreadyPaid) {
+		t.Fatalf("expected ErrGatewayCancelAlreadyPaid, got %v", err)
+	}
+	<-canceledPaths
+
+	// 2. Environment mismatch skips upstream HTTP call completely
+	err = svc.CancelGatewayPayment(context.Background(), GatewayCancelTarget{
+		PaymentID:         102,
+		OrderID:           10,
+		ChannelID:         channelA.ID,
+		ProviderType:      constants.PaymentProviderMoinCash,
+		ChannelType:       channelA.ChannelType,
+		ProviderRef:       "sess-wrong-env",
+		FrozenEnvironment: "sandbox",
+	}, "order_canceled_by_user")
+	if !errors.Is(err, paymentcontract.ErrGatewayEnvMismatch) {
+		t.Fatalf("expected ErrGatewayEnvMismatch, got %v", err)
+	}
+	select {
+	case p := <-canceledPaths:
+		t.Fatalf("unexpected upstream cancel call on env mismatch: %s", p)
+	default:
+	}
+
+	// 3. Switching channel on the same order supersedes old pending moincash payment and cancels it S2S outside DB tx
+	cancelStatus = http.StatusOK
+	cancelBody = map[string]any{
+		"ok":   true,
+		"code": 200,
+		"data": map[string]any{"cancelled": true, "alreadyCancelled": false},
+	}
+	expiresAt := time.Now().Add(30 * time.Minute)
+	order := &orderdomain.Order{
+		OrderNo:          "NT_SWITCH_CANCEL_001",
+		Status:           constants.OrderStatusPendingPayment,
+		Currency:         "USD",
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("18.00")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("18.00")),
+		ExpiresAt:        &expiresAt,
+	}
+	if err := db.Create(order).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	oldPayment := &paymentdomain.Payment{
+		OrderID:         order.ID,
+		ChannelID:       channelA.ID,
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     channelA.ChannelType,
+		InteractionMode: constants.PaymentInteractionRedirect,
+		Amount:          money.FromDecimal(decimal.RequireFromString("18.00")),
+		Currency:        "USD",
+		Status:          constants.PaymentStatusPending,
+		ProviderRef:     "sess-old-switch-1",
+		PayURL:          "https://pay.moin.cash/s/sess-old-switch-1",
+		GatewayOrderNo:  "DJP_SWITCH_OLD_1",
+		ProviderPayload: jsonmap.JSON{
+			paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+		},
+	}
+	if err := db.Create(oldPayment).Error; err != nil {
+		t.Fatalf("create oldPayment: %v", err)
+	}
+
+	res, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:   order.ID,
+		ChannelID: channelB.ID,
+		Context:   context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("CreatePayment channel switch failed: %v", err)
+	}
+	if res == nil || res.Payment == nil || res.Payment.ProviderRef != "sess-new-switch-2" {
+		t.Fatalf("unexpected new payment result: %+v", res)
+	}
+	svc.WaitGatewayCancelTasks()
+
+	select {
+	case gotPath := <-canceledPaths:
+		if gotPath != "/cash/v1/merchant/checkout/sessions/sess-old-switch-1/cancel" {
+			t.Fatalf("canceled path = %q, want old session path", gotPath)
+		}
+	default:
+		t.Fatal("expected S2S cancel call for superseded moincash session")
+	}
+}
