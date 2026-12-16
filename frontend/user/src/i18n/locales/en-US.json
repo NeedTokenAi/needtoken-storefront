@@ -2761,6 +2761,8 @@
     },
     "paymentMarks": {
       "label": "Payment methods",
+      "visa": "Visa",
+      "mastercard": "Mastercard",
       "alipay": "Alipay",
       "wechat": "WeChat Pay",
       "unionpay": "UnionPay",

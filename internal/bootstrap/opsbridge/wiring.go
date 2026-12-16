@@ -99,6 +99,11 @@ func NewHandler(c *container.Container) *opstransport.Handler {
 			connections: c.SiteConnectionService,
 		})
 	}
+	if c.SettingService != nil {
+		svc.WithDisplaySettings(&displaySettingsStoreAdapter{
+			settings: c.SettingService,
+		})
+	}
 	if c.GiftCardRepo != nil {
 		svc.WithGiftCards(c.GiftCardRepo)
 	}
@@ -2447,4 +2452,66 @@ func mapRedemptionOpsError(err error) error {
 	default:
 		return err
 	}
+}
+
+type displaySettingsStoreAdapter struct {
+	settings               *settingsapp.Service
+	invalidatePublicConfig func(context.Context) error
+}
+
+func (d *displaySettingsStoreAdapter) GetHomePaymentBadgesMode() (string, error) {
+	if d.settings == nil {
+		return "", opscontract.ErrNotConfigured
+	}
+	cfg, err := d.settings.GetConfig(nil)
+	if err != nil {
+		return "", err
+	}
+	if display, ok := cfg["needtoken_display"].(map[string]interface{}); ok {
+		if mode, ok := display["home_payment_badges_mode"].(string); ok && strings.TrimSpace(mode) != "" {
+			return strings.TrimSpace(mode), nil
+		}
+	}
+	return settingsapp.HomePaymentBadgesModeFiatCardsOnly, nil
+}
+
+func (d *displaySettingsStoreAdapter) UpdateHomePaymentBadgesMode(mode string) (string, error) {
+	if d.settings == nil {
+		return "", opscontract.ErrNotConfigured
+	}
+	existing, err := d.settings.GetByKey(constants.SettingKeySiteConfig)
+	if err != nil {
+		return "", err
+	}
+	merged := make(map[string]interface{}, len(existing)+1)
+	for k, v := range existing {
+		merged[k] = v
+	}
+	display := map[string]interface{}{}
+	if raw, ok := merged["needtoken_display"].(map[string]interface{}); ok {
+		for k, v := range raw {
+			display[k] = v
+		}
+	}
+	display["home_payment_badges_mode"] = strings.ToLower(strings.TrimSpace(mode))
+	merged["needtoken_display"] = display
+	stored, err := d.settings.Update(constants.SettingKeySiteConfig, merged)
+	if err != nil {
+		var fieldErr *settingsapp.SettingFieldError
+		if errors.As(err, &fieldErr) {
+			return "", opscontract.ErrInvalidInput
+		}
+		return "", err
+	}
+	if d.invalidatePublicConfig != nil {
+		_ = d.invalidatePublicConfig(context.Background())
+	} else {
+		_ = cache.DelAllPublicConfig(context.Background())
+	}
+	if rawDisplay, ok := stored["needtoken_display"].(map[string]interface{}); ok {
+		if storedMode, ok := rawDisplay["home_payment_badges_mode"].(string); ok && strings.TrimSpace(storedMode) != "" {
+			return strings.TrimSpace(storedMode), nil
+		}
+	}
+	return settingsapp.HomePaymentBadgesModeFiatCardsOnly, nil
 }

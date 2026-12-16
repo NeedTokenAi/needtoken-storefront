@@ -173,6 +173,10 @@ high_risk_cases=(
   "internal/modules/redemption/transport/http/public_handler.go"
   "internal/config/config.go"
   "internal/modules/settings/schema/security/captcha.go"
+  "internal/modules/settings/application/site_normalize.go"
+  "frontend/user/public/payment/visa.svg"
+  "frontend/user/public/payment/mastercard.svg"
+  "frontend/user/public/payment/NOTICE.txt"
 )
 
 for path in "${high_risk_cases[@]}" "internal/modules/identity/user/contract/store.go"; do

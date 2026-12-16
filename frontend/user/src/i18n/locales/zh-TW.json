@@ -2761,6 +2761,8 @@
     },
     "paymentMarks": {
       "label": "付款方式",
+      "visa": "Visa",
+      "mastercard": "Mastercard",
       "alipay": "支付寶",
       "wechat": "微信支付",
       "unionpay": "銀聯",

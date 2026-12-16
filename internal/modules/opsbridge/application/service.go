@@ -61,6 +61,7 @@ type Service struct {
 	growth                opscontract.GrowthStore
 	userDevices           opscontract.UserDeviceStore
 	redemptions           opscontract.RedemptionStore
+	displaySettings       opscontract.DisplaySettingsStore
 }
 
 func New(orders ordercontract.Store, payments paymentcontract.Store, procurements procurementcontract.Repository) *Service {

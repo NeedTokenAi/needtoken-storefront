@@ -49,6 +49,7 @@ func normalizeSiteSetting(value map[string]interface{}) jsonmap.JSON {
 	normalized["needtoken_support"] = normalizeNeedtokenSupport(value["needtoken_support"])
 	normalized["needtoken_resources"] = normalizeNeedtokenResources(value["needtoken_resources"])
 	normalized["needtoken_pricing"] = normalizeNeedtokenPricing(value["needtoken_pricing"], normalizeSiteCurrency(value[constants.SettingFieldSiteCurrency]))
+	normalized["needtoken_display"] = normalizeNeedtokenDisplay(value["needtoken_display"])
 	normalized["seo"] = normalizeSiteLocalizedBlock(value["seo"], []string{"title", "keywords", "description"})
 	normalized["legal"] = normalizeSiteLocalizedBlock(value["legal"], []string{"terms", "privacy"})
 	normalized["about"] = normalizeSiteAbout(value["about"])
@@ -169,6 +170,9 @@ func validateSiteSetting(value jsonmap.JSON) error {
 		return &SettingFieldError{Field: "contact_whatsapp"}
 	}
 	if err := validateNeedtokenPricing(value); err != nil {
+		return err
+	}
+	if err := validateNeedtokenDisplay(value); err != nil {
 		return err
 	}
 	return validateNeedtokenSite(value)
@@ -791,4 +795,65 @@ func publicNeedtokenPricing(raw interface{}, settlement string) map[string]inter
 		}
 	}
 	return normalized
+}
+
+const (
+	HomePaymentBadgesModeFiatCardsOnly = "fiat_cards_only"
+	HomePaymentBadgesModeAll           = "all"
+	HomePaymentBadgesModeHidden        = "hidden"
+)
+
+func isValidHomePaymentBadgesMode(mode string) bool {
+	switch mode {
+	case HomePaymentBadgesModeFiatCardsOnly, HomePaymentBadgesModeAll, HomePaymentBadgesModeHidden:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeNeedtokenDisplay(raw interface{}) map[string]interface{} {
+	mode := HomePaymentBadgesModeFiatCardsOnly
+	if raw != nil {
+		value, ok := raw.(map[string]interface{})
+		if !ok {
+			mode = "invalid"
+		} else if rawMode, exists := value["home_payment_badges_mode"]; exists {
+			if text, ok := rawMode.(string); ok {
+				mode = strings.ToLower(strings.TrimSpace(text))
+			} else {
+				mode = "invalid"
+			}
+		}
+	}
+	return map[string]interface{}{
+		"home_payment_badges_mode": mode,
+	}
+}
+
+func validateNeedtokenDisplay(value jsonmap.JSON) error {
+	raw, exists := value["needtoken_display"]
+	if !exists || raw == nil {
+		return nil
+	}
+	display, ok := raw.(map[string]interface{})
+	if !ok {
+		return &SettingFieldError{Field: "needtoken_display"}
+	}
+	mode, _ := display["home_payment_badges_mode"].(string)
+	if !isValidHomePaymentBadgesMode(mode) {
+		return &SettingFieldError{Field: "needtoken_display"}
+	}
+	return nil
+}
+
+func publicNeedtokenDisplay(raw interface{}) map[string]interface{} {
+	normalized := normalizeNeedtokenDisplay(raw)
+	mode, _ := normalized["home_payment_badges_mode"].(string)
+	if !isValidHomePaymentBadgesMode(mode) {
+		mode = HomePaymentBadgesModeFiatCardsOnly
+	}
+	return map[string]interface{}{
+		"home_payment_badges_mode": mode,
+	}
 }
