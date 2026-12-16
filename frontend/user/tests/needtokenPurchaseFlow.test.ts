@@ -253,6 +253,7 @@ test('one-screen offer page, CheckoutPanel and guest credential banner enforce a
   const paymentViewSrc = fs.readFileSync(path.join(USER_ROOT, 'src/views/Payment.vue'), 'utf8')
   const guestOrderViewSrc = fs.readFileSync(path.join(USER_ROOT, 'src/views/GuestOrderDetail.vue'), 'utf8')
   const bannerSrc = fs.readFileSync(path.join(USER_ROOT, 'src/components/GuestAutoPasswordBanner.vue'), 'utf8')
+  const manualFormSrc = fs.readFileSync(path.join(USER_ROOT, 'src/components/checkout/CheckoutManualForm.vue'), 'utf8')
 
   // ServicePurchasePage 彻底取消两步拆页，合为单张一屏一体大卡
   assert.equal(purchaseSrc.includes('data-offer-onescreen'), true)
@@ -262,12 +263,23 @@ test('one-screen offer page, CheckoutPanel and guest credential banner enforce a
   assert.equal(purchaseSrc.includes('data-offer-invoice-trigger'), true)
   assert.equal(purchaseSrc.includes('data-offer-support-trigger'), true)
 
-  // OfferCheckoutPane 启用自动预选渠道 + 游客单邮箱自动签发密码 + 严格礼品卡门禁
+  // OfferCheckoutPane 启用自动预选渠道 + 游客单邮箱自动签发密码 + 严格礼品卡门禁 + 紧凑交付表单
   assert.equal(offerCheckoutSrc.includes('autoSelectFirstChannel: true'), true)
   assert.equal(offerCheckoutSrc.includes('guestAutoPassword: true'), true)
   assert.equal(offerCheckoutSrc.includes('v-if="voucherUi.allowGiftCard"'), true)
   assert.equal(offerCheckoutSrc.includes('data-offer-optional-password'), true)
   assert.equal(offerCheckoutSrc.includes('data-offer-mobile-bar'), true)
+  assert.match(offerCheckoutSrc, /<CheckoutManualForm[\s\S]*?\bcompact\b/)
+  assert.equal(offerCheckoutSrc.includes('<Coins'), true)
+
+  // CheckoutManualForm 使用 @container 容器查询而非视口断点，textarea/radio/checkbox 跨整行，支持 compact 紧凑模式
+  assert.equal(manualFormSrc.includes('@container'), true)
+  assert.equal(manualFormSrc.includes('@[480px]:grid-cols-2'), true)
+  assert.equal(manualFormSrc.includes('md:grid-cols-2'), false)
+  assert.equal(manualFormSrc.includes("'col-span-full': isFullWidthField(field.type)"), true)
+  assert.equal(manualFormSrc.includes("new Set(['textarea', 'radio', 'checkbox'])"), true)
+  assert.equal(manualFormSrc.includes('compact?: boolean'), true)
+  assert.equal(manualFormSrc.includes('p-3.5'), true)
 
   // OfferFlowStrip 具备授权安全气泡
   assert.equal(offerFlowSrc.includes('data-offer-auth-help-trigger'), true)

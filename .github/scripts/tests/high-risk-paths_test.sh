@@ -106,6 +106,7 @@ high_risk_cases=(
   "frontend/user/src/templates/needtoken/Redeem.vue"
   "frontend/user/src/style.css"
   "frontend/user/src/components/ui/select/SelectContent.vue"
+  "frontend/user/src/components/checkout/CheckoutManualForm.vue"
   "internal/shared/fulfillmentterms/terms.go"
   "internal/shared/fulfillmentterms/terms_test.go"
   "frontend/user/src/composables/usePayment.ts"

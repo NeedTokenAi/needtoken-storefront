@@ -11,8 +11,8 @@ const order: PaymentMark[] = ['alipay', 'wechat', 'unionpay', 'usdt', 'crypto', 
 const types: Record<string, PaymentMark> = {
   alipay: 'alipay', wechat: 'wechat', wxpay: 'wechat',
   unionpay: 'unionpay', union_pay: 'unionpay',
-  usdt: 'usdt', 'usdt-trc20': 'usdt', 'usdt-bep20': 'usdt',
-  usdc: 'crypto', 'usdc-trc20': 'crypto', trx: 'crypto', crypto: 'crypto',
+  usdt: 'usdt', 'usdt-trc20': 'usdt', 'usdt-erc20': 'usdt', 'usdt-bep20': 'usdt',
+  usdc: 'crypto', 'usdc-trc20': 'crypto', 'usdc-erc20': 'crypto', 'usdc-bep20': 'crypto', trx: 'crypto', crypto: 'crypto',
   bepusdt: 'crypto', epusdt: 'crypto',
   dujiaopay: 'crypto', tokenpay: 'crypto', moincash: 'crypto', moin_cash: 'crypto',
   stripe: 'card', card: 'card', credit_card: 'card', paypal: 'paypal',
@@ -95,7 +95,7 @@ export function paymentNetworks(channels: unknown): PaymentNetwork[] {
   const found = new Set<PaymentNetwork>()
   for (const row of publicChannels(channels)) {
     const type = channelType(row)
-    if (type === 'usdt-bep20' || type === 'bsc-usdt' || type === 'bsc-usdc') found.add('bep20')
+    if (type === 'usdt-bep20' || type === 'usdc-bep20' || type === 'bsc-usdt' || type === 'bsc-usdc') found.add('bep20')
     if (type === 'usdt-trc20' || type === 'usdc-trc20' || type === 'tron-usdt') found.add('trc20')
   }
   return (['bep20', 'trc20'] as const).filter(network => found.has(network))

@@ -64,7 +64,7 @@ func (a *moinCashAdapter) ValidateConfig(raw jsonmap.JSON, channelType string) e
 	}
 	ct := strings.ToLower(strings.TrimSpace(channelType))
 	switch ct {
-	case "", "moincash", "unified", "crypto", "usdt", "usdc", "usdt-trc20", "usdc-trc20", "usdt-bep20", "card", "alipay", "wechat":
+	case "", "moincash", "unified", "crypto", "usdt", "usdc", "usdt-trc20", "usdc-trc20", "usdt-erc20", "usdc-erc20", "usdt-bep20", "usdc-bep20", "card", "alipay", "wechat":
 		return nil
 	default:
 		return fmt.Errorf("%w: moincash channel_type %s", paymentcontract.ErrGatewayUnsupportedChannel, channelType)
@@ -177,7 +177,7 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 		"uiMode":            cfg.UIMode,
 		"metadata":          metadata,
 	}
-	if title := truncateRunes(strings.TrimSpace(input.Subject), maxTitleRunes); title != "" {
+	if title := resolveMoinCashTitle(input); title != "" {
 		reqBodyMap["title"] = title
 	}
 	if email := strings.TrimSpace(input.Email); email != "" && strings.Contains(email, "@") {
@@ -661,4 +661,44 @@ func truncateRunes(s string, max int) string {
 	}
 	runes := []rune(s)
 	return string(runes[:max])
+}
+
+// resolveMoinCashTitle 优先使用上游订单的可读商品展示标题；
+// 避免将含长数字串的机器订单号（如 DJ2026... / DJP...）传入面向买家的 title，
+// 防止触发 moin.cash 公开投影电话脱敏而被截断为残缺前缀（如孤立的 "DJ"）。
+func resolveMoinCashTitle(input paymentcontract.GatewayCreateInput) string {
+	if input.Extra != nil {
+		if raw, ok := input.Extra["display_title"].(string); ok {
+			if cleaned := normalizeMoinCashTitle(raw); cleaned != "" && !containsConsecutiveDigits(cleaned, 8) {
+				return truncateRunes(cleaned, maxTitleRunes)
+			}
+		}
+	}
+	subject := normalizeMoinCashTitle(input.Subject)
+	if subject == "" || containsConsecutiveDigits(subject, 8) {
+		return ""
+	}
+	return truncateRunes(subject, maxTitleRunes)
+}
+
+func normalizeMoinCashTitle(raw string) string {
+	return strings.Join(strings.Fields(raw), " ")
+}
+
+func containsConsecutiveDigits(s string, minRun int) bool {
+	if minRun <= 0 {
+		return false
+	}
+	run := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			run++
+			if run >= minRun {
+				return true
+			}
+		} else {
+			run = 0
+		}
+	}
+	return false
 }

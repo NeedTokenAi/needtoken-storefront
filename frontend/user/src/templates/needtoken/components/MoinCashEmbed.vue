@@ -18,16 +18,15 @@
             <h1 :id="dialogTitleId" class="nt-moin-dialog-title">
               {{ t('payment.moincashEmbed.modalTitle') }}
             </h1>
-            <p v-if="orderMetaText" class="nt-moin-dialog-sub" data-moin-embed-meta>
+            <p v-if="modalMetaVisible" class="nt-moin-dialog-sub" data-moin-embed-meta>
               <span v-if="orderNo" class="nt-moin-dialog-order-no">{{ orderNo }}</span>
-              <span v-if="orderNo && amountDisplay" class="nt-moin-dialog-sep" aria-hidden="true">·</span>
-              <strong v-if="amountDisplay" class="nt-moin-dialog-amount" data-moin-embed-amount>{{ amountDisplay }}</strong>
+              <span v-if="orderNo && orderAmountDisplay" class="nt-moin-dialog-sep" aria-hidden="true">·</span>
               <span
-                v-if="amountDisplay && orderAmountDisplay"
+                v-if="orderAmountDisplay"
                 class="nt-moin-dialog-origin-amount"
                 data-moin-embed-origin-amount
               >
-                ({{ orderAmountDisplay }})
+                {{ t('payment.moincashEmbed.originOrderAmountHint', { amount: orderAmountDisplay }) }}
               </span>
             </p>
           </div>
@@ -425,6 +424,8 @@ const currentThemeTokens = computed<MoinVisualTheme>(() => (
 ))
 
 const isVerifyingState = computed(() => Boolean(props.verifying || paidEmitted.value))
+
+const modalMetaVisible = computed(() => Boolean(props.orderNo || props.orderAmountDisplay))
 
 const orderMetaText = computed(() => {
   const parts: string[] = []
@@ -853,15 +854,15 @@ defineExpose({
 </script>
 
 <style scoped>
-/* 原生 <dialog> 顶层模态容器（遵循 Modern Web Guidance） */
+/* 原生 <dialog> 顶层模态容器（遵循 Modern Web Guidance，与内部 max-w-md 卡片贴合） */
 dialog.nt-moin-dialog {
-  width: min(620px, calc(100vw - 24px));
+  width: min(468px, calc(100vw - 24px));
   max-width: 100%;
   max-height: calc(100dvh - 32px);
   margin: auto;
   padding: 0;
   border: 0;
-  border-radius: 20px;
+  border-radius: 18px;
   background: transparent;
   color: var(--ui-text-primary, #0f1714);
   text-align: left;
@@ -885,7 +886,7 @@ dialog.nt-moin-dialog::backdrop {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--nt-offer-shell-border, rgba(15, 23, 20, 0.12));
-  border-radius: 20px;
+  border-radius: 18px;
   background: var(--ui-bg-elevated, #ffffff);
   box-shadow: 0 24px 64px -18px rgba(7, 12, 10, 0.36);
 }
@@ -900,8 +901,8 @@ dialog.nt-moin-dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px;
+  gap: 10px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--nt-offer-divider, rgba(15, 23, 20, 0.08));
 }
 
@@ -1039,26 +1040,36 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 .nt-moin-slot-banner {
-  padding: 10px 16px 0;
+  padding: 8px 12px 0;
   text-align: left;
 }
 
 .nt-moin-slot-banner :deep(.nt-guest-cred-banner) {
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 13px;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
 }
 
 .nt-moin-slot-banner :deep(.nt-guest-cred-grid) {
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
 }
 
 .nt-moin-slot-banner :deep(.nt-guest-cred-cell) {
-  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+}
+
+.nt-moin-slot-banner :deep(.nt-guest-cred-cell span) {
+  flex: none;
 }
 
 .nt-moin-slot-banner :deep(.nt-guest-cred-cell code) {
   font-size: 11.5px;
+  text-align: right;
 }
 
 .nt-moin-slot-banner--inline {
@@ -1066,7 +1077,7 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 .nt-moin-body {
-  padding: 14px 16px;
+  padding: 6px 10px 8px;
 }
 
 /* Inline 外壳 */
@@ -1227,18 +1238,18 @@ dialog.nt-moin-dialog::backdrop {
   opacity: 0.92;
 }
 
-/* iframe 舞台 + 骨架屏 */
+/* iframe 舞台 + 骨架屏（去掉灰底圆角套娃外框，与弹窗面板无缝融边） */
 .nt-moin-stage {
   position: relative;
   width: 100%;
-  min-height: 280px;
-  border-radius: 14px;
+  min-height: 260px;
+  border-radius: 0;
   overflow: hidden;
-  background: var(--nt-offer-note-bg, #f8faf9);
+  background: transparent;
 }
 
 :global(.dark) .nt-moin-stage {
-  background: #0b100e;
+  background: transparent;
 }
 
 .nt-moin-iframe {
@@ -1269,7 +1280,7 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 :global(.dark) .nt-moin-skeleton {
-  background: #0b100e;
+  background: var(--ui-bg-elevated, #0e1218);
 }
 
 .nt-moin-skel-bar,
@@ -1464,11 +1475,11 @@ dialog.nt-moin-dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 14px;
-  padding: 11px 16px;
+  gap: 6px 12px;
+  padding: 10px 14px;
   border-top: 1px solid var(--nt-offer-divider, rgba(15, 23, 20, 0.08));
   background: var(--nt-offer-note-bg, #f4f7f5);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 :global(.dark) .nt-moin-footer {
@@ -1539,7 +1550,7 @@ dialog.nt-moin-dialog::backdrop {
 
 @media (max-width: 640px) {
   dialog.nt-moin-dialog {
-    width: calc(100vw - 16px);
+    width: min(468px, calc(100vw - 16px));
     max-height: calc(100dvh - 16px);
     border-radius: 16px;
   }
@@ -1549,13 +1560,16 @@ dialog.nt-moin-dialog::backdrop {
   }
 
   .nt-moin-dialog-head,
-  .nt-moin-body,
   .nt-moin-footer {
     padding-inline: 12px;
   }
 
+  .nt-moin-body {
+    padding: 6px 8px 8px;
+  }
+
   .nt-moin-slot-banner {
-    padding: 10px 12px 0;
+    padding: 8px 10px 0;
   }
 
   .nt-moin-inline {

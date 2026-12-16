@@ -664,3 +664,134 @@ func TestMoinCashCreatePaymentWithExchangeRateConversion(t *testing.T) {
 	assert.False(t, hasRate)
 	assert.False(t, hasOrigAmt)
 }
+
+func TestMoinCashTitleResolutionAndCryptoChannelTypes(t *testing.T) {
+	adapter := NewMoinCashAdapter()
+	baseCfg := jsonmap.JSON{
+		"api_url":             "https://api.moin.cash",
+		"api_key":             "ck_test_channel_type_key_1234",
+		"webhook_secret":      "whsec_channel_type_secret_1234",
+		"payment_environment": "sandbox",
+		"allowed_currencies":  "USD,USDT,USDC",
+	}
+
+	// 1. 校验拆渠道白名单：涵盖 usdt-erc20 / usdc-erc20 / usdt-trc20 / usdc-trc20 / usdt-bep20 / usdc-bep20 等
+	for _, ct := range []string{
+		"", "moincash", "unified", "crypto", "usdt", "usdc",
+		"usdt-trc20", "usdc-trc20", "usdt-erc20", "usdc-erc20",
+		"usdt-bep20", "usdc-bep20", "card", "alipay", "wechat",
+	} {
+		require.NoError(t, adapter.ValidateConfig(baseCfg, ct), "channel_type %q should be supported", ct)
+	}
+	require.ErrorIs(
+		t,
+		adapter.ValidateConfig(baseCfg, "unknown-rail"),
+		paymentcontract.ErrGatewayUnsupportedChannel,
+	)
+
+	// 2. 校验建单 title 策略：优先 display_title；无 display_title 且 Subject 为机器数字单号时安全省略 title
+	var capturedBodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		capturedBodies = append(capturedBodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":           true,
+			"mode":         "unified",
+			"sessionId":    "880e8400-e29b-41d4-a716-446655440333",
+			"publicToken":  "1234567890abcdef1234567890abcdef",
+			"uiMode":       "embedded",
+			"checkoutPath": "/checkout/l/1234567890abcdef1234567890abcdef",
+			"session": map[string]any{
+				"id":          "880e8400-e29b-41d4-a716-446655440333",
+				"environment": "sandbox",
+				"status":      "active",
+				"currency":    "USD",
+				"amount":      "93.37",
+			},
+		})
+	}))
+	defer server.Close()
+
+	httpAdapter := &moinCashAdapter{client: server.Client(), now: time.Now}
+	cfg := jsonmap.JSON{
+		"api_url":             server.URL,
+		"checkout_base_url":   "https://moin.cash",
+		"api_key":             "ck_test_title_key_1234567890",
+		"webhook_secret":      "whsec_title_secret_1234567890",
+		"payment_environment": "sandbox",
+		"allowed_currencies":  "USD,USDT,USDC",
+		"ui_mode":             "embedded",
+	}
+
+	// Case A: 有可读 display_title，优先传商品名，同时订单号完整保留在 clientReferenceId 与 metadata.order_no
+	_, err := httpAdapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   201,
+		OrderNo:     "DJP20261216164344882724",
+		Subject:     "DJ20261216164344882724",
+		Amount:      money.FromDecimal(decimal.RequireFromString("93.37")),
+		Currency:    "USD",
+		ChannelType: "usdt-erc20",
+		Extra: jsonmap.JSON{
+			"business_order_no": "DJ20261216164344882724",
+			"display_title":     "  Gemini Ultra 5x   充值  ",
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, capturedBodies, 1)
+	assert.Equal(t, "Gemini Ultra 5x 充值", capturedBodies[0]["title"])
+	assert.Equal(t, "DJP20261216164344882724", capturedBodies[0]["clientReferenceId"])
+	assert.Equal(t, "DJ20261216164344882724", capturedBodies[0]["metadata"].(map[string]any)["order_no"])
+
+	// Case B: 无 display_title 且 Subject 为机器订单号 DJ2026... -> 不发送 title，避免 moin.cash 脱敏成孤立 "DJ"
+	_, err = httpAdapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   202,
+		OrderNo:     "DJP20261216164344882725",
+		Subject:     "DJ20261216164344882725",
+		Amount:      money.FromDecimal(decimal.RequireFromString("93.37")),
+		Currency:    "USD",
+		ChannelType: "usdc-erc20",
+		Extra: jsonmap.JSON{
+			"business_order_no": "DJ20261216164344882725",
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, capturedBodies, 2)
+	_, hasTitle := capturedBodies[1]["title"]
+	assert.False(t, hasTitle, "machine order_no subject must be omitted from title")
+	assert.Equal(t, "DJP20261216164344882725", capturedBodies[1]["clientReferenceId"])
+	assert.Equal(t, "DJ20261216164344882725", capturedBodies[1]["metadata"].(map[string]any)["order_no"])
+
+	// Case C: display_title 意外为机器订单号时同样不泄漏进 title
+	_, err = httpAdapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   203,
+		OrderNo:     "DJP20261216164344882726",
+		Subject:     "DJ20261216164344882726",
+		Amount:      money.FromDecimal(decimal.RequireFromString("93.37")),
+		Currency:    "USD",
+		ChannelType: "usdc-bep20",
+		Extra: jsonmap.JSON{
+			"display_title": "DJ20261216164344882726",
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, capturedBodies, 3)
+	_, hasTitle3 := capturedBodies[2]["title"]
+	assert.False(t, hasTitle3, "machine order_no display_title must not leak into title")
+
+	// Case D: 无 display_title 但 Subject 为可读非数字单号时可安全透传
+	_, err = httpAdapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   204,
+		OrderNo:     "DJP20261216164344882727",
+		Subject:     "NeedToken API Credit Pack",
+		Amount:      money.FromDecimal(decimal.RequireFromString("19.99")),
+		Currency:    "USD",
+		ChannelType: "usdt-trc20",
+	})
+	require.NoError(t, err)
+	require.Len(t, capturedBodies, 4)
+	assert.Equal(t, "NeedToken API Credit Pack", capturedBodies[3]["title"])
+}

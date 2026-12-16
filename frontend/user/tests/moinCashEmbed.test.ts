@@ -124,10 +124,27 @@ test('locale mapping, theme token sanitization and embed URL builder match cash-
 
   const lightTheme = buildNeedtokenMoinTheme('light', 'comfortable')
   const darkTheme = buildNeedtokenMoinTheme('dark', 'compact')
+  const SIX_DIGIT_HEX_RE = /^#[0-9a-fA-F]{6}$/
   assert.equal(lightTheme.colorScheme, 'light')
   assert.equal(lightTheme.themeColor, '#059669')
+  assert.equal(lightTheme.backgroundColor, '#ffffff')
+  assert.equal(lightTheme.surfaceColor, '#ffffff')
+  assert.equal(lightTheme.borderColor, '#ffffff')
   assert.equal(darkTheme.colorScheme, 'dark')
   assert.equal(darkTheme.themeColor, '#10b981')
+  assert.equal(darkTheme.backgroundColor, '#0e1218')
+  assert.equal(darkTheme.surfaceColor, '#0e1218')
+  assert.equal(darkTheme.borderColor, '#0e1218')
+
+  for (const themeObj of [lightTheme, darkTheme]) {
+    for (const colorKey of ['themeColor', 'backgroundColor', 'surfaceColor', 'textColor', 'mutedTextColor', 'borderColor'] as const) {
+      assert.match(
+        themeObj[colorKey] ?? '',
+        SIX_DIGIT_HEX_RE,
+        `${themeObj.colorScheme} ${colorKey} must be strict 6-digit #RRGGBB hex`,
+      )
+    }
+  }
 
   const embedUrl = new URL(
     buildMoinEmbedUrl({
@@ -339,8 +356,20 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
   assert.equal(offerPane.includes('resolveEmbeddedCheckoutAmounts'), true)
   assert.equal(offerPane.includes(':order-amount-display="embeddedSession.orderAmountDisplay"'), true)
   assert.equal(offerPane.includes('capturePayment'), true)
-  assert.equal(embedVue.includes('data-moin-embed-amount'), true)
   assert.equal(embedVue.includes('data-moin-embed-origin-amount'), true)
+
+  // Slimmed modal shell: tightened to 468px, removed gray nested stage card, no duplicate USD amount in modal header
+  assert.equal(embedVue.includes('width: min(468px, calc(100vw - 24px))'), true)
+  assert.equal(embedVue.includes('width: min(620px'), false)
+  const modalHeaderMatch = embedVue.match(/<header class="nt-moin-dialog-head">[\s\S]*?<\/header>/)
+  assert.ok(modalHeaderMatch, 'MoinCashEmbed modal header should exist')
+  assert.equal(modalHeaderMatch[0].includes('data-moin-embed-amount'), false, 'modal header must not duplicate iframe payable amount')
+  assert.equal(modalHeaderMatch[0].includes('data-moin-embed-origin-amount'), true, 'modal header keeps cross-currency origin amount hint')
+  assert.equal(modalHeaderMatch[0].includes("t('payment.moincashEmbed.originOrderAmountHint'"), true)
+  const stageBlockMatch = embedVue.match(/\.nt-moin-stage\s*\{[\s\S]*?\}/)
+  assert.ok(stageBlockMatch, 'MoinCashEmbed .nt-moin-stage style block should exist')
+  assert.equal(stageBlockMatch[0].includes('background: transparent;'), true)
+  assert.equal(stageBlockMatch[0].includes('border-radius: 0;'), true)
 
   // /pay mounts inline MoinCashEmbed and triggers server capture on paid
   assert.equal(paymentView.includes('<MoinCashEmbed'), true)
@@ -348,7 +377,7 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
   assert.equal(usePaymentSrc.includes('handleMoinCashEmbeddedPaid'), true)
   assert.equal(usePaymentSrc.includes('showMoinCashEmbed'), true)
 
-  // MoinCash channel metadata on offer page
+  // MoinCash split channels resolve specific icons & descriptions; only unified/moincash/unknown fall back to paymentDesc.moincash
   const moinMeta = resolveOfferPaymentMethodMeta({
     id: 9,
     name: 'Moin.Cash',
@@ -357,7 +386,93 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
   })
   assert.equal(moinMeta.descriptionKey, 'needtoken.offerPage.paymentDesc.moincash')
 
-  // All 3 locale files include complete payment.moincashEmbed and paymentDesc.moincash keys
+  const moinUnified = resolveOfferPaymentMethodMeta({
+    id: 10,
+    name: 'Moin.Cash 聚合',
+    provider_type: 'moincash',
+    channel_type: 'unified',
+  })
+  assert.equal(moinUnified.descriptionKey, 'needtoken.offerPage.paymentDesc.moincash')
+
+  const moinUnknown = resolveOfferPaymentMethodMeta({
+    id: 11,
+    name: 'Moin.Cash Custom',
+    provider_type: 'moincash',
+    channel_type: 'future-rail',
+  })
+  assert.equal(moinUnknown.descriptionKey, 'needtoken.offerPage.paymentDesc.moincash')
+
+  const moinUsdtTrc20 = resolveOfferPaymentMethodMeta({
+    id: 12,
+    name: 'USDT (TRC20)',
+    provider_type: 'moincash',
+    channel_type: 'usdt-trc20',
+  })
+  assert.equal(moinUsdtTrc20.mark, 'usdt')
+  assert.equal(moinUsdtTrc20.fallbackIconSrc, '/payment/usdt.svg')
+  assert.equal(moinUsdtTrc20.networkLabel, 'TRC20')
+  assert.equal(moinUsdtTrc20.descriptionKey, 'needtoken.offerPage.paymentDesc.usdtNetwork')
+
+  const moinUsdtErc20 = resolveOfferPaymentMethodMeta({
+    id: 13,
+    name: 'USDT (ERC20)',
+    provider_type: 'moincash',
+    channel_type: 'usdt-erc20',
+  })
+  assert.equal(moinUsdtErc20.mark, 'usdt')
+  assert.equal(moinUsdtErc20.fallbackIconSrc, '/payment/usdt.svg')
+  assert.equal(moinUsdtErc20.networkLabel, 'ERC20')
+  assert.equal(moinUsdtErc20.descriptionKey, 'needtoken.offerPage.paymentDesc.usdtNetwork')
+
+  const moinUsdcErc20 = resolveOfferPaymentMethodMeta({
+    id: 14,
+    name: 'USDC (ERC20)',
+    provider_type: 'moincash',
+    channel_type: 'usdc-erc20',
+  })
+  assert.equal(moinUsdcErc20.mark, 'crypto')
+  assert.equal(moinUsdcErc20.networkLabel, 'ERC20')
+  assert.equal(moinUsdcErc20.descriptionKey, 'needtoken.offerPage.paymentDesc.usdcNetwork')
+
+  const moinCrypto = resolveOfferPaymentMethodMeta({
+    id: 15,
+    name: '加密货币',
+    provider_type: 'moincash',
+    channel_type: 'crypto',
+  })
+  assert.equal(moinCrypto.mark, 'crypto')
+  assert.equal(moinCrypto.descriptionKey, 'needtoken.offerPage.paymentDesc.crypto')
+
+  const moinCard = resolveOfferPaymentMethodMeta({
+    id: 16,
+    name: '银行卡',
+    provider_type: 'moincash',
+    channel_type: 'card',
+  })
+  assert.equal(moinCard.mark, 'card')
+  assert.equal(moinCard.descriptionKey, 'needtoken.offerPage.paymentDesc.card')
+
+  const moinAlipay = resolveOfferPaymentMethodMeta({
+    id: 17,
+    name: '支付宝',
+    provider_type: 'moincash',
+    channel_type: 'alipay',
+  })
+  assert.equal(moinAlipay.mark, 'alipay')
+  assert.equal(moinAlipay.fallbackIconSrc, '/payment/alipay.svg')
+  assert.equal(moinAlipay.descriptionKey, 'needtoken.offerPage.paymentDesc.alipay')
+
+  const moinWechat = resolveOfferPaymentMethodMeta({
+    id: 18,
+    name: '微信支付',
+    provider_type: 'moincash',
+    channel_type: 'wechat',
+  })
+  assert.equal(moinWechat.mark, 'wechat')
+  assert.equal(moinWechat.fallbackIconSrc, '/payment/wechat.svg')
+  assert.equal(moinWechat.descriptionKey, 'needtoken.offerPage.paymentDesc.wechat')
+
+  // All 3 locale files include complete payment.moincashEmbed, channelTypes and paymentDesc keys
   const expectedEmbedKeys = [
     'modalTitle',
     'closeModal',
@@ -375,6 +490,7 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
     'offerSessionTitle',
     'offerSessionDesc',
     'orderAmountLabel',
+    'originOrderAmountHint',
     'verifyingTitle',
     'verifyingDesc',
     'statusPending',
@@ -392,6 +508,15 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
     'fallbackErrorTitle',
     'fallbackErrorDesc',
   ]
+  const expectedChannelTypeKeys = [
+    'card',
+    'unified',
+    'usdtErc20',
+    'usdcErc20',
+    'usdtBep20',
+    'usdcBep20',
+  ]
+  const expectedDescKeys = ['moincash', 'usdt', 'usdtNetwork', 'usdc', 'usdcNetwork', 'crypto', 'cryptoNetwork', 'card']
   for (const localeFile of ['zh-CN.json', 'zh-TW.json', 'en-US.json']) {
     const json = JSON.parse(
       fs.readFileSync(path.join(USER_ROOT, 'src/i18n/locales', localeFile), 'utf8'),
@@ -405,11 +530,21 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
         `${localeFile} missing payment.moincashEmbed.${key}`,
       )
     }
-    const desc = json?.needtoken?.offerPage?.paymentDesc?.moincash
-    assert.equal(
-      typeof desc === 'string' && desc.trim().length > 0,
-      true,
-      `${localeFile} missing needtoken.offerPage.paymentDesc.moincash`,
-    )
+    const channelTypesDict = json?.payment?.channelTypes
+    for (const key of expectedChannelTypeKeys) {
+      assert.equal(
+        typeof channelTypesDict?.[key] === 'string' && channelTypesDict[key].trim().length > 0,
+        true,
+        `${localeFile} missing payment.channelTypes.${key}`,
+      )
+    }
+    const descDict = json?.needtoken?.offerPage?.paymentDesc
+    for (const key of expectedDescKeys) {
+      assert.equal(
+        typeof descDict?.[key] === 'string' && descDict[key].trim().length > 0,
+        true,
+        `${localeFile} missing needtoken.offerPage.paymentDesc.${key}`,
+      )
+    }
   }
 })

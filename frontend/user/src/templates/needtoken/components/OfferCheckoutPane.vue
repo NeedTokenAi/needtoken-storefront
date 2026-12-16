@@ -269,6 +269,7 @@
                     width="18"
                     height="18"
                   />
+                  <Coins v-else-if="channelMeta(channel).mark === 'crypto'" :size="15" class="nt-offer-pay-icon-fallback" aria-hidden="true" />
                   <CreditCard v-else :size="15" class="nt-offer-pay-icon-fallback" aria-hidden="true" />
                   <span class="nt-offer-pay-name">{{ channel.name }}</span>
                   <span
@@ -395,6 +396,7 @@
             :get-manual-field-label="getManualFieldLabel"
             :get-manual-field-placeholder="getManualFieldPlaceholder"
             :manual-field-error="manualFieldError"
+            compact
           />
         </div>
 
@@ -577,6 +579,7 @@ import {
   ArrowRight,
   Check,
   ChevronRight,
+  Coins,
   CreditCard,
   ExternalLink,
   Gift,
@@ -1942,6 +1945,30 @@ void giftCardTurnstileRef
 
 .nt-offer-manual-form {
   padding-top: 2px;
+}
+.nt-offer-manual-form :deep(.nt-manual-form-compact) {
+  border-color: var(--nt-offer-divider);
+  background: var(--ui-bg-elevated);
+}
+.nt-offer-manual-form :deep(.nt-manual-compact-control) {
+  border-radius: 10px;
+  border-color: var(--ui-border-strong);
+  background: var(--nt-surface-input);
+  color: var(--ui-text-primary);
+  box-shadow: none;
+  transition: border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease), box-shadow var(--nt-motion-fast, 120ms) var(--nt-motion-ease);
+}
+.nt-offer-manual-form :deep(.nt-manual-compact-control:hover:not(:disabled):not(:focus-visible)) {
+  border-color: color-mix(in srgb, var(--ui-border-strong) 130%, var(--ui-text-primary));
+}
+.nt-offer-manual-form :deep(.nt-manual-compact-control:focus-visible) {
+  outline: none;
+  border-color: var(--ui-accent);
+  --tw-ring-shadow: 0 0 #0000;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 18%, transparent);
+}
+.nt-offer-manual-form :deep(.nt-manual-compact-control[aria-invalid="true"]) {
+  border-color: var(--nt-warning-ink);
 }
 
 /* 6. 极简无框「有优惠码？」展开行 */
