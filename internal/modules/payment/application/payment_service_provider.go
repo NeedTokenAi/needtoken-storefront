@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -150,8 +151,72 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *o
 	extra["order_user_key"] = resolveTokenPayOrderUserKey(order)
 	extra["business_order_no"] = strings.TrimSpace(order.OrderNo)
 	extra["channel_id"] = strconv.FormatUint(uint64(channel.ID), 10)
-	if order != nil && order.ExpiresAt != nil {
-		extra["expires_in_seconds"] = int(time.Until(*order.ExpiresAt).Seconds())
+	if order != nil {
+		if order.ExpiresAt != nil {
+			extra["expires_in_seconds"] = int(time.Until(*order.ExpiresAt).Seconds())
+		}
+		// 从订单（或拆单子订单）商品项提取可读展示标题，供 moin.cash 等收银台展示，不改动 Subject 的订单号语义。
+		items := order.Items
+		if len(items) == 0 && len(order.Children) > 0 {
+			for _, child := range order.Children {
+				if len(child.Items) > 0 {
+					items = append(items, child.Items...)
+				}
+			}
+		}
+		localeCandidates := make([]string, 0, 6)
+		if loc := strings.TrimSpace(strings.ReplaceAll(order.GuestLocale, "_", "-")); loc != "" {
+			localeCandidates = append(localeCandidates, loc)
+		}
+		localeCandidates = append(localeCandidates, constants.LocaleZhCN, constants.LocaleZhTW, constants.LocaleEnUS, "en", "zh")
+		displayTitle := ""
+		for _, item := range items {
+			if len(item.TitleJSON) == 0 {
+				continue
+			}
+			for _, key := range localeCandidates {
+				if raw, ok := item.TitleJSON[key].(string); ok {
+					if cleaned := strings.Join(strings.Fields(raw), " "); cleaned != "" {
+						displayTitle = cleaned
+						break
+					}
+				}
+				for mapKey, rawVal := range item.TitleJSON {
+					if strings.EqualFold(strings.TrimSpace(strings.ReplaceAll(mapKey, "_", "-")), key) {
+						if raw, ok := rawVal.(string); ok {
+							if cleaned := strings.Join(strings.Fields(raw), " "); cleaned != "" {
+								displayTitle = cleaned
+								break
+							}
+						}
+					}
+				}
+				if displayTitle != "" {
+					break
+				}
+			}
+			if displayTitle == "" {
+				keys := make([]string, 0, len(item.TitleJSON))
+				for k := range item.TitleJSON {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					if raw, ok := item.TitleJSON[k].(string); ok {
+						if cleaned := strings.Join(strings.Fields(raw), " "); cleaned != "" {
+							displayTitle = cleaned
+							break
+						}
+					}
+				}
+			}
+			if displayTitle != "" {
+				break
+			}
+		}
+		if displayTitle != "" {
+			extra["display_title"] = displayTitle
+		}
 	}
 
 	// P1.2c Task 3: 构造 return URL tracking marker。

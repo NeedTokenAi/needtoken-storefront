@@ -395,6 +395,184 @@ func TestApplyProviderPaymentFallsBackToWechatGatewayOrderNoWhenProviderRefEmpty
 	}
 }
 
+func TestApplyProviderPaymentPropagatesDisplayTitleExtraWithoutChangingSubject(t *testing.T) {
+	svc, db := setupPaymentServiceWalletTest(t)
+	now := time.Now()
+
+	order := &orderdomain.Order{
+		OrderNo:                 "DJ20261216164344882724",
+		UserID:                  1,
+		GuestLocale:             "zh-CN",
+		Status:                  constants.OrderStatusPendingPayment,
+		Currency:                "CNY",
+		OriginalAmount:          money.FromDecimal(decimal.RequireFromString("666.93")),
+		DiscountAmount:          money.FromDecimal(decimal.Zero),
+		PromotionDiscountAmount: money.FromDecimal(decimal.Zero),
+		TotalAmount:             money.FromDecimal(decimal.RequireFromString("666.93")),
+		WalletPaidAmount:        money.FromDecimal(decimal.Zero),
+		OnlinePaidAmount:        money.FromDecimal(decimal.RequireFromString("666.93")),
+		RefundedAmount:          money.FromDecimal(decimal.Zero),
+		CreatedAt:               now,
+		UpdatedAt:               now,
+		Items: []orderdomain.OrderItem{
+			{
+				ProductID: 1,
+				SKUID:     1,
+				Quantity:  1,
+				TitleJSON: jsonmap.JSON{
+					"zh-CN": "Gemini Ultra 5x 官方直充",
+					"en-US": "Gemini Ultra 5x Direct Recharge",
+				},
+				FulfillmentType: constants.FulfillmentTypeManual,
+				UnitPrice:       money.FromDecimal(decimal.RequireFromString("666.93")),
+				TotalPrice:      money.FromDecimal(decimal.RequireFromString("666.93")),
+			},
+		},
+	}
+	if err := db.Create(order).Error; err != nil {
+		t.Fatalf("create order failed: %v", err)
+	}
+
+	channel := &paymentdomain.PaymentChannel{
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "usdt-trc20",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		FeeRate:         money.FromDecimal(decimal.Zero),
+		ConfigJSON:      jsonmap.JSON{"return_url": "https://shop.needtoken.ai/pay"},
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := db.Create(channel).Error; err != nil {
+		t.Fatalf("create channel failed: %v", err)
+	}
+
+	payment := &paymentdomain.Payment{
+		OrderID:         order.ID,
+		ChannelID:       channel.ID,
+		ProviderType:    channel.ProviderType,
+		ChannelType:     channel.ChannelType,
+		InteractionMode: channel.InteractionMode,
+		Amount:          money.FromDecimal(decimal.RequireFromString("666.93")),
+		FeeRate:         money.FromDecimal(decimal.Zero),
+		FeeAmount:       money.FromDecimal(decimal.Zero),
+		Currency:        "CNY",
+		Status:          constants.PaymentStatusInitiated,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := db.Create(payment).Error; err != nil {
+		t.Fatalf("create payment failed: %v", err)
+	}
+
+	var captured paymentcontract.GatewayCreateInput
+	registerTestGateway(t, svc, constants.PaymentProviderMoinCash, "usdt-trc20", emptyProviderRefProvider{
+		onCreate: func(input paymentcontract.GatewayCreateInput) {
+			captured = input
+		},
+	})
+
+	if err := svc.applyProviderPayment(CreatePaymentInput{
+		ClientIP: "127.0.0.1",
+		Context:  context.Background(),
+	}, order, channel, payment); err != nil {
+		t.Fatalf("applyProviderPayment failed: %v", err)
+	}
+
+	if captured.Subject != order.OrderNo {
+		t.Fatalf("Subject = %q, want unchanged order no %q", captured.Subject, order.OrderNo)
+	}
+	if got, _ := captured.Extra["display_title"].(string); got != "Gemini Ultra 5x 官方直充" {
+		t.Fatalf("Extra[display_title] = %q, want %q", got, "Gemini Ultra 5x 官方直充")
+	}
+
+	// 场景 2：拆单父订单无直接 Items 时从 Children 提取，并尊重 GuestLocale
+	splitOrder := &orderdomain.Order{
+		OrderNo:          "DJ20261216164344882725",
+		UserID:           1,
+		GuestLocale:      "en-US",
+		Status:           constants.OrderStatusPendingPayment,
+		Currency:         "CNY",
+		OriginalAmount:   money.FromDecimal(decimal.RequireFromString("100.00")),
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("100.00")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("100.00")),
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := db.Create(splitOrder).Error; err != nil {
+		t.Fatalf("create split order failed: %v", err)
+	}
+	splitOrder.Children = []orderdomain.Order{
+		{
+			Items: []orderdomain.OrderItem{
+				{TitleJSON: jsonmap.JSON{"zh-CN": "Claude Max 20x 会员", "en-US": "  Claude Max 20x\nPlan  "}},
+			},
+		},
+	}
+	splitPay := &paymentdomain.Payment{
+		OrderID:         splitOrder.ID,
+		ChannelID:       channel.ID,
+		ProviderType:    channel.ProviderType,
+		ChannelType:     channel.ChannelType,
+		InteractionMode: channel.InteractionMode,
+		Amount:          money.FromDecimal(decimal.RequireFromString("100.00")),
+		Currency:        "CNY",
+		Status:          constants.PaymentStatusInitiated,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := db.Create(splitPay).Error; err != nil {
+		t.Fatalf("create split payment failed: %v", err)
+	}
+	captured = paymentcontract.GatewayCreateInput{}
+	if err := svc.applyProviderPayment(CreatePaymentInput{ClientIP: "127.0.0.1", Context: context.Background()}, splitOrder, channel, splitPay); err != nil {
+		t.Fatalf("applyProviderPayment split failed: %v", err)
+	}
+	if captured.Subject != splitOrder.OrderNo {
+		t.Fatalf("split Subject = %q, want %q", captured.Subject, splitOrder.OrderNo)
+	}
+	if got, _ := captured.Extra["display_title"].(string); got != "Claude Max 20x Plan" {
+		t.Fatalf("split Extra[display_title] = %q, want %q", got, "Claude Max 20x Plan")
+	}
+
+	// 场景 3：无商品项（例如钱包充值单）不应写入 display_title
+	rechargeOrder := &orderdomain.Order{
+		OrderNo:          "RC2026121600000001",
+		UserID:           1,
+		Status:           constants.OrderStatusPendingPayment,
+		Currency:         "CNY",
+		OriginalAmount:   money.FromDecimal(decimal.RequireFromString("50.00")),
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("50.00")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("50.00")),
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := db.Create(rechargeOrder).Error; err != nil {
+		t.Fatalf("create recharge order failed: %v", err)
+	}
+	rechargePay := &paymentdomain.Payment{
+		OrderID:         rechargeOrder.ID,
+		ChannelID:       channel.ID,
+		ProviderType:    channel.ProviderType,
+		ChannelType:     channel.ChannelType,
+		InteractionMode: channel.InteractionMode,
+		Amount:          money.FromDecimal(decimal.RequireFromString("50.00")),
+		Currency:        "CNY",
+		Status:          constants.PaymentStatusInitiated,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := db.Create(rechargePay).Error; err != nil {
+		t.Fatalf("create recharge payment failed: %v", err)
+	}
+	captured = paymentcontract.GatewayCreateInput{}
+	if err := svc.applyProviderPayment(CreatePaymentInput{ClientIP: "127.0.0.1", Context: context.Background()}, rechargeOrder, channel, rechargePay); err != nil {
+		t.Fatalf("applyProviderPayment recharge failed: %v", err)
+	}
+	if _, exists := captured.Extra["display_title"]; exists {
+		t.Fatalf("empty-item order should not set Extra[display_title], got %v", captured.Extra["display_title"])
+	}
+}
+
 func TestApplyProviderPaymentStoresDisplayChannelType(t *testing.T) {
 	svc, db := setupPaymentServiceWalletTest(t)
 	now := time.Now()

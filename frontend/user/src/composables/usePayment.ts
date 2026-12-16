@@ -1304,12 +1304,18 @@ export function usePayment() {
       qqpay: t('payment.channelTypes.qqpay'),
       paypal: t('payment.channelTypes.paypal'),
       stripe: t('payment.channelTypes.stripe'),
+      card: t('payment.channelTypes.card'),
       usdt: t('payment.channelTypes.usdt'),
       usdc: t('payment.channelTypes.usdc'),
       crypto: t('payment.channelTypes.crypto'),
       moincash: t('payment.channelTypes.moincash'),
+      unified: t('payment.channelTypes.unified'),
       'usdt-trc20': t('payment.channelTypes.usdtTrc20'),
       'usdc-trc20': t('payment.channelTypes.usdcTrc20'),
+      'usdt-erc20': t('payment.channelTypes.usdtErc20'),
+      'usdc-erc20': t('payment.channelTypes.usdcErc20'),
+      'usdt-bep20': t('payment.channelTypes.usdtBep20'),
+      'usdc-bep20': t('payment.channelTypes.usdcBep20'),
       trx: t('payment.channelTypes.trx'),
     }
     if (!value) return '-'

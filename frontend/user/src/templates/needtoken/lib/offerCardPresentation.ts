@@ -263,8 +263,21 @@ export function resolveOfferPaymentMethodMeta(
     ? resolveCryptoNetworkLabel(rawType, rawName)
     : ''
 
+  const explicitMark = rawType
+    ? paymentMarks([{ id: channel.id, name: rawName, provider_type: '', channel_type: rawType, is_active: true }])[0] || null
+    : null
+  const isGenericMoinCashChannel =
+    rawType === 'moincash' ||
+    rawType === 'moin_cash' ||
+    rawType === 'unified' ||
+    (rawProvider === 'moincash' && !explicitMark)
+  const isUsdcChannel =
+    rawType === 'usdc' ||
+    rawType.startsWith('usdc-') ||
+    rawType.endsWith('-usdc')
+
   let descriptionKey = 'needtoken.offerPage.paymentDesc.generic'
-  if (rawProvider === 'moincash' || rawType === 'moincash' || rawType === 'moin_cash') {
+  if (isGenericMoinCashChannel) {
     descriptionKey = 'needtoken.offerPage.paymentDesc.moincash'
   } else if (detectedMark === 'alipay') {
     descriptionKey = 'needtoken.offerPage.paymentDesc.alipay'
@@ -274,6 +287,10 @@ export function resolveOfferPaymentMethodMeta(
     descriptionKey = networkLabel
       ? 'needtoken.offerPage.paymentDesc.usdtNetwork'
       : 'needtoken.offerPage.paymentDesc.usdt'
+  } else if (isUsdcChannel) {
+    descriptionKey = networkLabel
+      ? 'needtoken.offerPage.paymentDesc.usdcNetwork'
+      : 'needtoken.offerPage.paymentDesc.usdc'
   } else if (detectedMark === 'crypto') {
     descriptionKey = networkLabel
       ? 'needtoken.offerPage.paymentDesc.cryptoNetwork'
@@ -284,6 +301,8 @@ export function resolveOfferPaymentMethodMeta(
     descriptionKey = 'needtoken.offerPage.paymentDesc.card'
   } else if (detectedMark === 'unionpay') {
     descriptionKey = 'needtoken.offerPage.paymentDesc.unionpay'
+  } else if (rawProvider === 'moincash') {
+    descriptionKey = 'needtoken.offerPage.paymentDesc.moincash'
   }
 
   const hasCustomerFee = channel.fee_policy === 'customer_surcharge' && hasPositiveFee(channel.fee_rate, channel.fixed_fee)

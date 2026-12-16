@@ -1,30 +1,63 @@
 <template>
   <div
     v-if="manualFormProducts.length"
-    class="rounded-2xl border bg-card text-card-foreground p-6"
+    :class="
+      compact
+        ? 'nt-manual-form-compact rounded-xl border border-border/80 bg-card/90 p-3.5 text-card-foreground'
+        : 'rounded-2xl border bg-card p-6 text-card-foreground'
+    "
+    :data-manual-form-compact="compact ? 'true' : undefined"
   >
-    <h2 class="mb-2 text-lg font-bold text-foreground">{{ t('checkout.manualFormTitle') }}</h2>
-    <p class="mb-4 text-xs text-muted-foreground">{{ t('checkout.manualFormTip') }}</p>
-    <div class="space-y-5">
+    <h2 :class="compact ? 'mb-1 text-sm font-semibold text-foreground' : 'mb-2 text-lg font-bold text-foreground'">
+      {{ t('checkout.manualFormTitle') }}
+    </h2>
+    <p :class="compact ? 'mb-3 text-xs leading-relaxed text-muted-foreground' : 'mb-4 text-xs text-muted-foreground'">
+      {{ t('checkout.manualFormTip') }}
+    </p>
+    <div :class="compact ? 'space-y-3.5' : 'space-y-5'">
       <div
         v-for="manualItem in manualFormProducts"
         :key="manualItem.itemKey"
-        class="rounded-2xl bg-secondary/60 p-4"
+        :class="
+          compact
+            ? '@container border-t border-border/60 pt-3 first:border-t-0 first:pt-0'
+            : '@container rounded-2xl bg-secondary/60 p-4'
+        "
+        data-manual-form-item
       >
-        <h3 class="mb-3 text-sm font-semibold text-foreground">{{ manualItemTitle(manualItem) }}</h3>
-        <div class="grid grid-cols-1 gap-x-4 gap-y-5 md:grid-cols-2">
-          <div v-for="field in manualItem.fields" :key="`${manualItem.itemKey}-${field.key}`" class="space-y-1.5">
-            <label class="block text-[13px] font-medium text-muted-foreground">
+        <h3 :class="compact ? 'mb-2.5 text-[13px] font-semibold text-foreground' : 'mb-3 text-sm font-semibold text-foreground'">
+          {{ manualItemTitle(manualItem) }}
+        </h3>
+        <div
+          :class="[
+            'grid grid-cols-1 gap-x-4 @[480px]:grid-cols-2',
+            compact ? 'gap-y-3' : 'gap-y-4',
+          ]"
+          data-manual-form-grid
+        >
+          <div
+            v-for="field in manualItem.fields"
+            :key="`${manualItem.itemKey}-${field.key}`"
+            class="min-w-0 space-y-1.5"
+            :class="{ 'col-span-full': isFullWidthField(field.type) }"
+            :data-manual-field-type="field.type"
+          >
+            <label
+              :for="isGroupField(field.type) ? undefined : fieldInputId(manualItem.itemKey, field.key)"
+              class="block text-[13px] font-medium leading-snug text-muted-foreground"
+            >
               {{ getManualFieldLabel(field) }}
-              <span v-if="field.required" class="ml-1 text-destructive">*</span>
+              <span v-if="field.required" class="ml-1 text-destructive" aria-hidden="true">*</span>
             </label>
 
             <Textarea
               v-if="field.type === 'textarea'"
+              :id="fieldInputId(manualItem.itemKey, field.key)"
               :model-value="getFieldValue(manualItem.itemKey, field.key)"
               @update:model-value="updateFieldValue(manualItem.itemKey, field.key, $event)"
               rows="3"
-              class="bg-card"
+              :aria-invalid="hasFieldError(manualItem.itemKey, field.key) ? 'true' : undefined"
+              :class="compact ? 'nt-manual-compact-control bg-card focus-visible:ring-0' : 'bg-card'"
               :placeholder="getManualFieldPlaceholder(field)"
             />
 
@@ -33,7 +66,10 @@
               :model-value="getFieldValue(manualItem.itemKey, field.key)"
               @update:model-value="updateFieldValue(manualItem.itemKey, field.key, $event)"
             >
-              <SelectTrigger class="h-10 w-full bg-card">
+              <SelectTrigger
+                :id="fieldInputId(manualItem.itemKey, field.key)"
+                :class="compact ? 'nt-manual-compact-control h-10 w-full bg-card focus-visible:ring-0' : 'h-10 w-full bg-card'"
+              >
                 <SelectValue :placeholder="t('checkout.manualFormSelectPlaceholder')" />
               </SelectTrigger>
               <SelectContent>
@@ -42,7 +78,15 @@
             </Select>
 
             <div v-else-if="field.type === 'radio'" class="flex flex-wrap gap-2">
-              <label v-for="option in field.options" :key="option" class="inline-flex h-9 cursor-pointer items-center gap-2 rounded-full bg-card px-3.5 text-sm text-foreground">
+              <label
+                v-for="option in field.options"
+                :key="option"
+                :class="
+                  compact
+                    ? 'inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border border-border/70 bg-secondary/50 px-3.5 text-sm text-foreground'
+                    : 'inline-flex h-9 cursor-pointer items-center gap-2 rounded-full bg-card px-3.5 text-sm text-foreground'
+                "
+              >
                 <input
                   :checked="getFieldValue(manualItem.itemKey, field.key) === option"
                   @change="updateFieldValue(manualItem.itemKey, field.key, option)"
@@ -56,7 +100,15 @@
             </div>
 
             <div v-else-if="field.type === 'checkbox'" class="flex flex-wrap gap-2">
-              <label v-for="option in field.options" :key="option" class="inline-flex h-9 cursor-pointer items-center gap-2 rounded-full bg-card px-3.5 text-sm text-foreground">
+              <label
+                v-for="option in field.options"
+                :key="option"
+                :class="
+                  compact
+                    ? 'inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border border-border/70 bg-secondary/50 px-3.5 text-sm text-foreground'
+                    : 'inline-flex h-9 cursor-pointer items-center gap-2 rounded-full bg-card px-3.5 text-sm text-foreground'
+                "
+              >
                 <Checkbox
                   :model-value="isCheckboxChecked(manualItem.itemKey, field.key, option)"
                   @update:model-value="toggleCheckboxValue(manualItem.itemKey, field.key, option, $event === true)"
@@ -67,16 +119,23 @@
 
             <Input
               v-else
+              :id="fieldInputId(manualItem.itemKey, field.key)"
               :model-value="getFieldValue(manualItem.itemKey, field.key)"
               @update:model-value="updateFieldValue(manualItem.itemKey, field.key, $event)"
               :type="field.type === 'number' ? 'number' : field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : 'text'"
+              :inputmode="field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : field.type === 'number' ? 'decimal' : undefined"
+              :autocomplete="field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : undefined"
+              :autocapitalize="field.type === 'email' ? 'none' : undefined"
+              :spellcheck="field.type === 'email' ? false : undefined"
+              :aria-invalid="hasFieldError(manualItem.itemKey, field.key) ? 'true' : undefined"
               :placeholder="getManualFieldPlaceholder(field)"
-              class="h-10 bg-card"
+              :class="compact ? 'nt-manual-compact-control h-10 bg-card focus-visible:ring-0' : 'h-10 bg-card'"
             />
 
             <p
-              v-if="submitAttempted && manualFieldError(manualItem.itemKey, field.key)"
+              v-if="hasFieldError(manualItem.itemKey, field.key)"
               class="text-xs text-destructive"
+              role="alert"
             >
               {{ manualFieldError(manualItem.itemKey, field.key) }}
             </p>
@@ -88,6 +147,7 @@
 </template>
 
 <script setup lang="ts">
+import { useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useLocalized } from '../../composables/useProduct'
 import { Input } from '@/components/ui/input'
@@ -116,14 +176,17 @@ interface ManualFormProduct {
   skuCount: number
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   manualFormProducts: ManualFormProduct[]
   modelValue: Record<string, Record<string, any>>
   submitAttempted: boolean
   getManualFieldLabel: (field: ManualFormField) => string
   getManualFieldPlaceholder: (field: ManualFormField) => string
   manualFieldError: (itemKey: string, fieldKey: string) => string
-}>()
+  compact?: boolean
+}>(), {
+  compact: false,
+})
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: Record<string, Record<string, any>>): void
@@ -131,6 +194,21 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const { getLocalizedText } = useLocalized()
+const formIdPrefix = useId()
+
+const FULL_WIDTH_FIELD_TYPES = new Set(['textarea', 'radio', 'checkbox'])
+const GROUP_FIELD_TYPES = new Set(['radio', 'checkbox'])
+
+const isFullWidthField = (type: string) => FULL_WIDTH_FIELD_TYPES.has(type)
+const isGroupField = (type: string) => GROUP_FIELD_TYPES.has(type)
+
+const fieldInputId = (itemKey: string, fieldKey: string) => {
+  const safeKey = `${itemKey}-${fieldKey}`.replace(/[^a-zA-Z0-9_-]/g, '_')
+  return `${formIdPrefix}-${safeKey}`
+}
+
+const hasFieldError = (itemKey: string, fieldKey: string) =>
+  props.submitAttempted && Boolean(props.manualFieldError(itemKey, fieldKey))
 
 const manualItemTitle = (manualItem: ManualFormProduct) => {
   const productTitle = getLocalizedText(manualItem.title)

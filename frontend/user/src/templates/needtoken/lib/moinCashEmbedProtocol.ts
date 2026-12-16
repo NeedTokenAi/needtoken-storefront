@@ -351,7 +351,9 @@ export function sanitizeMoinVisualTheme(input: unknown): MoinVisualTheme {
 }
 
 /**
- * 将 NeedToken 浅/暗双主题映射为 moin.cash 嵌入式白名单纯视觉 Token（翡翠绿主色 + 亮/暗卡片底色）。
+ * 将 NeedToken 浅/暗双主题映射为 moin.cash 嵌入式白名单纯视觉 Token（严格 6 位 #RRGGBB 安全 Hex）。
+ * - `backgroundColor` / `surfaceColor` / `borderColor` 均与外层弹窗面板色保持一致（亮色 `#ffffff`、暗色 `#0e1218`），
+ *   消除四层套娃边框并实现无缝隐边融合，同时避免 8 位透明 Hex 在部分边界场景下的兼容风险。
  */
 export function buildNeedtokenMoinTheme(
   resolvedTheme: 'light' | 'dark',
@@ -361,11 +363,11 @@ export function buildNeedtokenMoinTheme(
     return sanitizeMoinVisualTheme({
       colorScheme: 'dark',
       themeColor: '#10b981',
-      backgroundColor: '#0b100e',
-      surfaceColor: '#101614',
+      backgroundColor: '#0e1218',
+      surfaceColor: '#0e1218',
       textColor: '#e8edf3',
       mutedTextColor: '#94a3b8',
-      borderColor: '#23312c',
+      borderColor: '#0e1218',
       buttonRadius: 'rounded',
       fontFamily: 'system',
       density,
@@ -375,10 +377,10 @@ export function buildNeedtokenMoinTheme(
     colorScheme: 'light',
     themeColor: '#059669',
     backgroundColor: '#ffffff',
-    surfaceColor: '#f8faf9',
+    surfaceColor: '#ffffff',
     textColor: '#0f1714',
     mutedTextColor: '#52645c',
-    borderColor: '#dde5e1',
+    borderColor: '#ffffff',
     buttonRadius: 'rounded',
     fontFamily: 'system',
     density,

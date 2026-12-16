@@ -110,4 +110,13 @@ test('moincash channels map cleanly to crypto marks without guessing from displa
   assert.deepEqual(paymentMarks([
     { id: 4, name: 'MoinCash USDT TRC20', provider_type: 'moincash', channel_type: 'usdt-trc20' },
   ]), ['usdt'])
+  assert.deepEqual(paymentMarks([
+    { id: 5, name: 'MoinCash USDT ERC20', provider_type: 'moincash', channel_type: 'usdt-erc20' },
+    { id: 6, name: 'MoinCash USDC ERC20', provider_type: 'moincash', channel_type: 'usdc-erc20' },
+    { id: 7, name: 'MoinCash USDC BEP20', provider_type: 'moincash', channel_type: 'usdc-bep20' },
+    { id: 8, name: 'MoinCash Card', provider_type: 'moincash', channel_type: 'card' },
+  ]), ['usdt', 'crypto', 'card'])
+  assert.deepEqual(paymentNetworks([
+    { id: 7, name: 'MoinCash USDC BEP20', provider_type: 'moincash', channel_type: 'usdc-bep20' },
+  ]), ['bep20'])
 })
