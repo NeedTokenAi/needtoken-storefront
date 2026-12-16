@@ -12,6 +12,7 @@ import (
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/i18n"
 	"github.com/dujiao-next/internal/logger"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
@@ -257,6 +258,7 @@ func (h *Handler) CreatePayment(c *gin.Context) {
 		ChannelID:  req.ChannelID,
 		UseBalance: req.UseBalance,
 		ClientIP:   c.ClientIP(),
+		Locale:     i18n.ResolveLocale(c),
 		Context:    c.Request.Context(),
 	})
 	if err != nil {

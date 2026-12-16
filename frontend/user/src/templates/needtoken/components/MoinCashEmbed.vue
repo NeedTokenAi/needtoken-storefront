@@ -10,44 +10,48 @@
   >
     <div class="nt-moin-dialog-card">
       <header class="nt-moin-dialog-head">
-        <div class="nt-moin-dialog-heading">
-          <span class="nt-moin-lock-badge" aria-hidden="true">
-            <LockKeyhole :size="15" />
-          </span>
-          <div class="min-w-0">
-            <h1 :id="dialogTitleId" class="nt-moin-dialog-title">
-              {{ t('payment.moincashEmbed.modalTitle') }}
-            </h1>
-            <p v-if="modalMetaVisible" class="nt-moin-dialog-sub" data-moin-embed-meta>
-              <span v-if="orderNo" class="nt-moin-dialog-order-no">{{ orderNo }}</span>
-              <span v-if="orderNo && orderAmountDisplay" class="nt-moin-dialog-sep" aria-hidden="true">·</span>
-              <span
-                v-if="orderAmountDisplay"
-                class="nt-moin-dialog-origin-amount"
-                data-moin-embed-origin-amount
-              >
-                {{ t('payment.moincashEmbed.originOrderAmountHint', { amount: orderAmountDisplay }) }}
-              </span>
-            </p>
+        <div class="nt-moin-dialog-head-top">
+          <div class="nt-moin-dialog-heading">
+            <span class="nt-moin-lock-badge" aria-hidden="true">
+              <LockKeyhole :size="15" />
+            </span>
+            <div class="min-w-0">
+              <h1 :id="dialogTitleId" class="nt-moin-dialog-title">
+                {{ t('payment.moincashEmbed.modalTitle') }}
+              </h1>
+              <p v-if="orderNo" class="nt-moin-dialog-sub" data-moin-embed-meta>
+                <span class="nt-moin-dialog-order-no">{{ orderNo }}</span>
+              </p>
+            </div>
+          </div>
+          <div class="nt-moin-dialog-head-actions">
+            <span v-if="statusPill" class="nt-moin-status-pill" :class="`is-${statusPill.tone}`" role="status">
+              <LoaderCircle v-if="statusPill.spin" :size="12" class="nt-moin-spin" aria-hidden="true" />
+              <CheckCircle2 v-else-if="statusPill.tone === 'success'" :size="12" aria-hidden="true" />
+              <AlertTriangle v-else-if="statusPill.tone === 'warn'" :size="12" aria-hidden="true" />
+              <span>{{ statusPill.text }}</span>
+            </span>
+            <button
+              type="button"
+              class="nt-moin-close-btn"
+              autofocus
+              data-moin-embed-close
+              :aria-label="t('payment.moincashEmbed.closeModal')"
+              @click="requestModalClose('dismiss')"
+            >
+              <X :size="17" aria-hidden="true" />
+            </button>
           </div>
         </div>
-        <div class="nt-moin-dialog-head-actions">
-          <span v-if="statusPill" class="nt-moin-status-pill" :class="`is-${statusPill.tone}`" role="status">
-            <LoaderCircle v-if="statusPill.spin" :size="12" class="nt-moin-spin" aria-hidden="true" />
-            <CheckCircle2 v-else-if="statusPill.tone === 'success'" :size="12" aria-hidden="true" />
-            <AlertTriangle v-else-if="statusPill.tone === 'warn'" :size="12" aria-hidden="true" />
-            <span>{{ statusPill.text }}</span>
-          </span>
-          <button
-            type="button"
-            class="nt-moin-close-btn"
-            autofocus
-            data-moin-embed-close
-            :aria-label="t('payment.moincashEmbed.closeModal')"
-            @click="requestModalClose('dismiss')"
+        <div v-if="modalAmountVisible" class="nt-moin-dialog-amount-row" data-moin-embed-amount-row>
+          <strong v-if="amountDisplay" class="nt-moin-dialog-amount" data-moin-embed-amount>{{ amountDisplay }}</strong>
+          <span
+            v-if="orderAmountDisplay"
+            class="nt-moin-dialog-origin-amount"
+            data-moin-embed-origin-amount
           >
-            <X :size="17" aria-hidden="true" />
-          </button>
+            ({{ t('payment.moincashEmbed.originOrderAmountHint', { amount: orderAmountDisplay }) }})
+          </span>
         </div>
       </header>
 
@@ -177,19 +181,19 @@
     :aria-label="t('payment.moincashEmbed.iframeTitle')"
     data-moin-embed-inline
   >
-    <div v-if="statusPill || orderMetaText" class="nt-moin-inline-bar">
+    <div v-if="inlineHeaderVisible" class="nt-moin-inline-bar" data-moin-embed-inline-bar>
       <div class="nt-moin-inline-title-group">
         <span class="nt-moin-lock-badge nt-moin-lock-badge--sm" aria-hidden="true">
           <LockKeyhole :size="13" />
         </span>
         <span class="nt-moin-inline-label">{{ channelName || t('payment.channelTypes.moincash') }}</span>
-        <span v-if="amountDisplay" class="nt-moin-inline-amount" data-moin-embed-amount>{{ amountDisplay }}</span>
+        <strong v-if="amountDisplay" class="nt-moin-inline-amount" data-moin-embed-amount>{{ amountDisplay }}</strong>
         <span
-          v-if="amountDisplay && orderAmountDisplay"
+          v-if="orderAmountDisplay"
           class="nt-moin-inline-origin-amount"
           data-moin-embed-origin-amount
         >
-          ({{ orderAmountDisplay }})
+          ({{ t('payment.moincashEmbed.originOrderAmountHint', { amount: orderAmountDisplay }) }})
         </span>
       </div>
       <span v-if="statusPill" class="nt-moin-status-pill" :class="`is-${statusPill.tone}`" role="status">
@@ -318,9 +322,9 @@ import {
 } from 'lucide-vue-next'
 import { useTheme } from '../../../utils/theme'
 import {
-  buildMoinEmbedUrl,
+  buildMoinCashEmbedUrl,
+  buildMoinCashThemePayload,
   buildMoinHostCommand,
-  buildNeedtokenMoinTheme,
   isTrustedMoinOrigin,
   isValidMoinClientSecret,
   MOIN_EMBED_IFRAME_SANDBOX,
@@ -330,11 +334,13 @@ import {
   parseMoinEmbedMessage,
   resolveMoinEmbedOrigin,
   sanitizeMoinVisualTheme,
+  type MoinAttemptCreatedDetail,
   type MoinBridgeStatus,
   type MoinCancelDetail,
   type MoinDensity,
   type MoinEmbedMode,
   type MoinErrorDetail,
+  type MoinMethodSelectedDetail,
   type MoinPaidDetail,
   type MoinReadyDetail,
   type MoinStatusDetail,
@@ -363,6 +369,8 @@ const props = withDefaults(defineProps<{
   verifyError?: string
   loadTimeoutMs?: number
   density?: MoinDensity
+  frameless?: boolean
+  hideHeader?: boolean
   showChangeMethod?: boolean
 }>(), {
   embedOrigin: '',
@@ -377,11 +385,15 @@ const props = withDefaults(defineProps<{
   verifyError: '',
   loadTimeoutMs: MOIN_EMBED_LOAD_TIMEOUT_MS,
   density: undefined,
+  frameless: true,
+  hideHeader: true,
   showChangeMethod: true,
 })
 
 const emit = defineEmits<{
   ready: [detail: MoinReadyDetail]
+  methodSelected: [detail: MoinMethodSelectedDetail]
+  attemptCreated: [detail: MoinAttemptCreatedDetail]
   status: [detail: MoinStatusDetail]
   paid: [detail: MoinPaidDetail]
   cancel: [detail: MoinCancelDetail]
@@ -400,7 +412,7 @@ const dialogEl = ref<HTMLDialogElement | null>(null)
 const iframeEl = ref<HTMLIFrameElement | null>(null)
 const ready = ref(false)
 const paidEmitted = ref(false)
-const frameHeight = ref(420)
+const frameHeight = ref(340)
 const bridgeStatus = ref<MoinBridgeStatus | null>(null)
 const statusConfirmations = ref<number | null>(null)
 const statusRequiredConfirmations = ref<number | null>(null)
@@ -420,19 +432,19 @@ const shouldMountIframe = computed(() => (props.mode === 'modal' ? props.open : 
 const iframeKey = computed(() => `${props.clientSecret}-${reloadNonce.value}`)
 
 const currentThemeTokens = computed<MoinVisualTheme>(() => (
-  buildNeedtokenMoinTheme(theme.value, effectiveDensity.value)
+  buildMoinCashThemePayload(theme.value, effectiveDensity.value, {
+    frameless: props.frameless,
+    hideHeader: props.hideHeader,
+  })
 ))
 
 const isVerifyingState = computed(() => Boolean(props.verifying || paidEmitted.value))
 
-const modalMetaVisible = computed(() => Boolean(props.orderNo || props.orderAmountDisplay))
+const modalAmountVisible = computed(() => Boolean(props.amountDisplay || props.orderAmountDisplay))
 
-const orderMetaText = computed(() => {
-  const parts: string[] = []
-  if (props.orderNo) parts.push(props.orderNo)
-  if (props.amountDisplay) parts.push(props.amountDisplay)
-  return parts.join(' · ')
-})
+const inlineHeaderVisible = computed(() => Boolean(
+  statusPill.value || props.orderNo || props.amountDisplay || props.orderAmountDisplay || props.channelName,
+))
 
 const statusPill = computed(() => {
   if (isVerifyingState.value) {
@@ -596,12 +608,14 @@ function rebuildIframeUrl() {
   }
 
   try {
-    iframeSrc.value = buildMoinEmbedUrl({
+    iframeSrc.value = buildMoinCashEmbedUrl({
       embedOrigin: props.embedOrigin,
       payUrl: props.payUrl,
       locale: locale.value,
       clientSecret: props.clientSecret,
       theme: currentThemeTokens.value,
+      frameless: props.frameless,
+      hideHeader: props.hideHeader,
     })
     startLoadTimeout()
   } catch {
@@ -718,6 +732,14 @@ function handleMessage(event: MessageEvent) {
       frameHeight.value = Math.max(MOIN_EMBED_MIN_HEIGHT, parsed.height)
       break
     }
+    case 'method_selected': {
+      emit('methodSelected', parsed.payload)
+      break
+    }
+    case 'attempt_created': {
+      emit('attemptCreated', parsed.payload)
+      break
+    }
     case 'status': {
       bridgeStatus.value = parsed.payload.status
       statusConfirmations.value =
@@ -792,7 +814,7 @@ watch(
     const prevSecret = prev?.[0] ?? ''
     if (nextSecret !== prevSecret) {
       paidEmitted.value = false
-      frameHeight.value = 420
+      frameHeight.value = 340
     }
     if (props.mode === 'modal') {
       void nextTick(() => {
@@ -854,9 +876,9 @@ defineExpose({
 </script>
 
 <style scoped>
-/* 原生 <dialog> 顶层模态容器（遵循 Modern Web Guidance，与内部 max-w-md 卡片贴合） */
+/* 原生 <dialog> 顶层模态容器（遵循 Modern Web Guidance，与 moin.cash v1.1.0 无框模式 460px 容器精确贴合） */
 dialog.nt-moin-dialog {
-  width: min(468px, calc(100vw - 24px));
+  width: min(460px, calc(100vw - 24px));
   max-width: 100%;
   max-height: calc(100dvh - 32px);
   margin: auto;
@@ -899,15 +921,21 @@ dialog.nt-moin-dialog::backdrop {
 
 .nt-moin-dialog-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--nt-offer-divider, rgba(15, 23, 20, 0.08));
 }
 
 :global(.dark) .nt-moin-dialog-head {
   border-bottom-color: var(--nt-offer-divider, rgba(148, 179, 165, 0.12));
+}
+
+.nt-moin-dialog-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .nt-moin-dialog-heading {
@@ -919,7 +947,7 @@ dialog.nt-moin-dialog::backdrop {
 
 .nt-moin-dialog-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 650;
   line-height: 1.3;
   color: var(--ui-text-primary, #0f1714);
@@ -932,10 +960,9 @@ dialog.nt-moin-dialog::backdrop {
 .nt-moin-dialog-sub {
   display: flex;
   align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 6px;
-  margin: 2px 0 0;
-  font-size: 12px;
+  gap: 6px;
+  margin: 1px 0 0;
+  font-size: 11.5px;
   color: var(--ui-text-muted, #667770);
   font-variant-numeric: tabular-nums;
 }
@@ -947,27 +974,34 @@ dialog.nt-moin-dialog::backdrop {
   white-space: nowrap;
 }
 
-.nt-moin-dialog-sep {
-  flex: none;
-  opacity: 0.65;
+.nt-moin-dialog-amount-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding-left: 42px;
+  font-variant-numeric: tabular-nums;
 }
 
 .nt-moin-dialog-amount {
   flex: none;
-  font-weight: 650;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
   color: var(--ui-text-primary, #0f1714);
 }
 
 :global(.dark) .nt-moin-dialog-amount {
-  color: var(--ui-text-primary, #e8edf3);
+  color: var(--ui-text-primary, #f1f5f9);
 }
 
 .nt-moin-dialog-origin-amount {
   flex: none;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 450;
   color: var(--ui-text-muted, #667770);
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 :global(.dark) .nt-moin-dialog-sub {
@@ -1040,19 +1074,19 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 .nt-moin-slot-banner {
-  padding: 8px 12px 0;
+  padding: 8px 16px 0;
   text-align: left;
 }
 
 .nt-moin-slot-banner :deep(.nt-guest-cred-banner) {
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 8px 10px;
   border-radius: 12px;
 }
 
 .nt-moin-slot-banner :deep(.nt-guest-cred-grid) {
   grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
+  gap: 4px;
 }
 
 .nt-moin-slot-banner :deep(.nt-guest-cred-cell) {
@@ -1060,7 +1094,7 @@ dialog.nt-moin-dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 10px;
+  padding: 4px 8px;
 }
 
 .nt-moin-slot-banner :deep(.nt-guest-cred-cell span) {
@@ -1077,19 +1111,19 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 .nt-moin-body {
-  padding: 6px 10px 8px;
+  padding: 10px 16px 12px;
 }
 
-/* Inline 外壳 */
+/* Inline 外壳（贴合 moin.cash v1.1.0 无框模式，无嵌套内框与双滚动条） */
 .nt-moin-inline {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
   min-width: 0;
-  padding: 14px;
+  padding: 14px 16px;
   border: 1px solid var(--nt-offer-shell-border, rgba(15, 23, 20, 0.1));
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--ui-bg-elevated, #ffffff);
   text-align: left;
 }
@@ -1115,8 +1149,9 @@ dialog.nt-moin-dialog::backdrop {
 
 .nt-moin-inline-title-group {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   min-width: 0;
 }
 
@@ -1131,8 +1166,9 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 .nt-moin-inline-amount {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
   color: var(--ui-accent, #059669);
   font-variant-numeric: tabular-nums;
 }
@@ -1142,11 +1178,11 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 .nt-moin-inline-origin-amount {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 450;
   color: var(--ui-text-muted, #667770);
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 :global(.dark) .nt-moin-inline-origin-amount {
@@ -1242,7 +1278,7 @@ dialog.nt-moin-dialog::backdrop {
 .nt-moin-stage {
   position: relative;
   width: 100%;
-  min-height: 260px;
+  min-height: 240px;
   border-radius: 0;
   overflow: hidden;
   background: transparent;
@@ -1475,11 +1511,11 @@ dialog.nt-moin-dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  padding: 10px 14px;
+  gap: 5px 10px;
+  padding: 8px 14px;
   border-top: 1px solid var(--nt-offer-divider, rgba(15, 23, 20, 0.08));
   background: var(--nt-offer-note-bg, #f4f7f5);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 :global(.dark) .nt-moin-footer {
@@ -1522,7 +1558,7 @@ dialog.nt-moin-dialog::backdrop {
   border: 0;
   background: transparent;
   color: var(--ui-accent, #059669);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -1550,7 +1586,7 @@ dialog.nt-moin-dialog::backdrop {
 
 @media (max-width: 640px) {
   dialog.nt-moin-dialog {
-    width: min(468px, calc(100vw - 16px));
+    width: min(460px, calc(100vw - 16px));
     max-height: calc(100dvh - 16px);
     border-radius: 16px;
   }
@@ -1564,12 +1600,20 @@ dialog.nt-moin-dialog::backdrop {
     padding-inline: 12px;
   }
 
+  .nt-moin-dialog-amount-row {
+    padding-left: 0;
+  }
+
+  .nt-moin-dialog-amount {
+    font-size: 18px;
+  }
+
   .nt-moin-body {
-    padding: 6px 8px 8px;
+    padding: 10px 12px 12px;
   }
 
   .nt-moin-slot-banner {
-    padding: 8px 10px 0;
+    padding: 8px 12px 0;
   }
 
   .nt-moin-inline {

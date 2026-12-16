@@ -23,7 +23,10 @@ import {
   shouldAutoOpenPaymentLink,
   type PaymentResetReason,
 } from '../utils/paymentResumePolicy'
-import { resolveMoinEmbedOrigin } from '../templates/needtoken/lib/moinCashEmbedProtocol'
+import {
+  resolveEmbeddedCheckoutAmounts,
+  resolveMoinEmbedOrigin,
+} from '../templates/needtoken/lib/moinCashEmbedProtocol'
 import QRCode from 'qrcode'
 import { type PageAlert } from '../utils/alerts'
 import { loadGuestOrderAuth, saveGuestOrderAuth } from '../utils/guestOrderAuth'
@@ -438,6 +441,24 @@ export function usePayment() {
     }
     return formatMoney(String(order.value?.total_amount ?? ''), order.value?.currency)
   })
+  const moinCashEmbeddedAmounts = computed(() => resolveEmbeddedCheckoutAmounts(
+    {
+      payable_amount: paymentResult.value?.payable_amount ?? paymentResult.value?.amount,
+      online_pay_amount: paymentResult.value?.online_pay_amount ?? order.value?.online_paid_amount,
+      currency: paymentResult.value?.currency,
+      fee_amount: paymentResult.value?.fee_amount,
+      fee_policy: paymentResult.value?.fee_policy,
+      order: order.value
+        ? {
+          total_amount: order.value.total_amount,
+          currency: order.value.currency,
+        }
+        : null,
+    },
+    String(order.value?.currency || ''),
+    (amount, currency) => formatMoney(amount, currency),
+  ))
+  const moinCashOrderAmountDisplay = computed(() => moinCashEmbeddedAmounts.value.orderAmountDisplay)
   const walletBalanceDisplay = computed(() => formatMoney(walletBalance.value, order.value?.currency))
   const expectedWalletPaidCents = computed(() => {
     if (!showBalanceOption.value || !useBalance.value) return 0
@@ -1520,6 +1541,7 @@ export function usePayment() {
     moinCashClientSecret,
     moinCashEmbedOrigin,
     moinCashVerifying,
+    moinCashOrderAmountDisplay,
     showTelegramPayHint,
     payLinkOpenedTip,
     // crypto / qr

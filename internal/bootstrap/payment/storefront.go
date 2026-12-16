@@ -71,6 +71,7 @@ func (a writerAdapter) CreatePayment(input paymenttransport.CreatePaymentInput) 
 		ChannelID:     input.ChannelID,
 		UseBalance:    input.UseBalance,
 		ClientIP:      input.ClientIP,
+		Locale:        input.Locale,
 		Context:       input.Context,
 		RequestScheme: input.RequestScheme,
 	})

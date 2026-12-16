@@ -1876,3 +1876,46 @@ func TestCreateWalletRechargeGatewayFailureAfterEarlyCallbackKeepsSuccess(t *tes
 		t.Fatalf("credited recharge was overwritten: payment=%s recharge=%s", payment.Status, recharge.Status)
 	}
 }
+
+func TestCreatePaymentPropagatesLocaleToGateway(t *testing.T) {
+	var capturedLocale string
+	recordLocale := func(input paymentcontract.GatewayCreateInput) error {
+		capturedLocale = input.Locale
+		return nil
+	}
+	svc, db, order, channel := setupCreateRaceFixture(t, 0, recordLocale, recordLocale)
+	if err := db.Model(order).Update("guest_locale", "zh-TW").Error; err != nil {
+		t.Fatalf("update guest_locale failed: %v", err)
+	}
+
+	// 1. 显式 input.Locale 优先于 order.GuestLocale
+	if _, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:   order.ID,
+		ChannelID: channel.ID,
+		Locale:    "en-US",
+		Context:   context.Background(),
+	}); err != nil {
+		t.Fatalf("CreatePayment with explicit locale failed: %v", err)
+	}
+	if capturedLocale != "en-US" {
+		t.Fatalf("gateway input.Locale = %q, want %q", capturedLocale, "en-US")
+	}
+
+	// 2. input.Locale 为空时回落 order.GuestLocale（换新渠道避免命中 pending 复用）
+	second := *channel
+	second.ID, second.Name = 0, "Locale Fallback Channel"
+	if err := db.Create(&second).Error; err != nil {
+		t.Fatalf("create second channel failed: %v", err)
+	}
+	capturedLocale = ""
+	if _, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:   order.ID,
+		ChannelID: second.ID,
+		Context:   context.Background(),
+	}); err != nil {
+		t.Fatalf("CreatePayment with fallback locale failed: %v", err)
+	}
+	if capturedLocale != "zh-TW" {
+		t.Fatalf("gateway fallback input.Locale = %q, want %q", capturedLocale, "zh-TW")
+	}
+}

@@ -27,6 +27,7 @@ type CreateWalletRechargePaymentInput struct {
 	Currency      string
 	Remark        string
 	ClientIP      string
+	Locale        string
 	Context       context.Context
 	RequestScheme string
 }
@@ -183,6 +184,7 @@ func (s *PaymentService) CreateWalletRechargePayment(input CreateWalletRechargeP
 	if err := s.applyProviderPayment(CreatePaymentInput{
 		ChannelID:        input.ChannelID,
 		ClientIP:         input.ClientIP,
+		Locale:           input.Locale,
 		Context:          input.Context,
 		ReturnBizType:    "recharge",
 		ReturnBusinessNo: recharge.RechargeNo,

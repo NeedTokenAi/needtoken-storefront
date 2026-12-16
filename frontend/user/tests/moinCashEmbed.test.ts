@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  buildMoinCashEmbedUrl,
+  buildMoinCashThemePayload,
   buildMoinEmbedUrl,
   buildMoinHostCommand,
   buildNeedtokenMoinTheme,
@@ -113,6 +115,8 @@ test('locale mapping, theme token sanitization and embed URL builder match cash-
     hidePlatformBadge: true,
     buttonRadius: 'rounded',
     density: 'compact',
+    frameless: '1',
+    'hide-header': 'true',
   })
   assert.deepEqual(sanitized, {
     colorScheme: 'dark',
@@ -120,21 +124,44 @@ test('locale mapping, theme token sanitization and embed URL builder match cash-
     surfaceColor: '#101614',
     buttonRadius: 'rounded',
     density: 'compact',
+    frameless: true,
+    hideHeader: true,
   })
 
-  const lightTheme = buildNeedtokenMoinTheme('light', 'comfortable')
+  // Own-property check blocks prototype-inherited theme overrides (cash-project v1.1.0 [P1-1])
+  const protoCarrier = Object.create({
+    colorScheme: 'dark',
+    themeColor: '#ff0000',
+    frameless: true,
+    hideHeader: true,
+  }) as Record<string, unknown>
+  protoCarrier.density = 'compact'
+  assert.deepEqual(sanitizeMoinVisualTheme(protoCarrier), { density: 'compact' })
+
+  const lightTheme = buildMoinCashThemePayload('light', 'comfortable')
   const darkTheme = buildNeedtokenMoinTheme('dark', 'compact')
   const SIX_DIGIT_HEX_RE = /^#[0-9a-fA-F]{6}$/
   assert.equal(lightTheme.colorScheme, 'light')
   assert.equal(lightTheme.themeColor, '#059669')
   assert.equal(lightTheme.backgroundColor, '#ffffff')
   assert.equal(lightTheme.surfaceColor, '#ffffff')
-  assert.equal(lightTheme.borderColor, '#ffffff')
+  assert.equal(lightTheme.borderColor, '#e2e8f0')
+  assert.equal(lightTheme.frameless, true)
+  assert.equal(lightTheme.hideHeader, true)
   assert.equal(darkTheme.colorScheme, 'dark')
   assert.equal(darkTheme.themeColor, '#10b981')
   assert.equal(darkTheme.backgroundColor, '#0e1218')
   assert.equal(darkTheme.surfaceColor, '#0e1218')
-  assert.equal(darkTheme.borderColor, '#0e1218')
+  assert.equal(darkTheme.borderColor, '#243041')
+  assert.equal(darkTheme.frameless, true)
+  assert.equal(darkTheme.hideHeader, true)
+
+  const setThemeCommand = buildMoinHostCommand('set_theme', darkTheme as Record<string, unknown>)
+  assert.equal(setThemeCommand.protocol, MOIN_EMBED_PROTOCOL)
+  assert.equal(setThemeCommand.type, 'set_theme')
+  assert.equal(setThemeCommand.payload.frameless, true)
+  assert.equal(setThemeCommand.payload.hideHeader, true)
+  assert.equal(setThemeCommand.payload.surfaceColor, '#0e1218')
 
   for (const themeObj of [lightTheme, darkTheme]) {
     for (const colorKey of ['themeColor', 'backgroundColor', 'surfaceColor', 'textColor', 'mutedTextColor', 'borderColor'] as const) {
@@ -147,7 +174,7 @@ test('locale mapping, theme token sanitization and embed URL builder match cash-
   }
 
   const embedUrl = new URL(
-    buildMoinEmbedUrl({
+    buildMoinCashEmbedUrl({
       embedOrigin: 'https://moin.cash',
       locale: 'en-US',
       clientSecret: VALID_TOKEN,
@@ -159,6 +186,32 @@ test('locale mapping, theme token sanitization and embed URL builder match cash-
   assert.equal(embedUrl.searchParams.get('colorScheme'), 'dark')
   assert.equal(embedUrl.searchParams.get('themeColor'), '#10b981')
   assert.equal(embedUrl.searchParams.get('density'), 'compact')
+  assert.equal(embedUrl.searchParams.get('frameless'), '1')
+  assert.equal(embedUrl.searchParams.get('hideHeader'), '1')
+
+  // Even without an explicit theme object, buildMoinEmbedUrl defaults to v1.1.0 frameless=1&hideHeader=1
+  const defaultEmbedUrl = new URL(
+    buildMoinEmbedUrl({
+      embedOrigin: 'https://moin.cash',
+      locale: 'zh-CN',
+      clientSecret: VALID_TOKEN,
+    }),
+  )
+  assert.equal(defaultEmbedUrl.searchParams.get('frameless'), '1')
+  assert.equal(defaultEmbedUrl.searchParams.get('hideHeader'), '1')
+
+  // Explicit opt-out serializes 0
+  const framedEmbedUrl = new URL(
+    buildMoinCashEmbedUrl({
+      embedOrigin: 'https://moin.cash',
+      locale: 'zh-TW',
+      clientSecret: VALID_TOKEN,
+      frameless: false,
+      hideHeader: false,
+    }),
+  )
+  assert.equal(framedEmbedUrl.searchParams.get('frameless'), '0')
+  assert.equal(framedEmbedUrl.searchParams.get('hideHeader'), '0')
 })
 
 test('parseMoinEmbedMessage validates protocol, token, events and height clamping', () => {
@@ -233,6 +286,27 @@ test('parseMoinEmbedMessage validates protocol, token, events and height clampin
     VALID_TOKEN,
   )
   assert.equal(dismissEvent?.type, 'dismiss_requested')
+
+  const methodSelectedEvent = parseMoinEmbedMessage(
+    { protocol: MOIN_EMBED_PROTOCOL, type: 'method_selected', token: VALID_TOKEN, payload: { method: 'usdt-trc20', category: 'crypto' } },
+    VALID_TOKEN,
+  )
+  assert.equal(methodSelectedEvent?.type, 'method_selected')
+
+  const attemptCreatedEvent = parseMoinEmbedMessage(
+    { protocol: MOIN_EMBED_PROTOCOL, type: 'attempt_created', token: VALID_TOKEN, payload: { attemptId: 'att_1', orderNo: 'DJ202612170001' } },
+    VALID_TOKEN,
+  )
+  assert.equal(attemptCreatedEvent?.type, 'attempt_created')
+
+  // Reject prototype-inherited protocol/type/token fields
+  const spoofedProtoMsg = Object.create({
+    protocol: MOIN_EMBED_PROTOCOL,
+    type: 'completed',
+    token: VALID_TOKEN,
+    payload: { status: 'paid' },
+  })
+  assert.equal(parseMoinEmbedMessage(spoofedProtoMsg, VALID_TOKEN), null)
 
   assert.deepEqual(buildMoinHostCommand('set_locale', { locale: 'zh-CN' }), {
     protocol: MOIN_EMBED_PROTOCOL,
@@ -358,22 +432,32 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
   assert.equal(offerPane.includes('capturePayment'), true)
   assert.equal(embedVue.includes('data-moin-embed-origin-amount'), true)
 
-  // Slimmed modal shell: tightened to 468px, removed gray nested stage card, no duplicate USD amount in modal header
-  assert.equal(embedVue.includes('width: min(468px, calc(100vw - 24px))'), true)
+  // v1.1.0 frameless modal shell: 460px width matching checkout-js v1.1.0, transparent nested stage,
+  // restored prominent settlement amount + soft cross-currency origin amount hint in both modal & inline headers
+  assert.equal(embedVue.includes('width: min(460px, calc(100vw - 24px))'), true)
   assert.equal(embedVue.includes('width: min(620px'), false)
+  assert.equal(embedVue.includes('frameless: true'), true)
+  assert.equal(embedVue.includes('hideHeader: true'), true)
   const modalHeaderMatch = embedVue.match(/<header class="nt-moin-dialog-head">[\s\S]*?<\/header>/)
   assert.ok(modalHeaderMatch, 'MoinCashEmbed modal header should exist')
-  assert.equal(modalHeaderMatch[0].includes('data-moin-embed-amount'), false, 'modal header must not duplicate iframe payable amount')
+  assert.equal(modalHeaderMatch[0].includes('data-moin-embed-amount'), true, 'modal header restores prominent settlement amount when iframe hideHeader=1')
   assert.equal(modalHeaderMatch[0].includes('data-moin-embed-origin-amount'), true, 'modal header keeps cross-currency origin amount hint')
   assert.equal(modalHeaderMatch[0].includes("t('payment.moincashEmbed.originOrderAmountHint'"), true)
+  const inlineHeaderMatch = embedVue.match(/<div v-if="inlineHeaderVisible" class="nt-moin-inline-bar"[\s\S]*?<\/div>\s*<div v-if="\$slots\.banner"/)
+  assert.ok(inlineHeaderMatch, 'MoinCashEmbed inline header should exist')
+  assert.equal(inlineHeaderMatch[0].includes('data-moin-embed-amount'), true, 'inline header displays prominent settlement amount')
+  assert.equal(inlineHeaderMatch[0].includes('data-moin-embed-origin-amount'), true, 'inline header displays cross-currency origin amount hint')
+  assert.equal(inlineHeaderMatch[0].includes("t('payment.moincashEmbed.originOrderAmountHint'"), true)
   const stageBlockMatch = embedVue.match(/\.nt-moin-stage\s*\{[\s\S]*?\}/)
   assert.ok(stageBlockMatch, 'MoinCashEmbed .nt-moin-stage style block should exist')
   assert.equal(stageBlockMatch[0].includes('background: transparent;'), true)
   assert.equal(stageBlockMatch[0].includes('border-radius: 0;'), true)
 
-  // /pay mounts inline MoinCashEmbed and triggers server capture on paid
+  // /pay mounts inline MoinCashEmbed with both settlement amount & cross-currency origin amount and triggers server capture on paid
   assert.equal(paymentView.includes('<MoinCashEmbed'), true)
   assert.equal(paymentView.includes('mode="inline"'), true)
+  assert.equal(paymentView.includes(':order-amount-display="moinCashOrderAmountDisplay"'), true)
+  assert.equal(usePaymentSrc.includes('moinCashOrderAmountDisplay'), true)
   assert.equal(usePaymentSrc.includes('handleMoinCashEmbeddedPaid'), true)
   assert.equal(usePaymentSrc.includes('showMoinCashEmbed'), true)
 

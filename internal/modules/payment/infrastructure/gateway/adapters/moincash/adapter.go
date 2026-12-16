@@ -188,6 +188,9 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 	if email := strings.TrimSpace(input.Email); email != "" && strings.Contains(email, "@") {
 		reqBodyMap["payerEmail"] = email
 	}
+	if locale := normalizeMoinCashLocale(input.Locale); locale != "" {
+		reqBodyMap["locale"] = locale
+	}
 	if isAbsoluteHTTPURL(returnURL) {
 		reqBodyMap["returnUrl"] = returnURL
 	}
@@ -890,6 +893,46 @@ func resolveMoinCashTitle(input paymentcontract.GatewayCreateInput) string {
 		return ""
 	}
 	return truncateRunes(subject, maxTitleRunes)
+}
+
+// normalizeMoinCashLocale 将 Storefront 或 Accept-Language 风格语言标签规范化为 moin.cash 支持的白名单 locale（zh-CN / zh-TW / en / es / ru）。
+// 无法识别或包含非法字符时返回空串，由上游按默认策略回落，避免触发 CASH_PAYMENT_REQUEST_INVALID。
+func normalizeMoinCashLocale(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	for _, entry := range strings.Split(trimmed, ",") {
+		tag := strings.TrimSpace(entry)
+		if semi := strings.IndexByte(tag, ';'); semi >= 0 {
+			tag = strings.TrimSpace(tag[:semi])
+		}
+		if tag == "" || tag == "*" {
+			continue
+		}
+		normalized := strings.ToLower(strings.ReplaceAll(tag, "_", "-"))
+		parts := strings.Split(normalized, "-")
+		if len(parts) == 0 || parts[0] == "" {
+			continue
+		}
+		switch parts[0] {
+		case "zh":
+			for _, sub := range parts[1:] {
+				switch sub {
+				case "tw", "hk", "mo", "hant":
+					return "zh-TW"
+				}
+			}
+			return "zh-CN"
+		case "en":
+			return "en"
+		case "es":
+			return "es"
+		case "ru":
+			return "ru"
+		}
+	}
+	return ""
 }
 
 func normalizeMoinCashTitle(raw string) string {

@@ -137,6 +137,7 @@ type CreatePaymentInput struct {
 	OrderID, ChannelID uint
 	UseBalance         bool
 	ClientIP           string
+	Locale             string
 	Context            context.Context
 }
 
