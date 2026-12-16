@@ -108,6 +108,7 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 		hasExactUnifiedDebit  bool
 		unifiedDebitedAmount  money.Amount
 		switchOnlineUnifiedOp *walletdomain.UnifiedOp
+		supersededPayments    []paymentdomain.Payment
 	)
 	if input.UseBalance && s.walletSvc != nil && s.walletSvc.HasUnifiedBalance() {
 		var alreadyDebited bool
@@ -277,9 +278,14 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 					legacyFeePayment := existing.FeeAmount.Decimal.IsPositive() &&
 						(existing.FeePolicy == "" || existing.FeePolicy == constants.PaymentFeePolicyLegacyCustomerSurcharge)
 					if !legacyFeePayment || feeConfig.ReuseLegacyOrderFeePayment {
+						orderPayments, listErr := paymentRepo.ListByOrderID(lockedOrder.ID)
+						if listErr != nil {
+							return ErrPaymentCreateFailed
+						}
 						if _, err := paymentRepo.SupersedePendingByOrderID(lockedOrder.ID, existing.ID, time.Now()); err != nil {
 							return ErrPaymentCreateFailed
 						}
+						supersededPayments = collectCancelablePendingPayments(orderPayments, existing.ID)
 						reusedPending = true
 						payment = existing
 						order = &lockedOrder
@@ -361,9 +367,14 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 				return ErrPaymentCreateFailed
 			}
 			// 余额已覆盖全额，订单遗留的在线链接必须同时作废，避免用户再付一次。
+			orderPayments, listErr := paymentRepo.ListByOrderID(lockedOrder.ID)
+			if listErr != nil {
+				return ErrPaymentCreateFailed
+			}
 			if _, err := paymentRepo.SupersedePendingByOrderID(lockedOrder.ID, payment.ID, paidAt); err != nil {
 				return ErrPaymentCreateFailed
 			}
+			supersededPayments = collectCancelablePendingPayments(orderPayments, payment.ID)
 			if err := s.markOrderPaid(tx, &lockedOrder, paidAt); err != nil {
 				return err
 			}
@@ -450,6 +461,7 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 	}
 
 	if reusedPending {
+		s.scheduleCancelSupersededPayments(supersededPayments, order.OrderNo, "payment_superseded")
 		log.Infow("payment_create_reuse_pending",
 			"payment_id", payment.ID,
 			"provider_type", payment.ProviderType,
@@ -464,6 +476,7 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 	}
 
 	if orderPaidByWallet {
+		s.scheduleCancelSupersededPayments(supersededPayments, order.OrderNo, "order_paid_by_wallet")
 		log.Infow("payment_create_wallet_success",
 			"payment_id", payment.ID,
 			"provider_type", payment.ProviderType,
@@ -553,10 +566,14 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 			)
 		}
 		if rollbackErr == nil && takenOver != nil {
+			if strings.TrimSpace(payment.ProviderRef) != "" {
+				s.scheduleCancelSupersededPayments([]paymentdomain.Payment{*payment}, order.OrderNo, "payment_stale_taken_over")
+			}
 			return takenOverResult(takenOver)
 		}
 		return nil, err
 	}
+	var postCreateCanceledPayments []paymentdomain.Payment
 	if err := s.paymentRepo.WithinTransaction(func(tx paymentcontract.Transaction) error {
 		lockedOrder, current, newerID, err := lockPaymentAttempt(tx, order.ID, payment.ID)
 		if err != nil {
@@ -576,10 +593,23 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 				current.SupersededAt = &now
 				current.SupersededByPaymentID = &newerID
 			}
-			return tx.Payments().Update(current)
+			if err := tx.Payments().Update(current); err != nil {
+				return err
+			}
+			if strings.TrimSpace(current.ProviderRef) != "" {
+				postCreateCanceledPayments = []paymentdomain.Payment{*current}
+			}
+			return nil
 		}
-		_, err = tx.Payments().SupersedePendingByOrderID(order.ID, payment.ID, now)
-		return err
+		orderPayments, listErr := tx.Payments().ListByOrderID(order.ID)
+		if listErr != nil {
+			return listErr
+		}
+		if _, err = tx.Payments().SupersedePendingByOrderID(order.ID, payment.ID, now); err != nil {
+			return err
+		}
+		postCreateCanceledPayments = collectCancelablePendingPayments(orderPayments, payment.ID)
+		return nil
 	}); err != nil {
 		log.Errorw("payment_create_supersede_previous_failed",
 			"payment_id", payment.ID,
@@ -589,9 +619,11 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 		return nil, ErrPaymentCreateFailed
 	}
 	if takenOver != nil {
+		s.scheduleCancelSupersededPayments(postCreateCanceledPayments, order.OrderNo, "payment_stale_taken_over")
 		log.Warnw("payment_create_stale_provider_success", "payment_id", payment.ID, "order_id", order.ID)
 		return takenOverResult(takenOver)
 	}
+	s.scheduleCancelSupersededPayments(postCreateCanceledPayments, order.OrderNo, "payment_superseded")
 
 	log.Infow("payment_create_success",
 		"payment_id", payment.ID,

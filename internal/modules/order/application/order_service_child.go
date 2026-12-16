@@ -19,12 +19,19 @@ import (
 )
 
 // cancelOrderWithChildren 取消父订单并级联子订单
-func (s *OrderService) cancelOrderWithChildren(order *orderdomain.Order, rollbackCoupon bool) error {
+func (s *OrderService) cancelOrderWithChildren(order *orderdomain.Order, rollbackCoupon bool, cancelReason string) error {
 	if order == nil {
 		return ErrOrderNotFound
 	}
 	now := time.Now()
 	var canceledCreditOp *walletdomain.UnifiedOp
+	var canceledPayments []ordercontract.CanceledPaymentSnapshot
+	orderNoByID := map[uint]string{order.ID: strings.TrimSpace(order.OrderNo)}
+	for _, child := range order.Children {
+		if child.ID > 0 {
+			orderNoByID[child.ID] = strings.TrimSpace(child.OrderNo)
+		}
+	}
 	err := s.orderStore.WithinTransaction(func(tx ordercontract.Transaction) error {
 		orderStore := tx.Orders()
 		productRepo := tx.Products()
@@ -130,9 +137,14 @@ func (s *OrderService) cancelOrderWithChildren(order *orderdomain.Order, rollbac
 				orderIDs = append(orderIDs, child.ID)
 			}
 		}
+		pendingPayments, err := tx.ListPendingPaymentsByOrderIDs(orderIDs)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExpirePendingPaymentsByOrderIDs(orderIDs, now); err != nil {
 			return err
 		}
+		canceledPayments = pendingPayments
 		return nil
 	})
 	if err != nil {
@@ -140,6 +152,14 @@ func (s *OrderService) cancelOrderWithChildren(order *orderdomain.Order, rollbac
 	}
 	if canceledCreditOp != nil && s.walletService != nil {
 		s.walletService.FlushUnifiedCreditOp(canceledCreditOp)
+	}
+	if len(canceledPayments) > 0 && s.gatewayPaymentCanceler != nil {
+		for i := range canceledPayments {
+			if canceledPayments[i].OrderNo == "" {
+				canceledPayments[i].OrderNo = orderNoByID[canceledPayments[i].OrderID]
+			}
+		}
+		s.gatewayPaymentCanceler.CancelOrderGatewayPayments(canceledPayments, cancelReason)
 	}
 	order.Status = constants.OrderStatusCanceled
 	order.CanceledAt = &now
@@ -165,7 +185,7 @@ func (s *OrderService) CancelOrder(orderID uint, userID uint) (*orderdomain.Orde
 		return nil, ErrOrderCancelNotAllowed
 	}
 	// 未支付订单取消时同步回滚优惠券用量
-	if err := s.cancelOrderWithChildren(order, true); err != nil {
+	if err := s.cancelOrderWithChildren(order, true, "order_canceled_by_user"); err != nil {
 		if errors.Is(err, ErrOrderCancelNotAllowed) {
 			return nil, err
 		}
@@ -212,7 +232,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*or
 			if order.Status != constants.OrderStatusPendingPayment {
 				return nil, ErrOrderStatusInvalid
 			}
-			if err := s.cancelOrderWithChildren(order, true); err != nil {
+			if err := s.cancelOrderWithChildren(order, true, "order_canceled_by_admin"); err != nil {
 				return nil, ErrOrderUpdateFailed
 			}
 			if s.affiliateSvc != nil {
@@ -323,10 +343,12 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*or
 	}
 
 	var singleCancelCreditOp *walletdomain.UnifiedOp
+	var singleCanceledPayments []ordercontract.CanceledPaymentSnapshot
 	if target == constants.OrderStatusCanceled {
 		err = s.orderStore.WithinTransaction(func(tx ordercontract.Transaction) error {
-			op, txErr := s.cancelSingleOrderInTx(tx, order, target, updates)
+			op, payments, txErr := s.cancelSingleOrderInTx(tx, order, target, updates)
 			singleCancelCreditOp = op
+			singleCanceledPayments = payments
 			return txErr
 		})
 	} else {
@@ -337,6 +359,14 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*or
 	}
 	if singleCancelCreditOp != nil && s.walletService != nil {
 		s.walletService.FlushUnifiedCreditOp(singleCancelCreditOp)
+	}
+	if len(singleCanceledPayments) > 0 && s.gatewayPaymentCanceler != nil {
+		for i := range singleCanceledPayments {
+			if singleCanceledPayments[i].OrderNo == "" {
+				singleCanceledPayments[i].OrderNo = strings.TrimSpace(order.OrderNo)
+			}
+		}
+		s.gatewayPaymentCanceler.CancelOrderGatewayPayments(singleCanceledPayments, "order_canceled_by_admin")
 	}
 	if target == constants.OrderStatusCanceled && s.affiliateSvc != nil {
 		if err := s.affiliateSvc.HandleOrderCanceled(order.ID, "order_canceled_by_admin"); err != nil {
@@ -415,28 +445,28 @@ func (s *OrderService) completeParentOrderInTx(tx ordercontract.Transaction, ord
 	return nil
 }
 
-func (s *OrderService) cancelSingleOrderInTx(tx ordercontract.Transaction, order *orderdomain.Order, target string, updates map[string]interface{}) (*walletdomain.UnifiedOp, error) {
+func (s *OrderService) cancelSingleOrderInTx(tx ordercontract.Transaction, order *orderdomain.Order, target string, updates map[string]interface{}) (*walletdomain.UnifiedOp, []ordercontract.CanceledPaymentSnapshot, error) {
 	if order == nil {
-		return nil, ErrOrderNotFound
+		return nil, nil, ErrOrderNotFound
 	}
 	orderStore := tx.Orders()
 	productRepo := tx.Products()
 	productSKURepo := tx.ProductSKUs()
 	if err := orderStore.UpdateStatus(order.ID, target, updates); err != nil {
-		return nil, ErrOrderUpdateFailed
+		return nil, nil, ErrOrderUpdateFailed
 	}
 	secretRepo := tx.CardSecrets()
 	if _, err := secretRepo.ReleaseByOrder(order.ID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := releaseManualStockByItems(productRepo, productSKURepo, order.Items); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var creditOp *walletdomain.UnifiedOp
 	if s.walletService != nil {
 		released, err := ReleaseWalletBalance(s.walletService, tx, order, constants.WalletTxnTypeOrderRefund, "订单取消退回余额")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if released.GreaterThan(decimal.Zero) && s.walletService.HasUnifiedBalance() {
 			oid := order.ID
@@ -450,11 +480,12 @@ func (s *OrderService) cancelSingleOrderInTx(tx ordercontract.Transaction, order
 				"订单取消退回余额",
 			)
 			if opErr != nil {
-				return nil, opErr
+				return nil, nil, opErr
 			}
 			creditOp = op
 		}
 	}
+	var canceledPayments []ordercontract.CanceledPaymentSnapshot
 	if target == constants.OrderStatusCanceled {
 		expiredAt := time.Now()
 		if v, ok := updates["canceled_at"]; ok {
@@ -462,11 +493,16 @@ func (s *OrderService) cancelSingleOrderInTx(tx ordercontract.Transaction, order
 				expiredAt = t
 			}
 		}
-		if _, err := tx.ExpirePendingPaymentsByOrderIDs([]uint{order.ID}, expiredAt); err != nil {
-			return nil, err
+		pendingPayments, err := tx.ListPendingPaymentsByOrderIDs([]uint{order.ID})
+		if err != nil {
+			return nil, nil, err
 		}
+		if _, err := tx.ExpirePendingPaymentsByOrderIDs([]uint{order.ID}, expiredAt); err != nil {
+			return nil, nil, err
+		}
+		canceledPayments = pendingPayments
 	}
-	return creditOp, nil
+	return creditOp, canceledPayments, nil
 }
 
 // CancelExpiredOrder 超时取消订单
@@ -491,7 +527,7 @@ func (s *OrderService) CancelExpiredOrder(orderID uint) (*orderdomain.Order, err
 	if order.ExpiresAt.After(now) {
 		return order, nil
 	}
-	if err := s.cancelOrderWithChildren(order, true); err != nil {
+	if err := s.cancelOrderWithChildren(order, true, "order_expired"); err != nil {
 		return nil, err
 	}
 	if s.affiliateSvc != nil {

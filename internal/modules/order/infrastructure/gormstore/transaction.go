@@ -98,6 +98,41 @@ func (tx transaction) ResellerAccounting() resellercontract.AccountingLedgerStor
 	return resellergormstore.New(tx.db)
 }
 
+func (tx transaction) ListPendingPaymentsByOrderIDs(orderIDs []uint) ([]ordercontract.CanceledPaymentSnapshot, error) {
+	if len(orderIDs) == 0 {
+		return nil, nil
+	}
+	var payments []paymentdomain.Payment
+	if err := tx.db.Where(
+		"deleted_at IS NULL AND order_id IN ? AND status IN ? AND provider_ref IS NOT NULL AND provider_ref <> ''",
+		orderIDs,
+		[]string{constants.PaymentStatusInitiated, constants.PaymentStatusPending},
+	).Order("id asc").Find(&payments).Error; err != nil {
+		return nil, err
+	}
+	if len(payments) == 0 {
+		return nil, nil
+	}
+	snapshots := make([]ordercontract.CanceledPaymentSnapshot, 0, len(payments))
+	for _, p := range payments {
+		ref := strings.TrimSpace(p.ProviderRef)
+		if ref == "" {
+			continue
+		}
+		snapshots = append(snapshots, ordercontract.CanceledPaymentSnapshot{
+			PaymentID:         p.ID,
+			OrderID:           p.OrderID,
+			ChannelID:         p.ChannelID,
+			ProviderType:      strings.TrimSpace(p.ProviderType),
+			ChannelType:       strings.TrimSpace(p.ChannelType),
+			ProviderRef:       ref,
+			GatewayOrderNo:    strings.TrimSpace(p.GatewayOrderNo),
+			FrozenEnvironment: p.FrozenPaymentEnvironment(),
+		})
+	}
+	return snapshots, nil
+}
+
 func (tx transaction) ExpirePendingPaymentsByOrderIDs(orderIDs []uint, expiredAt time.Time) (int64, error) {
 	if len(orderIDs) == 0 {
 		return 0, nil

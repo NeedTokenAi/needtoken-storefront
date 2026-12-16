@@ -14,4 +14,5 @@ var (
 	ErrGatewayKYCRequired        = errors.New("payment provider kyc required")
 	ErrGatewayNoMatchingMethods  = errors.New("payment provider no matching methods")
 	ErrGatewayEnvMismatch        = errors.New("payment provider environment mismatch")
+	ErrGatewayCancelAlreadyPaid  = errors.New("payment provider session already paid and cannot be canceled")
 )

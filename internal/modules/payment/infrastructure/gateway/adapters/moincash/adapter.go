@@ -33,6 +33,10 @@ const (
 	errCodePersonalKYC     = "CASH_PERSONAL_KYC_REQUIRED"
 	errCodeNoMethods       = "CASH_PAYMENT_REQUEST_NO_METHODS"
 	errCodeNoMatchingMeth  = "CASH_CHECKOUT_NO_MATCHING_METHODS"
+	errCodeNotCancellable  = "CASH_CHECKOUT_NOT_CANCELLABLE"
+	errCodeSessionExpired  = "CASH_CHECKOUT_SESSION_EXPIRED"
+	errCodeSessionNotFound = "CASH_CHECKOUT_SESSION_NOT_FOUND"
+	maxCancelReasonRunes   = 200
 )
 
 type moinCashAdapter struct {
@@ -52,6 +56,7 @@ var (
 	_ paymentcontract.GatewayProvider  = (*moinCashAdapter)(nil)
 	_ paymentcontract.GatewayCapturer  = (*moinCashAdapter)(nil)
 	_ paymentcontract.GatewayWebhooker = (*moinCashAdapter)(nil)
+	_ paymentcontract.GatewayCanceler  = (*moinCashAdapter)(nil)
 )
 
 func (a *moinCashAdapter) Type() string {
@@ -408,6 +413,24 @@ func (a *moinCashAdapter) QueryPayment(ctx context.Context, raw jsonmap.JSON, pr
 	if paidAmount := strings.TrimSpace(parsed.Session.PaidAmount); paidAmount != "" {
 		payload["moincash_paid_amount"] = paidAmount
 	}
+	latestOrderID := gatewaycommon.PickFirstNonEmpty(parsed.LatestOrderID, parsed.Session.LatestOrderID)
+	paidOrderID := gatewaycommon.PickFirstNonEmpty(parsed.PaidOrderID, parsed.Session.PaidOrderID)
+	if latestOrderID != "" {
+		payload["moincash_latest_order_id"] = latestOrderID
+	}
+	if paidOrderID != "" {
+		payload["moincash_paid_order_id"] = paidOrderID
+	}
+	attemptOrderID := paidOrderID
+	if attemptOrderID == "" && mappedStatus == constants.PaymentStatusSuccess {
+		attemptOrderID = latestOrderID
+		if attemptOrderID == "" && mode == "single_channel" {
+			attemptOrderID = gatewaycommon.PickFirstNonEmpty(parsed.Session.ID, resolvedRef)
+		}
+	}
+	if attemptOrderID != "" {
+		payload["moincash_attempt_order_id"] = attemptOrderID
+	}
 
 	return &paymentcontract.GatewayQueryResult{
 		ProviderRef: resolvedRef,
@@ -417,6 +440,81 @@ func (a *moinCashAdapter) QueryPayment(ctx context.Context, raw jsonmap.JSON, pr
 		PaidAt:      paidAt,
 		Payload:     payload,
 	}, nil
+}
+
+// CancelPayment 调用 moin.cash S2S 端点主动取消/作废未支付的收单会话。
+// 对齐 POST /cash/v1/merchant/checkout/sessions/:id/cancel：
+// - 必传 Bearer 鉴权与 Idempotency-Key；
+// - 200/204/410 或 409 已过期/已作废/已关闭终态幂等返回 nil；
+// - 409 已支付/已检测到付款冲突必须返回 ErrGatewayCancelAlreadyPaid，绝不静默吞掉；
+// - 其余网络错误/5xx/401/403/404 返回结构化错误交由调用方告警，不泄露密钥。
+func (a *moinCashAdapter) CancelPayment(ctx context.Context, raw jsonmap.JSON, input paymentcontract.GatewayCancelInput) error {
+	cfg, err := parseConfig(raw)
+	if err != nil {
+		return err
+	}
+	if err := a.ValidateConfig(raw, input.ChannelType); err != nil {
+		return err
+	}
+	sessionID := strings.TrimSpace(input.ProviderRef)
+	if sessionID == "" {
+		return fmt.Errorf("%w: moincash session_id is required", paymentcontract.ErrGatewayRequestFailed)
+	}
+
+	idempotencyKey := strings.TrimSpace(input.IdempotencyKey)
+	if idempotencyKey == "" {
+		if input.PaymentID > 0 {
+			idempotencyKey = fmt.Sprintf("cancel:%d:%s", input.PaymentID, sessionID)
+		} else {
+			idempotencyKey = "cancel:" + sessionID
+		}
+	}
+
+	reqBodyMap := map[string]any{}
+	if reason := truncateRunes(strings.TrimSpace(input.Reason), maxCancelReasonRunes); reason != "" {
+		reqBodyMap["reason"] = reason
+	}
+	rawBody, err := json.Marshal(reqBodyMap)
+	if err != nil {
+		return paymentcontract.ErrGatewayRequestFailed
+	}
+
+	path := checkoutSessionsPath + "/" + url.PathEscape(sessionID) + "/cancel"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.APIURL+path, bytes.NewReader(rawBody))
+	if err != nil {
+		return paymentcontract.ErrGatewayRequestFailed
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Idempotency-Key", idempotencyKey)
+
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: moincash cancel session request failed", paymentcontract.ErrGatewayRequestFailed)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return paymentcontract.ErrGatewayResponseInvalid
+	}
+
+	if resp.StatusCode == http.StatusNoContent || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
+		if len(bytes.TrimSpace(body)) > 0 {
+			var envelope struct {
+				OK *bool `json:"ok"`
+			}
+			if unmarshalErr := json.Unmarshal(body, &envelope); unmarshalErr == nil && envelope.OK != nil && !*envelope.OK {
+				return mapMoinCashCancelError(http.StatusBadRequest, body)
+			}
+		}
+		return nil
+	}
+	if resp.StatusCode == http.StatusGone {
+		return nil
+	}
+	return mapMoinCashCancelError(resp.StatusCode, body)
 }
 
 type moinCashQuote struct {
@@ -429,18 +527,20 @@ type moinCashQuote struct {
 }
 
 type moinCashSessionObject struct {
-	ID          string         `json:"id"`
-	Environment string         `json:"environment"`
-	Status      string         `json:"status"`
-	Currency    string         `json:"currency"`
-	Amount      string         `json:"amount"`
-	PaidAmount  string         `json:"paidAmount"`
-	PaidCount   int            `json:"paidCount"`
-	UIMode      string         `json:"uiMode"`
-	CompletedAt string         `json:"completedAt"`
-	PaidAt      string         `json:"paidAt"`
-	ExpiresAt   string         `json:"expiresAt"`
-	Quote       *moinCashQuote `json:"quote"`
+	ID            string         `json:"id"`
+	Environment   string         `json:"environment"`
+	Status        string         `json:"status"`
+	Currency      string         `json:"currency"`
+	Amount        string         `json:"amount"`
+	PaidAmount    string         `json:"paidAmount"`
+	PaidCount     int            `json:"paidCount"`
+	UIMode        string         `json:"uiMode"`
+	CompletedAt   string         `json:"completedAt"`
+	PaidAt        string         `json:"paidAt"`
+	ExpiresAt     string         `json:"expiresAt"`
+	LatestOrderID string         `json:"latestOrderId"`
+	PaidOrderID   string         `json:"paidOrderId"`
+	Quote         *moinCashQuote `json:"quote"`
 }
 
 type moinCashSessionPayload struct {
@@ -454,6 +554,8 @@ type moinCashSessionPayload struct {
 	CheckoutURL           string                `json:"checkoutUrl"`
 	HeadlessBootstrapPath string                `json:"headlessBootstrapPath"`
 	HeadlessIntentsPath   string                `json:"headlessIntentsPath"`
+	LatestOrderID         string                `json:"latestOrderId"`
+	PaidOrderID           string                `json:"paidOrderId"`
 	Session               moinCashSessionObject `json:"session"`
 	Data                  json.RawMessage       `json:"data"`
 }
@@ -478,6 +580,12 @@ func decodeSessionResponse(body []byte) (*moinCashSessionPayload, error) {
 		if nested.Environment == "" {
 			nested.Environment = top.Environment
 		}
+		if nested.LatestOrderID == "" {
+			nested.LatestOrderID = top.LatestOrderID
+		}
+		if nested.PaidOrderID == "" {
+			nested.PaidOrderID = top.PaidOrderID
+		}
 		return &nested, nil
 	}
 	return &top, nil
@@ -489,7 +597,7 @@ func mapSessionStatus(mode, rawStatus string, paidCount int) string {
 		switch rawStatus {
 		case "paid", "settled":
 			return constants.PaymentStatusSuccess
-		case "expired", "closed":
+		case "expired", "closed", "void", "cancelled", "canceled":
 			return constants.PaymentStatusExpired
 		case "failed":
 			return constants.PaymentStatusFailed
@@ -507,7 +615,7 @@ func mapSessionStatus(mode, rawStatus string, paidCount int) string {
 			return constants.PaymentStatusSuccess
 		case "paid", "settled":
 			return constants.PaymentStatusSuccess
-		case "expired", "closed":
+		case "expired", "closed", "void", "cancelled", "canceled":
 			return constants.PaymentStatusExpired
 		case "paused", "archived", "failed":
 			return constants.PaymentStatusFailed
@@ -556,6 +664,109 @@ func mapMoinCashHTTPError(statusCode int, body []byte) error {
 		}
 		return fmt.Errorf("%w: moincash http %d", paymentcontract.ErrGatewayRequestFailed, statusCode)
 	}
+}
+
+func mapMoinCashCancelError(statusCode int, body []byte) error {
+	var parsed struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Details *struct {
+			Status string `json:"status"`
+		} `json:"details"`
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Details *struct {
+				Status string `json:"status"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+
+	code := strings.ToUpper(strings.TrimSpace(parsed.Code))
+	message := strings.ToLower(strings.TrimSpace(parsed.Message))
+	detailStatus := ""
+	if parsed.Details != nil {
+		detailStatus = strings.ToLower(strings.TrimSpace(parsed.Details.Status))
+	}
+	if parsed.Error != nil {
+		if c := strings.TrimSpace(parsed.Error.Code); c != "" {
+			code = strings.ToUpper(c)
+		}
+		if m := strings.TrimSpace(parsed.Error.Message); m != "" {
+			message = strings.ToLower(m)
+		}
+		if parsed.Error.Details != nil && strings.TrimSpace(parsed.Error.Details.Status) != "" {
+			detailStatus = strings.ToLower(strings.TrimSpace(parsed.Error.Details.Status))
+		}
+	}
+
+	if statusCode == http.StatusConflict {
+		if isMoinCashAlreadyPaidConflict(code, detailStatus, message) {
+			if code == "" {
+				code = errCodeNotCancellable
+			}
+			if detailStatus != "" {
+				return fmt.Errorf("%w: moincash http 409 %s status=%s", paymentcontract.ErrGatewayCancelAlreadyPaid, code, detailStatus)
+			}
+			return fmt.Errorf("%w: moincash http 409 %s", paymentcontract.ErrGatewayCancelAlreadyPaid, code)
+		}
+		if isMoinCashIdempotentClosedConflict(code, detailStatus, message) {
+			return nil
+		}
+	}
+
+	return mapMoinCashHTTPError(statusCode, body)
+}
+
+func isMoinCashAlreadyPaidConflict(code, detailStatus, message string) bool {
+	switch detailStatus {
+	case "paid", "settled", "completed", "partially_paid", "underpaid",
+		"overpayment_review", "late_payment_review", "funds_reorg_review":
+		return true
+	}
+	if strings.Contains(code, "ALREADY_PAID") || strings.Contains(code, "SETTLED") {
+		return true
+	}
+	for _, needle := range []string{
+		"already paid",
+		"already settled",
+		"already has recorded payments",
+		"already been detected",
+		"already been submitted or completed",
+		"detected funds",
+		"paid concurrently",
+		"already has recorded funds",
+	} {
+		if strings.Contains(message, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMoinCashIdempotentClosedConflict(code, detailStatus, message string) bool {
+	switch detailStatus {
+	case "expired", "void", "closed", "cancelled", "canceled", "archived", "failed":
+		return true
+	}
+	switch code {
+	case errCodeSessionExpired, "CASH_CHECKOUT_ALREADY_CANCELLED", "CASH_CHECKOUT_ALREADY_CLOSED", "CASH_CHECKOUT_SESSION_CLOSED":
+		return true
+	}
+	for _, needle := range []string{
+		"has expired",
+		"already expired",
+		"already cancelled",
+		"already canceled",
+		"already closed",
+		"already void",
+	} {
+		if strings.Contains(message, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateMetadata(meta map[string]string) error {

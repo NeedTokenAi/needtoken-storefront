@@ -255,6 +255,7 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 	var (
 		underpaidUnifiedOp       *walletdomain.UnifiedOp
 		callbackReleaseUnifiedOp *walletdomain.UnifiedOp
+		canceledOtherPayments    []paymentdomain.Payment
 	)
 
 	err := s.paymentRepo.WithinTransaction(func(tx paymentcontract.Transaction) error {
@@ -381,9 +382,14 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 		}
 
 		if status == constants.PaymentStatusSuccess {
+			orderPayments, listErr := paymentRepo.ListByOrderID(lockedOrder.ID)
+			if listErr != nil {
+				return ErrPaymentUpdateFailed
+			}
 			if _, err := paymentRepo.ExpirePendingByOrderIDs([]uint{lockedOrder.ID}, now); err != nil {
 				return ErrPaymentUpdateFailed
 			}
+			canceledOtherPayments = collectCancelablePendingPayments(orderPayments, lockedPayment.ID)
 		}
 		if canFulfillOrder {
 			if err := s.markOrderPaid(tx, lockedOrder, now); err != nil {
@@ -444,6 +450,9 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 	}
 	if callbackReleaseUnifiedOp != nil && s.walletSvc != nil {
 		s.walletSvc.FlushUnifiedCreditOp(callbackReleaseUnifiedOp)
+	}
+	if len(canceledOtherPayments) > 0 && processedOrder != nil {
+		s.scheduleCancelSupersededPayments(canceledOtherPayments, processedOrder.OrderNo, "order_paid_by_other_payment")
 	}
 	return returnVal, processedOrder, orderPaid, nil
 }
