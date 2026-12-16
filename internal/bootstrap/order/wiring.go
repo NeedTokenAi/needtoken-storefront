@@ -60,6 +60,6 @@ func NewAdminRefundHandler(c *container.Container) *ordertransport.AdminRefundHa
 		refunds,
 		orderAdminWalletRefundAdapter{refunds: c.OrderRefundService},
 		orderAdminOrderLookupAdapter{orders: c.OrderStore},
-		orderAdminStatusEmailAdapter{queue: c.QueueClient},
+		orderAdminStatusEmailAdapter{queue: c.QueueClient, fallbackQueue: c.StatusEmailQueue},
 	)
 }

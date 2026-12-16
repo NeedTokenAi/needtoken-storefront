@@ -45,6 +45,7 @@ type Dependencies struct {
 	ProcurementService    *procurementapp.Service
 	FulfillmentService    *fulfillmentapp.Service
 	QueueClient           *queue.Client
+	OrderQueue            ordercontract.Queue
 	Reservations          paymentcontract.CheckoutReservationGate
 }
 
@@ -80,7 +81,7 @@ func NewService(deps Dependencies) *redemptionapp.Service {
 			procurements:       deps.ProcurementService,
 			fulfillments:       deps.FulfillmentService,
 			queueClient:        deps.QueueClient,
-			orderQueue:         orderqueue.New(deps.QueueClient),
+			orderQueue:         resolveOrderQueue(deps.OrderQueue, deps.QueueClient),
 			settings:           deps.Settings,
 			defaultEmailConfig: deps.DefaultEmailConfig,
 		},
@@ -299,8 +300,15 @@ func (d *postRedeemDispatcherAdapter) DispatchAutoFulfillment(orderID uint) {
 	}
 }
 
+func resolveOrderQueue(explicit ordercontract.Queue, client *queue.Client) ordercontract.Queue {
+	if explicit != nil {
+		return explicit
+	}
+	return orderqueue.New(client)
+}
+
 func (d *postRedeemDispatcherAdapter) DispatchOrderPaidEmail(orderID uint) {
-	if orderID == 0 || d.orders == nil || d.orderQueue == nil || !d.orderQueue.Enabled() {
+	if orderID == 0 || d.orders == nil || d.orderQueue == nil {
 		return
 	}
 	if _, err := orderapp.EnqueueStatusEmailTaskIfEligible(d.orders, d.orderQueue, d.settings, d.defaultEmailConfig, orderID, constants.OrderStatusPaid); err != nil {

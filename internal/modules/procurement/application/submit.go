@@ -61,6 +61,41 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		s.rejectProcurement(procOrder, fmt.Sprintf("local order %d has no items", localOrder.ID))
 		return nil // 永久性错误，不重试
 	}
+	// 硬拦截：禁止沙箱/未验证支付单提交真实上游采购（严格 fail-closed）。
+	if s.paymentGuard == nil {
+		reason := "sandbox_payment_upstream_blocked: payment_environment_guard_unavailable"
+		logger.Warnw("sandbox_payment_upstream_blocked",
+			"stage", "procurement_submit",
+			"procurement_order_id", procOrder.ID,
+			"local_order_id", localOrder.ID,
+			"local_order_no", localOrder.OrderNo,
+			"connection_id", procOrder.ConnectionID,
+			"reason", reason,
+		)
+		s.rejectProcurement(procOrder, reason)
+		return nil
+	}
+	allowed, blockReason, guardErr := s.paymentGuard.AllowUpstreamProcurement(localOrder.ID, localOrder.ParentID)
+	if guardErr != nil {
+		s.markProcurementError(procOrder, fmt.Sprintf("check payment environment failed: %v", guardErr))
+		return fmt.Errorf("check payment environment: %w", guardErr)
+	}
+	if !allowed {
+		reason := strings.TrimSpace(blockReason)
+		if reason == "" {
+			reason = "sandbox_payment_upstream_blocked: payment_environment_not_live"
+		}
+		logger.Warnw("sandbox_payment_upstream_blocked",
+			"stage", "procurement_submit",
+			"procurement_order_id", procOrder.ID,
+			"local_order_id", localOrder.ID,
+			"local_order_no", localOrder.OrderNo,
+			"connection_id", procOrder.ConnectionID,
+			"reason", reason,
+		)
+		s.rejectProcurement(procOrder, reason)
+		return nil
+	}
 	item := localOrder.Items[0]
 	frozen, err := reservationterms.ParseFrozen(item.SKUSnapshot)
 	if err != nil {

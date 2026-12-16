@@ -25,6 +25,7 @@ import (
 
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 
+	"github.com/dujiao-next/internal/bootstrap/statusemail"
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/logger"
 	captchaapp "github.com/dujiao-next/internal/modules/captcha/application"
@@ -305,18 +306,23 @@ func (a orderAdminOrderLookupAdapter) GetByID(id uint) (*orderdomain.Order, erro
 }
 
 type orderAdminStatusEmailAdapter struct {
-	queue *queue.Client
+	queue         *queue.Client
+	fallbackQueue *statusemail.FallbackQueue
 }
 
 func (a orderAdminStatusEmailAdapter) EnqueueOrderStatusEmail(orderID uint, status string, refundRecordID uint) error {
-	if a.queue == nil {
-		return nil
-	}
-	return a.queue.EnqueueOrderStatusEmail(queue.OrderStatusEmailPayload{
+	payload := queue.OrderStatusEmailPayload{
 		OrderID:        orderID,
 		Status:         status,
 		RefundRecordID: refundRecordID,
-	})
+	}
+	if a.fallbackQueue != nil {
+		return a.fallbackQueue.EnqueueOrderStatusEmail(payload)
+	}
+	if a.queue == nil {
+		return nil
+	}
+	return a.queue.EnqueueOrderStatusEmail(payload)
 }
 
 func mapAdminRefundItems(items []orderrefund.AdminOrderRefundItem) []ordertransport.AdminRefundItem {

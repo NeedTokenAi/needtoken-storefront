@@ -11,6 +11,7 @@ import (
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
 	mappingcontract "github.com/dujiao-next/internal/modules/catalog/mapping/contract"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	"github.com/dujiao-next/internal/modules/catalog/product/manualform"
@@ -243,10 +244,32 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 			}
 			checker, ok := s.productMappingService.(mappingcontract.FulfillmentCheckoutChecker)
 			if !ok {
+				logger.Warnw("fulfillment_checkout_rejected",
+					"product_id", product.ID,
+					"sku_id", sku.ID,
+					"kind", kind,
+					"reason", "checkout_checker_unavailable",
+				)
 				return nil, ErrProductNotAvailable
 			}
 			requiresOnlinePayment, err = checker.CheckFulfillmentCheckout(sku.ID, kind, sku.EntitlementContractHash)
-			if err != nil || requiresOnlinePayment && s.settingService != nil && s.settingService.GetWalletOnlyPayment() {
+			if err != nil {
+				logger.Warnw("fulfillment_checkout_rejected",
+					"product_id", product.ID,
+					"sku_id", sku.ID,
+					"kind", kind,
+					"reason", "fulfillment_checkout_check_failed",
+					"err", err,
+				)
+				return nil, ErrProductNotAvailable
+			}
+			if requiresOnlinePayment && s.settingService != nil && s.settingService.GetWalletOnlyPayment() {
+				logger.Warnw("fulfillment_checkout_rejected",
+					"product_id", product.ID,
+					"sku_id", sku.ID,
+					"kind", kind,
+					"reason", "wallet_only_payment_disallows_online_auth",
+				)
 				return nil, ErrProductNotAvailable
 			}
 		} else if fulfillmentType == constants.FulfillmentTypeUpstream && s.productMappingService != nil {

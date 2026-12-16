@@ -15,13 +15,18 @@ import (
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 
 	"github.com/dujiao-next/internal/config"
+	"github.com/dujiao-next/internal/constants"
 	mappinggormstore "github.com/dujiao-next/internal/modules/catalog/mapping/infrastructure/gormstore"
+	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
+	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
+	paymentgormstore "github.com/dujiao-next/internal/modules/payment/infrastructure/gormstore"
 	procurementapp "github.com/dujiao-next/internal/modules/procurement/application"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	procurementgormstore "github.com/dujiao-next/internal/modules/procurement/infrastructure/gormstore"
 	procurementmapping "github.com/dujiao-next/internal/modules/procurement/infrastructure/mappingreader"
 	procurementorder "github.com/dujiao-next/internal/modules/procurement/infrastructure/orderreader"
+	procurementpaymentguard "github.com/dujiao-next/internal/modules/procurement/infrastructure/paymentguard"
 	procurementupstream "github.com/dujiao-next/internal/modules/procurement/infrastructure/upstreamgateway"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
 	siteconnectiongormstore "github.com/dujiao-next/internal/modules/siteconnection/infrastructure/gormstore"
@@ -60,6 +65,7 @@ func setupProcurementTestDB(t *testing.T) *gorm.DB {
 		&orderdomain.OrderItem{},
 		&orderdomain.OrderRefundRecord{},
 		&fulfillmentdomain.Fulfillment{},
+		&paymentdomain.Payment{},
 		&procurementdomain.Order{},
 		&siteconnectiondomain.Connection{},
 		&mappingdomain.Mapping{},
@@ -97,6 +103,24 @@ func createProcTestOrder(t *testing.T, db *gorm.DB, orderNo, status, fulfillment
 	if err := db.Create(item).Error; err != nil {
 		t.Fatalf("create order item failed: %v", err)
 	}
+	if status == constants.OrderStatusPaid || status == constants.OrderStatusFulfilling {
+		now := time.Now()
+		payment := &paymentdomain.Payment{
+			OrderID:      order.ID,
+			ProviderType: constants.PaymentProviderMoinCash,
+			ChannelType:  "card",
+			Status:       constants.PaymentStatusSuccess,
+			Amount:       money.FromDecimal(decimal.NewFromInt(100)),
+			Currency:     "CNY",
+			PaidAt:       &now,
+			ProviderPayload: jsonmap.JSON{
+				paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+			},
+		}
+		if err := db.Create(payment).Error; err != nil {
+			t.Fatalf("create live payment failed: %v", err)
+		}
+	}
 	var loaded orderdomain.Order
 	if err := db.Preload("Items").First(&loaded, order.ID).Error; err != nil {
 		t.Fatalf("reload order failed: %v", err)
@@ -123,6 +147,7 @@ func createTestProcurementOrder(t *testing.T, db *gorm.DB, connID, localOrderID 
 
 func newTestProcurementService(db *gorm.DB, connections *siteconnectionapp.Service) *procurementapp.Service {
 	orders := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	payments := paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes")
 	return procurementapp.NewService(procurementapp.Options{
 		Repository:      procurementgormstore.New(db),
 		Orders:          procurementorder.New(orders),
@@ -130,6 +155,7 @@ func newTestProcurementService(db *gorm.DB, connections *siteconnectionapp.Servi
 		SKUMappings:     procurementmapping.NewSKUs(mappinggormstore.NewSKUMappingStore(db)),
 		Connections:     procurementupstream.New(connections),
 		OrderLifecycle:  procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		PaymentGuard:    procurementpaymentguard.New(payments),
 	})
 }
 

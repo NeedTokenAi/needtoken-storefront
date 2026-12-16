@@ -61,3 +61,9 @@ type BotFulfillmentNotifier interface {
 type FailureNotifier interface {
 	NotifyFailure(order *procurementdomain.Order, message string) error
 }
+
+// PaymentEnvironmentGuard 校验本地订单已成功支付单是否允许向真实上游提交采购。
+// 当 allowed 为 false 时必须返回以 sandbox_payment_upstream_blocked 开头的稳定原因。
+type PaymentEnvironmentGuard interface {
+	AllowUpstreamProcurement(orderID uint, parentOrderID *uint) (allowed bool, reason string, err error)
+}

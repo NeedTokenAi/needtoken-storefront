@@ -458,9 +458,6 @@ func (s *OrderService) createOrder(input orderCreateParams) (*orderdomain.Order,
 	if err != nil {
 		return nil, err
 	}
-	if s.queueClient == nil || !s.queueClient.Enabled() {
-		return nil, ErrQueueUnavailable
-	}
 
 	if err := s.checkOrderRisk(&input, true); err != nil {
 		return nil, err
@@ -754,7 +751,7 @@ func (s *OrderService) createOrder(input orderCreateParams) (*orderdomain.Order,
 		return nil, ErrOrderCreateFailed
 	}
 
-	if s.queueClient != nil {
+	if s.queueClient != nil && s.queueClient.Enabled() {
 		if err := s.queueClient.EnqueueTimeoutCancel(order.ID, time.Duration(expireMinutes)*time.Minute); err != nil {
 			logger.Errorw("order_enqueue_timeout_cancel_failed",
 				"order_id", order.ID,

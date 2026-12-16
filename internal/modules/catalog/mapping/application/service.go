@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
 	mappingcontract "github.com/dujiao-next/internal/modules/catalog/mapping/contract"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
@@ -286,29 +287,131 @@ func (s *Service) SetOrderAuthorizationEnabled(enabled bool) {
 func (s *Service) CheckFulfillmentCheckout(localSKUID uint, kind, hash string) (bool, error) {
 	unavailable := mappingcontract.ErrUpstreamProductNotFound
 	if s == nil || s.skuMappings == nil || s.mappings == nil || s.connections == nil || localSKUID == 0 || len(hash) != 64 {
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"kind", kind,
+			"reason", "invalid_input_or_dependencies",
+			"hash_len", len(hash),
+		)
 		return false, unavailable
 	}
 	sku, err := s.skuMappings.GetByLocalSKUID(localSKUID)
 	if err != nil || sku == nil || !sku.UpstreamIsActive || sku.DeletedAt != nil {
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"kind", kind,
+			"reason", "sku_mapping_missing_or_inactive",
+			"sku_mapping_found", sku != nil,
+			"err", err,
+		)
 		return false, unavailable
 	}
 	mapping, err := s.mappings.GetByID(sku.ProductMappingID)
 	if err != nil || mapping == nil || !mapping.IsActive || mapping.DeletedAt != nil || mapping.UpstreamStatus != mappingdomain.UpstreamStatusActive {
+		var productID uint
+		var upstreamStatus string
+		if mapping != nil {
+			productID = mapping.LocalProductID
+			upstreamStatus = mapping.UpstreamStatus
+		}
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"product_id", productID,
+			"mapping_id", sku.ProductMappingID,
+			"kind", kind,
+			"reason", "product_mapping_missing_or_inactive",
+			"upstream_status", upstreamStatus,
+			"err", err,
+		)
 		return false, unavailable
 	}
 	conn, err := s.connections.GetByID(mapping.ConnectionID)
 	if err != nil || conn == nil || conn.Status != constants.ConnectionStatusActive || conn.DeletedAt != nil {
+		var connStatus string
+		if conn != nil {
+			connStatus = conn.Status
+		}
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"product_id", mapping.LocalProductID,
+			"connection_id", mapping.ConnectionID,
+			"kind", kind,
+			"reason", "connection_missing_or_inactive",
+			"connection_status", connStatus,
+			"err", err,
+		)
 		return false, unavailable
 	}
 	adapter, err := s.connections.GetAdapter(conn)
 	if err != nil {
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"product_id", mapping.LocalProductID,
+			"connection_id", mapping.ConnectionID,
+			"kind", kind,
+			"reason", "adapter_init_failed",
+			"err", err,
+		)
 		return false, unavailable
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	product, err := adapter.GetProduct(ctx, mapping.UpstreamProductID)
-	if err != nil || product == nil || !product.IsActive || product.ID != mapping.UpstreamProductID ||
-		product.EntitlementContractHash != hash || product.EntitlementContract["kind"] != kind {
+	if err != nil || product == nil {
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"product_id", mapping.LocalProductID,
+			"upstream_product_id", mapping.UpstreamProductID,
+			"connection_id", mapping.ConnectionID,
+			"kind", kind,
+			"reason", "upstream_fetch_failed",
+			"err", err,
+		)
+		return false, unavailable
+	}
+	if !product.IsActive {
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"product_id", mapping.LocalProductID,
+			"upstream_product_id", mapping.UpstreamProductID,
+			"connection_id", mapping.ConnectionID,
+			"kind", kind,
+			"reason", "upstream_inactive",
+		)
+		return false, unavailable
+	}
+	if product.ID != mapping.UpstreamProductID {
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"product_id", mapping.LocalProductID,
+			"upstream_product_id", mapping.UpstreamProductID,
+			"returned_upstream_product_id", product.ID,
+			"kind", kind,
+			"reason", "upstream_product_id_mismatch",
+		)
+		return false, unavailable
+	}
+	if product.EntitlementContractHash != hash {
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"product_id", mapping.LocalProductID,
+			"upstream_product_id", mapping.UpstreamProductID,
+			"kind", kind,
+			"reason", "contract_hash_mismatch",
+			"expected_hash", hash,
+			"upstream_hash", product.EntitlementContractHash,
+		)
+		return false, unavailable
+	}
+	if product.EntitlementContract["kind"] != kind {
+		logger.Warnw("fulfillment_checkout_rejected",
+			"sku_id", localSKUID,
+			"product_id", mapping.LocalProductID,
+			"upstream_product_id", mapping.UpstreamProductID,
+			"kind", kind,
+			"upstream_kind", product.EntitlementContract["kind"],
+			"reason", "contract_kind_mismatch",
+		)
 		return false, unavailable
 	}
 	for _, row := range product.SKUs {
@@ -321,6 +424,15 @@ func (s *Service) CheckFulfillmentCheckout(localSKUID uint, kind, hash string) (
 		var terms fulfillmentterms.Terms
 		raw, err := json.Marshal(product.EntitlementContract["subscription_contract"])
 		if err != nil || json.Unmarshal(raw, &terms) != nil {
+			logger.Warnw("fulfillment_checkout_rejected",
+				"sku_id", localSKUID,
+				"product_id", mapping.LocalProductID,
+				"upstream_product_id", mapping.UpstreamProductID,
+				"upstream_sku_id", sku.UpstreamSKUID,
+				"kind", kind,
+				"reason", "subscription_contract_decode_failed",
+				"err", err,
+			)
 			return false, unavailable
 		}
 		switch terms.Route {
@@ -338,6 +450,17 @@ func (s *Service) CheckFulfillmentCheckout(localSKUID uint, kind, hash string) (
 			}
 		case "policy_routed":
 			if product.OrderAuthorizationRequired == nil {
+				logger.Warnw("fulfillment_checkout_rejected",
+					"sku_id", localSKUID,
+					"product_id", mapping.LocalProductID,
+					"upstream_product_id", mapping.UpstreamProductID,
+					"upstream_sku_id", sku.UpstreamSKUID,
+					"kind", kind,
+					"platform", terms.Platform,
+					"route", terms.Route,
+					"plan", terms.Plan,
+					"reason", "policy_routed_auth_flag_missing",
+				)
 				return false, unavailable
 			}
 			if !*product.OrderAuthorizationRequired {
@@ -345,16 +468,83 @@ func (s *Service) CheckFulfillmentCheckout(localSKUID uint, kind, hash string) (
 			}
 		case "web_card":
 		default:
+			logger.Warnw("fulfillment_checkout_rejected",
+				"sku_id", localSKUID,
+				"product_id", mapping.LocalProductID,
+				"upstream_product_id", mapping.UpstreamProductID,
+				"upstream_sku_id", sku.UpstreamSKUID,
+				"kind", kind,
+				"platform", terms.Platform,
+				"route", terms.Route,
+				"plan", terms.Plan,
+				"reason", "route_unsupported",
+			)
 			return false, unavailable
 		}
 		auth, ok := adapter.(interface{ SubscriptionCredentialURL() (string, error) })
-		if !ok || !s.orderAuthorizationEnabled || !terms.SupportsAuthorization() {
+		if !ok {
+			logger.Warnw("fulfillment_checkout_rejected",
+				"sku_id", localSKUID,
+				"product_id", mapping.LocalProductID,
+				"upstream_product_id", mapping.UpstreamProductID,
+				"connection_id", mapping.ConnectionID,
+				"kind", kind,
+				"reason", "adapter_authorization_unsupported",
+			)
+			return false, unavailable
+		}
+		if !s.orderAuthorizationEnabled {
+			logger.Warnw("fulfillment_checkout_rejected",
+				"sku_id", localSKUID,
+				"product_id", mapping.LocalProductID,
+				"upstream_product_id", mapping.UpstreamProductID,
+				"upstream_sku_id", sku.UpstreamSKUID,
+				"kind", kind,
+				"platform", terms.Platform,
+				"route", terms.Route,
+				"plan", terms.Plan,
+				"reason", "order_auth_disabled",
+			)
+			return false, unavailable
+		}
+		if !terms.SupportsAuthorization() {
+			logger.Warnw("fulfillment_checkout_rejected",
+				"sku_id", localSKUID,
+				"product_id", mapping.LocalProductID,
+				"upstream_product_id", mapping.UpstreamProductID,
+				"upstream_sku_id", sku.UpstreamSKUID,
+				"kind", kind,
+				"platform", terms.Platform,
+				"route", terms.Route,
+				"plan", terms.Plan,
+				"period", terms.Period,
+				"renewal_policy", terms.RenewalPolicy,
+				"currency", terms.Currency,
+				"reason", "terms_unsupported",
+			)
 			return false, unavailable
 		}
 		if _, err := auth.SubscriptionCredentialURL(); err != nil {
+			logger.Warnw("fulfillment_checkout_rejected",
+				"sku_id", localSKUID,
+				"product_id", mapping.LocalProductID,
+				"upstream_product_id", mapping.UpstreamProductID,
+				"connection_id", mapping.ConnectionID,
+				"kind", kind,
+				"reason", "subscription_credential_url_invalid",
+				"err", err,
+			)
 			return false, unavailable
 		}
 		return true, nil
 	}
+	logger.Warnw("fulfillment_checkout_rejected",
+		"sku_id", localSKUID,
+		"product_id", mapping.LocalProductID,
+		"upstream_product_id", mapping.UpstreamProductID,
+		"upstream_sku_id", sku.UpstreamSKUID,
+		"kind", kind,
+		"reason", "upstream_sku_unavailable_or_out_of_stock",
+	)
 	return false, mappingcontract.ErrUpstreamStockInsufficient
 }

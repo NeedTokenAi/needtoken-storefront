@@ -26,8 +26,11 @@ is_high_risk_path() {
       return 0
       ;;
     # NeedToken 二开保护区
-    internal/constants/constants.go | internal/app/bootstrap.go | internal/app/paid_fulfillment_service.go | internal/app/radar_notify_service.go | \
-      internal/shared/fulfillmentterms/* | \
+    internal/constants/constants.go | internal/app/bootstrap.go | internal/app/paid_fulfillment_service.go | internal/app/queue_fallback_service.go | internal/app/radar_notify_service.go | \
+      internal/shared/fulfillmentterms/* | internal/shared/asyncfallback/* | \
+      internal/modules/procurement/application/* | internal/modules/procurement/contract/* | \
+      internal/modules/procurement/infrastructure/paymentguard/* | internal/modules/procurement/infrastructure/queueadapter/enqueuer.go | \
+      internal/modules/notification/infrastructure/asyncqueue/dispatch.go | \
       frontend/user/src/composables/usePayment.ts | \
       frontend/user/src/i18n/locales/en-US.json | \
       frontend/user/src/i18n/locales/zh-CN.json | \

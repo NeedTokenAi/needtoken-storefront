@@ -3,6 +3,7 @@ package gormstore
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/persistence/gormutil"
@@ -397,4 +398,20 @@ func (s *Store) HasSuccessfulRechargeBefore(userID, excludeRechargeID uint) (boo
 		return false, err
 	}
 	return count > 0, nil
+}
+
+// ListExpiredPendingRechargePaymentIDs 分批扫描超过支付有效期的待支付钱包充值支付单 ID（用于无队列模式定时补偿）。
+func (s *Store) ListExpiredPendingRechargePaymentIDs(cutoff time.Time, limit int) ([]uint, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var paymentIDs []uint
+	err := s.db.Model(&walletdomain.RechargeOrder{}).
+		Select("payment_id").
+		Where("deleted_at IS NULL AND status = ? AND payment_id > 0 AND created_at <= ?",
+			constants.WalletRechargeStatusPending, cutoff).
+		Order("created_at ASC, id ASC").
+		Limit(limit).
+		Pluck("payment_id", &paymentIDs).Error
+	return paymentIDs, err
 }

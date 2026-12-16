@@ -322,7 +322,10 @@ func respondGuestOrderPreviewError(c *gin.Context, err error) {
 }
 
 func respondUserOrderCreateError(c *gin.Context, err error) {
-	respondWithMappedError(c, err, append(orderRiskControlErrorRules, userOrderCommonErrorRules...), response.CodeInternal, "error.order_create_failed")
+	rules := append([]mappedError{}, orderRiskControlErrorRules...)
+	rules = append(rules, userOrderCommonErrorRules...)
+	rules = append(rules, userOrderCreateExtraErrorRules...)
+	respondWithMappedError(c, err, rules, response.CodeInternal, "error.order_create_failed")
 }
 
 func respondGuestOrderCreateError(c *gin.Context, err error) {
@@ -340,6 +343,10 @@ var orderRiskControlErrorRules = []mappedError{
 	{target: ErrRiskProductQuantityLimit, code: response.CodeBadRequest, key: "error.risk_product_quantity_limit"},
 	{target: ErrRiskPendingProductLimit, code: response.CodeTooManyRequests, key: "error.risk_pending_product_quantity_limit"},
 	{target: ErrRiskOrderRateLimited, code: response.CodeTooManyRequests, key: "error.risk_order_rate_limited"},
+}
+
+var userOrderCreateExtraErrorRules = []mappedError{
+	{target: ErrQueueUnavailable, code: response.CodeInternal, key: "error.queue_unavailable"},
 }
 
 var guestOrderCreateExtraErrorRules = []mappedError{
@@ -393,9 +400,7 @@ var userOrderCommonErrorRules = []mappedError{
 	{target: manualform.ErrOptionInvalid, code: response.CodeBadRequest, key: "error.manual_form_option_invalid"},
 }
 
-var userOrderPreviewExtraErrorRules = []mappedError{
-	{target: ErrQueueUnavailable, code: response.CodeInternal, key: "error.queue_unavailable"},
-}
+var userOrderPreviewExtraErrorRules = []mappedError{}
 
 var guestOrderCommonErrorRules = []mappedError{
 	{target: ErrProductSKURequired, code: response.CodeBadRequest, key: "error.order_item_invalid"},

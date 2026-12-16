@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -44,7 +45,16 @@ func (s *Service) RetryManual(id uint) error {
 	)
 
 	if s.queue != nil {
-		return s.queue.EnqueueSubmit(procOrder.ID, 0)
+		err := s.queue.EnqueueSubmit(procOrder.ID, 0)
+		if err == nil || !errors.Is(err, procurementcontract.ErrQueueDisabled) {
+			return err
+		}
+	}
+	if s.enableAsyncSubmitFallback && s.fallbackSubmitRunner != nil {
+		procID := procOrder.ID
+		s.fallbackSubmitRunner.Submit(fmt.Sprintf("procurement_manual_retry:%d", procID), func(_ context.Context) error {
+			return s.SubmitToUpstream(procID)
+		})
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package paidfulfillment_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	orderstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
 	paymentapp "github.com/dujiao-next/internal/modules/payment/application"
+	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 	paymentstore "github.com/dujiao-next/internal/modules/payment/infrastructure/gormstore"
 	"github.com/dujiao-next/internal/shared/jsonmap"
@@ -98,7 +100,16 @@ func fixture(t *testing.T) (*gorm.DB, *paymentstore.Store, *paymentapp.PaymentSe
 	if err := db.Create(order).Error; err != nil {
 		t.Fatal(err)
 	}
-	payment := &paymentdomain.Payment{OrderID: order.ID, Status: constants.PaymentStatusPending, Amount: amount, Currency: "USD"}
+	payment := &paymentdomain.Payment{
+		OrderID:      order.ID,
+		ProviderType: constants.PaymentProviderMoinCash,
+		Status:       constants.PaymentStatusPending,
+		Amount:       amount,
+		Currency:     "USD",
+		ProviderPayload: jsonmap.JSON{
+			paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+		},
+	}
 	if err := db.Create(payment).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -294,5 +305,186 @@ func TestOutboxMigrationUpgradeTwicePreservesPaidOrderAndEvents(t *testing.T) {
 	db.Model(&paymentdomain.PaidFulfillmentEvent{}).Count(&count)
 	if count != 1 {
 		t.Fatalf("repeated migration/backfill duplicated event: %d", count)
+	}
+}
+
+type recordingConfirmer struct {
+	calls int
+}
+
+func (c *recordingConfirmer) ConfirmPaidOrder(context.Context, uint) error {
+	c.calls++
+	return nil
+}
+
+type funcAutoFulfiller struct {
+	fn func(orderID uint) error
+}
+
+func (f funcAutoFulfiller) AutoFulfill(orderID uint) error {
+	return f.fn(orderID)
+}
+
+func TestSandboxAndUnknownPaymentsBlockedInPaidFulfillmentOutbox(t *testing.T) {
+	for _, env := range []string{"sandbox", "unknown"} {
+		t.Run(env, func(t *testing.T) {
+			db, payments, service, order, payment := fixture(t)
+			payload := jsonmap.JSON{}
+			if env == "sandbox" {
+				payload[paymentcontract.GatewayPayloadPaymentEnvironment] = "sandbox"
+			}
+			if err := db.Model(payment).Update("provider_payload", payload).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := pay(service, payment); err != nil {
+				t.Fatal(err)
+			}
+			confirmer := &recordingConfirmer{}
+			upstream := &creator{}
+			if err := paidfulfillment.New(payments, upstream, confirmer).RecoverPaidFulfillment(); err != nil {
+				t.Fatalf("RecoverPaidFulfillment: %v", err)
+			}
+			if confirmer.calls != 0 {
+				t.Fatalf("expected sandbox/unknown payment to skip ConfirmPaidOrder, got %d calls", confirmer.calls)
+			}
+			// CreateForOrder is invoked only so local procurement_orders records a terminal rejected audit row.
+			if upstream.calls != 1 {
+				t.Fatalf("expected local audit record creation once, got %d", upstream.calls)
+			}
+			var event paymentdomain.PaidFulfillmentEvent
+			if err := db.First(&event, "order_id = ?", order.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if event.CompletedAt == nil {
+				t.Fatal("sandbox blocked outbox event must complete instead of retrying indefinitely")
+			}
+		})
+	}
+}
+
+func TestPaidFulfillmentRecoversPendingAutoFulfillOrdersAndCallbackDispatchesAsync(t *testing.T) {
+	db, payments, _, _, _ := fixture(t)
+	orders := orderstore.New(db, "outbox-test-credential-secret")
+
+	now := time.Now()
+	amount := money.FromDecimal(decimal.NewFromInt(20))
+
+	// 1) Local auto order paid but missing fulfillment (simulates restart before async fulfill ran)
+	autoOrder := &orderdomain.Order{
+		OrderNo:        "auto-recover-1",
+		Status:         constants.OrderStatusPaid,
+		PaidAt:         &now,
+		Currency:       "USD",
+		TotalAmount:    amount,
+		OriginalAmount: amount,
+		Items: []orderdomain.OrderItem{{
+			ProductID:       2,
+			SKUID:           2,
+			Quantity:        1,
+			TitleJSON:       jsonmap.JSON{"en-US": "Card Secret"},
+			FulfillmentType: constants.FulfillmentTypeAuto,
+			TotalPrice:      amount,
+			UnitPrice:       amount,
+		}},
+	}
+	if err := db.Create(autoOrder).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 2) Already fulfilled auto order must NOT be re-scanned
+	fulfilledOrder := &orderdomain.Order{
+		OrderNo:        "auto-recover-done",
+		Status:         constants.OrderStatusPaid,
+		PaidAt:         &now,
+		Currency:       "USD",
+		TotalAmount:    amount,
+		OriginalAmount: amount,
+		Items: []orderdomain.OrderItem{{
+			ProductID:       2,
+			SKUID:           2,
+			Quantity:        1,
+			TitleJSON:       jsonmap.JSON{"en-US": "Card Secret"},
+			FulfillmentType: constants.FulfillmentTypeAuto,
+			TotalPrice:      amount,
+			UnitPrice:       amount,
+		}},
+	}
+	if err := db.Create(fulfilledOrder).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&fulfillmentdomain.Fulfillment{
+		OrderID: fulfilledOrder.ID,
+		Type:    constants.FulfillmentTypeAuto,
+		Status:  constants.FulfillmentStatusDelivered,
+		Payload: "CODE-ALREADY-DELIVERED",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var recovered []uint
+	svc := paidfulfillment.New(payments, &creator{}).WithAutoFulfillFallback(orders, funcAutoFulfiller{
+		fn: func(orderID uint) error {
+			recovered = append(recovered, orderID)
+			return nil
+		},
+	})
+	if err := svc.RecoverPaidFulfillment(); err != nil {
+		t.Fatalf("RecoverPaidFulfillment: %v", err)
+	}
+	if len(recovered) != 1 || recovered[0] != autoOrder.ID {
+		t.Fatalf("recovered auto order IDs = %v, want [%d]", recovered, autoOrder.ID)
+	}
+
+	// 3) Queue-disabled payment callback triggers async local auto-fulfill without blocking webhook.
+	pendingAuto := &orderdomain.Order{
+		OrderNo:        "auto-callback-1",
+		Status:         constants.OrderStatusPendingPayment,
+		Currency:       "USD",
+		TotalAmount:    amount,
+		OriginalAmount: amount,
+		Items: []orderdomain.OrderItem{{
+			ProductID:       3,
+			SKUID:           3,
+			Quantity:        1,
+			TitleJSON:       jsonmap.JSON{"en-US": "Card Secret Async"},
+			FulfillmentType: constants.FulfillmentTypeAuto,
+			TotalPrice:      amount,
+			UnitPrice:       amount,
+		}},
+	}
+	if err := db.Create(pendingAuto).Error; err != nil {
+		t.Fatal(err)
+	}
+	autoPay := &paymentdomain.Payment{
+		OrderID:      pendingAuto.ID,
+		ProviderType: constants.PaymentProviderMoinCash,
+		Status:       constants.PaymentStatusPending,
+		Amount:       amount,
+		Currency:     "USD",
+		ProviderPayload: jsonmap.JSON{
+			paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+		},
+	}
+	if err := db.Create(autoPay).Error; err != nil {
+		t.Fatal(err)
+	}
+	fulfilledCh := make(chan uint, 1)
+	paySvc := paymentapp.NewPaymentService(paymentapp.PaymentServiceOptions{
+		OrderStore:   orders,
+		PaymentStore: payments,
+		AutoFulfill: func(orderID uint) error {
+			fulfilledCh <- orderID
+			return nil
+		},
+	})
+	if err := pay(paySvc, autoPay); err != nil {
+		t.Fatalf("HandleCallback: %v", err)
+	}
+	select {
+	case gotID := <-fulfilledCh:
+		if gotID != pendingAuto.ID {
+			t.Fatalf("auto-fulfilled order_id = %d, want %d", gotID, pendingAuto.ID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queue-disabled payment callback did not trigger async local auto fulfillment")
 	}
 }

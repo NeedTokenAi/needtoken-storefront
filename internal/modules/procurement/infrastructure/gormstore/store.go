@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
@@ -131,6 +132,39 @@ func (s *Store) ListByConnectionAndTimeRange(connectionID uint, start, end time.
 		return nil, err
 	}
 	return orders, nil
+}
+
+// ListRetryableOrderIDs 分批扫描待提交或已到退避重试时间的采购单 ID。
+// 严格排除 rejected 终态以及已被沙箱守卫阻断（sandbox_payment_upstream_blocked）的记录。
+func (s *Store) ListRetryableOrderIDs(now time.Time, limit int) ([]uint, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var ids []uint
+	err := s.active().Model(&procurementdomain.Order{}).
+		Select("id").
+		Where("(status = ? OR (status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?)))",
+			constants.ProcurementStatusPending, constants.ProcurementStatusFailed, now).
+		Where("(error_message IS NULL OR error_message NOT LIKE ?)", "sandbox_payment_upstream_blocked%").
+		Order("id ASC").
+		Limit(limit).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
+// ListAcceptedOrderIDs 分批扫描处于 accepted 状态、需兜底轮询上游交付状态的采购单 ID。
+func (s *Store) ListAcceptedOrderIDs(limit int) ([]uint, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var ids []uint
+	err := s.active().Model(&procurementdomain.Order{}).
+		Select("id").
+		Where("status = ?", constants.ProcurementStatusAccepted).
+		Order("updated_at ASC, id ASC").
+		Limit(limit).
+		Pluck("id", &ids).Error
+	return ids, err
 }
 
 func (s *Store) active() *gorm.DB {

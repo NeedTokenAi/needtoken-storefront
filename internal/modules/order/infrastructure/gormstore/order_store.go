@@ -931,3 +931,38 @@ func (r *Store) GetByIDForUpdateWithChildren(id uint) (*orderdomain.Order, error
 	}
 	return &order, nil
 }
+
+// ListExpiredPendingParentOrderIDs 分批扫描已过期且仍为待支付的父订单 ID（仅用于无队列模式定时补偿）。
+func (r *Store) ListExpiredPendingParentOrderIDs(now time.Time, limit int) ([]uint, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var ids []uint
+	err := r.db.Model(&orderdomain.Order{}).
+		Select("id").
+		Where("deleted_at IS NULL AND parent_id IS NULL AND status = ? AND expires_at IS NOT NULL AND expires_at <= ?",
+			constants.OrderStatusPendingPayment, now).
+		Order("expires_at ASC, id ASC").
+		Limit(limit).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
+// ListPendingAutoFulfillOrderIDs 分批扫描已支付但尚未生成交付记录的本地 auto 叶子订单 ID（单订单或子订单）。
+func (r *Store) ListPendingAutoFulfillOrderIDs(limit int) ([]uint, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var ids []uint
+	err := r.db.Table("orders").
+		Select("orders.id").
+		Where("orders.deleted_at IS NULL AND orders.status = ? AND orders.paid_at IS NOT NULL", constants.OrderStatusPaid).
+		Where("NOT EXISTS (SELECT 1 FROM orders c WHERE c.parent_id = orders.id AND c.deleted_at IS NULL)").
+		Where("EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = orders.id AND i.deleted_at IS NULL AND i.fulfillment_type = ?)", constants.FulfillmentTypeAuto).
+		Where("NOT EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = orders.id AND i.deleted_at IS NULL AND i.fulfillment_type <> ?)", constants.FulfillmentTypeAuto).
+		Where("NOT EXISTS (SELECT 1 FROM fulfillments f WHERE f.order_id = orders.id AND f.deleted_at IS NULL)").
+		Order("orders.id ASC").
+		Limit(limit).
+		Scan(&ids).Error
+	return ids, err
+}

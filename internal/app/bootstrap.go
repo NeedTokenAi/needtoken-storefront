@@ -8,6 +8,8 @@ import (
 	"github.com/dujiao-next/internal/app/jobs"
 	jobconsumer "github.com/dujiao-next/internal/app/jobs/consumer"
 	"github.com/dujiao-next/internal/config"
+	fulfillmentapp "github.com/dujiao-next/internal/modules/fulfillment/application"
+	orderapp "github.com/dujiao-next/internal/modules/order/application"
 	"github.com/dujiao-next/internal/workflows/paidfulfillment"
 )
 
@@ -50,7 +52,14 @@ func BuildRunner(cfg *config.Config, mode string) (*Runner, error) {
 		return nil, errors.New("no services initialized (check mode and config)")
 	}
 
-	services = append(services, &paidFulfillmentService{payments: paidfulfillment.New(dependencies.PaymentStore, dependencies.ProcurementOrderService, dependencies.PaymentService)})
+	paidRecovery := paidfulfillment.New(dependencies.PaymentStore, dependencies.ProcurementOrderService, dependencies.PaymentService)
+	if autoScanner, ok := dependencies.OrderStore.(paidfulfillment.AutoFulfillOrderScanner); ok && dependencies.FulfillmentService != nil {
+		paidRecovery.WithAutoFulfillFallback(autoScanner, autoFulfillRecoverer{fulfillments: dependencies.FulfillmentService})
+	}
+	services = append(services, &paidFulfillmentService{payments: paidRecovery})
+	if !cfg.Queue.Enabled {
+		services = append(services, newQueueFallbackService(dependencies))
+	}
 	if dependencies.WalletService != nil {
 		services = append(services, &unifiedWalletRecoveryService{wallets: dependencies.WalletService})
 	}
@@ -58,6 +67,25 @@ func BuildRunner(cfg *config.Config, mode string) (*Runner, error) {
 		services = append(services, &radarNotifyService{poller: dependencies.RadarSubscriptionService})
 	}
 	return NewRunner(services...), nil
+}
+
+type autoFulfillRecoverer struct {
+	fulfillments *fulfillmentapp.Service
+}
+
+func (a autoFulfillRecoverer) AutoFulfill(orderID uint) error {
+	if a.fulfillments == nil || orderID == 0 {
+		return nil
+	}
+	_, err := a.fulfillments.CreateAuto(orderID)
+	if err == nil ||
+		errors.Is(err, fulfillmentapp.ErrFulfillmentExists) ||
+		errors.Is(err, fulfillmentapp.ErrFulfillmentNotAuto) ||
+		errors.Is(err, orderapp.ErrOrderStatusInvalid) ||
+		errors.Is(err, orderapp.ErrOrderNotFound) {
+		return nil
+	}
+	return err
 }
 
 // Run 应用启动入口

@@ -2,6 +2,7 @@ package application
 
 import (
 	"errors"
+	"time"
 
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/logger"
@@ -20,6 +21,7 @@ import (
 	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
 	walletapp "github.com/dujiao-next/internal/modules/wallet/application"
 	walletcontract "github.com/dujiao-next/internal/modules/wallet/contract"
+	"github.com/dujiao-next/internal/shared/asyncfallback"
 
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
@@ -80,6 +82,8 @@ type PaymentService struct {
 	memberLevelSvc          MemberLevelProgressor
 	paymentProviderRegistry paymentcontract.GatewayRegistry
 	resellerAccounting      resellerAccountingTransactions
+	autoFulfill             func(orderID uint) error
+	autoFulfillRunner       *asyncfallback.Runner
 }
 
 type MemberLevelProgressor interface {
@@ -142,6 +146,7 @@ type PaymentServiceOptions struct {
 	ResellerAccounting      resellerAccountingTransactions
 	CheckoutReservations    paymentcontract.CheckoutReservationGate
 	PlanEligibility         mappingcontract.PlanCheckoutChecker
+	AutoFulfill             func(orderID uint) error
 }
 
 // NewPaymentService 创建支付服务
@@ -167,6 +172,21 @@ func NewPaymentService(opts PaymentServiceOptions) *PaymentService {
 		notificationSvc:         opts.NotificationService,
 		paymentProviderRegistry: opts.PaymentProviderRegistry,
 		resellerAccounting:      opts.ResellerAccounting,
+		autoFulfill:             opts.AutoFulfill,
+		autoFulfillRunner: asyncfallback.New(asyncfallback.Options{
+			MaxConcurrency: 6,
+			QueueSize:      128,
+			Timeout:        30 * time.Second,
+			OnError: func(name string, err error) {
+				logger.Warnw("payment_auto_fulfill_fallback_failed", "task", name, "error", err)
+			},
+			OnPanic: func(name string, recovered any, stack []byte) {
+				logger.Errorw("payment_auto_fulfill_fallback_panic", "task", name, "panic", recovered, "stack", string(stack))
+			},
+			OnDrop: func(name string) {
+				logger.Warnw("payment_auto_fulfill_fallback_dropped", "task", name)
+			},
+		}),
 	}
 	if opts.WalletService != nil {
 		opts.WalletService.SetUnifiedDebitOrderReconciler(svc)
