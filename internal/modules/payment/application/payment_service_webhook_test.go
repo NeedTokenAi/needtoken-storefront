@@ -2,8 +2,12 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -294,5 +298,192 @@ func TestHandleMoinCashWebhook_EndToEndSecurityAndLogs(t *testing.T) {
 	// 第六条为 verified，且关联到真实 order_no 与 payment_id
 	if logs[5].VerifyStatus != paymentdomain.WebhookVerifyStatusVerified || logs[5].HTTPStatus != http.StatusOK || logs[5].PaymentID != payment.ID || logs[5].OrderNo != "NT_WH_001" {
 		t.Fatalf("log[5] unexpected: %+v", logs[5])
+	}
+}
+
+func TestMoinCashExchangeRateEndToEndWebhookAndCapture(t *testing.T) {
+	const (
+		apiKey        = "ck_test_moincash_fx_e2e_key_001"
+		webhookSecret = "whsec_moincash_fx_e2e_secret_1234"
+		publicToken   = "11223344556677889900aabbccddeeff"
+	)
+
+	var lastCreateReq map[string]any
+	sessionCounter := 0
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/cash/v1/merchant/checkout/sessions" {
+			sessionCounter++
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &lastCreateReq)
+			sessID := fmt.Sprintf("sess-fx-e2e-%d", sessionCounter)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":           true,
+				"mode":         "unified",
+				"sessionId":    sessID,
+				"publicToken":  publicToken,
+				"uiMode":       "embedded",
+				"checkoutPath": "/checkout/l/" + publicToken,
+				"session": map[string]any{
+					"id":          sessID,
+					"environment": "sandbox",
+					"status":      "active",
+					"currency":    lastCreateReq["currency"],
+					"amount":      lastCreateReq["amount"],
+				},
+			})
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/cash/v1/merchant/checkout/sessions/") {
+			sessID := strings.TrimPrefix(r.URL.Path, "/cash/v1/merchant/checkout/sessions/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"mode":      "unified",
+					"sessionId": sessID,
+					"session": map[string]any{
+						"id":          sessID,
+						"environment": "sandbox",
+						"status":      "completed",
+						"currency":    "USD",
+						"amount":      "4.66",
+						"paidAmount":  "4.660000000000000000",
+						"paidCount":   1,
+						"completedAt": time.Now().UTC().Format(time.RFC3339),
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mockServer.Close()
+
+	svc, db := setupPaymentServiceWalletTest(t)
+
+	channel := &paymentdomain.PaymentChannel{
+		Name:            "MoinCash Sandbox Card FX",
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "card",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		IsActive:        true,
+		ConfigJSON: jsonmap.JSON{
+			"api_url":             mockServer.URL,
+			"checkout_base_url":   "https://checkout.moin.cash",
+			"api_key":             apiKey,
+			"webhook_secret":      webhookSecret,
+			"payment_environment": "sandbox",
+			"allowed_currencies":  "USD,EUR,USDC,USDT",
+			"target_currency":     "USD",
+			"exchange_rate":       "0.14",
+			"amount_precision":    2,
+			"ui_mode":             "embedded",
+		},
+	}
+	if err := db.Create(channel).Error; err != nil {
+		t.Fatalf("create moincash fx channel: %v", err)
+	}
+
+	// 场景 1：33.28 CNY 订单 -> 换汇 4.66 USD 建单 -> Webhook 跨币种 quote + 18 位小数对账并精确覆盖 33.28 CNY 订单
+	order1 := &orderdomain.Order{
+		OrderNo:          "NT_FX_WH_001",
+		Status:           constants.OrderStatusPendingPayment,
+		Currency:         "CNY",
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("33.28")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("33.28")),
+	}
+	if err := db.Create(order1).Error; err != nil {
+		t.Fatalf("create order1: %v", err)
+	}
+
+	created1, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:   order1.ID,
+		ChannelID: channel.ID,
+		Context:   context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("CreatePayment(order1) failed: %v", err)
+	}
+	if lastCreateReq["amount"] != "4.66" || lastCreateReq["currency"] != "USD" {
+		t.Fatalf("moincash create request = (%v %v), want (4.66 USD)", lastCreateReq["amount"], lastCreateReq["currency"])
+	}
+	if created1.Payment == nil || created1.Payment.Currency != "USD" || !created1.Payment.Amount.Decimal.Equal(decimal.RequireFromString("4.66")) {
+		t.Fatalf("payment after conversion = (%s %s), want (4.66 USD)", created1.Payment.Amount.String(), created1.Payment.Currency)
+	}
+	if created1.Payment.ProviderPayload["exchange_rate"] != "0.14" ||
+		created1.Payment.ProviderPayload["original_amount"] != "33.28" ||
+		created1.Payment.ProviderPayload["original_currency"] != "CNY" {
+		t.Fatalf("missing fx audit payload fields: %+v", created1.Payment.ProviderPayload)
+	}
+	if covered := paymentCoveredOrderAmount(created1.Payment, decimal.RequireFromString("4.660000000000000000")); !covered.Equal(decimal.RequireFromString("33.28")) {
+		t.Fatalf("paymentCoveredOrderAmount = %s, want 33.28", covered.String())
+	}
+
+	nowTS := time.Now().UTC().Unix()
+	whBody := []byte(fmt.Sprintf(
+		`{"id":"evt-fx-1","type":"sandbox.acquiring.order.paid","createdAt":"%s","dataVersion":1,"data":{"environment":"sandbox","orderId":"att-fx-1","paymentRequestId":"%s","amount":"4.660000000000000000","receivedAmount":"4.660000000000000000","currency":"USDT","paymentMethod":"usdt-trc20","quote":{"pricingCurrency":"USD","pricingAmount":"4.66","payCurrency":"USDT","payAmount":"4.66","rate":"1","source":"peg"},"metadata":{"order_no":"%s","gateway_order_no":"%s"}}}`,
+		time.Now().UTC().Format(time.RFC3339),
+		created1.Payment.ProviderRef,
+		order1.OrderNo,
+		created1.Payment.GatewayOrderNo,
+	))
+	paid1, _, err := svc.HandleMoinCashWebhook(WebhookCallbackInput{
+		ChannelID: channel.ID,
+		Headers: map[string]string{
+			"X-Cash-Signature": moincashadapter.SignWebhookHeader(webhookSecret, nowTS, whBody),
+		},
+		Body:    whBody,
+		Context: context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("HandleMoinCashWebhook(order1) failed: %v", err)
+	}
+	if paid1.Status != constants.PaymentStatusSuccess || paid1.ExceptionCode != "" {
+		t.Fatalf("paid1 unexpected: status=%s exception=%s", paid1.Status, paid1.ExceptionCode)
+	}
+	var reloaded1 orderdomain.Order
+	if err := db.First(&reloaded1, order1.ID).Error; err != nil {
+		t.Fatalf("reload order1: %v", err)
+	}
+	if reloaded1.Status != constants.OrderStatusPaid || reloaded1.PaidAt == nil {
+		t.Fatalf("order1 not paid after fx webhook: status=%s paid_at=%v", reloaded1.Status, reloaded1.PaidAt)
+	}
+
+	// 场景 2：33.28 CNY 订单 -> 换汇 4.66 USD 建单 -> 主动 CapturePayment (QueryPayment 返回 18 位小数 paidAmount) 精确对账入账
+	order2 := &orderdomain.Order{
+		OrderNo:          "NT_FX_CAP_002",
+		Status:           constants.OrderStatusPendingPayment,
+		Currency:         "CNY",
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("33.28")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("33.28")),
+	}
+	if err := db.Create(order2).Error; err != nil {
+		t.Fatalf("create order2: %v", err)
+	}
+	created2, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:   order2.ID,
+		ChannelID: channel.ID,
+		Context:   context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("CreatePayment(order2) failed: %v", err)
+	}
+	captured2, err := svc.CapturePayment(CapturePaymentInput{
+		PaymentID: created2.Payment.ID,
+		Context:   context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("CapturePayment(order2) failed: %v", err)
+	}
+	if captured2.Status != constants.PaymentStatusSuccess || captured2.ExceptionCode != "" {
+		t.Fatalf("captured2 unexpected: status=%s exception=%s", captured2.Status, captured2.ExceptionCode)
+	}
+	var reloaded2 orderdomain.Order
+	if err := db.First(&reloaded2, order2.ID).Error; err != nil {
+		t.Fatalf("reload order2: %v", err)
+	}
+	if reloaded2.Status != constants.OrderStatusPaid || reloaded2.PaidAt == nil {
+		t.Fatalf("order2 not paid after fx capture: status=%s paid_at=%v", reloaded2.Status, reloaded2.PaidAt)
 	}
 }

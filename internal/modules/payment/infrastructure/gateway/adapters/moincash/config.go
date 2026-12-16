@@ -9,7 +9,10 @@ import (
 
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
+	gatewaycommon "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/common"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -21,6 +24,7 @@ const (
 
 // Config 表示解析后的 moin.cash 渠道运行配置（含内存瞬时解析的密钥，绝不序列化回库或打日志）。
 type Config struct {
+	gatewaycommon.ExchangeRateConfig
 	APIURL              string
 	CheckoutBaseURLRaw  string
 	APIKey              string
@@ -122,14 +126,25 @@ func parseConfig(raw jsonmap.JSON) (*Config, error) {
 	}
 
 	checkoutBaseURL := strings.TrimRight(getStr("checkout_base_url"), "/")
-	if checkoutBaseURL != "" {
-		cu, cuErr := url.Parse(checkoutBaseURL)
-		if cuErr != nil || cu.Host == "" || (cu.Scheme != "https" && cu.Scheme != "http") {
-			return nil, fmt.Errorf("%w: moincash checkout_base_url invalid", paymentcontract.ErrGatewayConfigInvalid)
-		}
+	if checkoutBaseURL != "" && !isValidCheckoutBaseURL(checkoutBaseURL) {
+		return nil, fmt.Errorf("%w: moincash checkout_base_url invalid", paymentcontract.ErrGatewayConfigInvalid)
+	}
+
+	exchangeRateStr, err := parseExchangeRateString(raw["exchange_rate"])
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", paymentcontract.ErrGatewayConfigInvalid, err)
+	}
+	exchangeCfg := gatewaycommon.ExchangeRateConfig{
+		TargetCurrency: getStr("target_currency"),
+		ExchangeRate:   exchangeRateStr,
+	}
+	exchangeCfg.NormalizeExchangeRate()
+	if err := validateExchangeRateConfig(exchangeCfg); err != nil {
+		return nil, fmt.Errorf("%w: %v", paymentcontract.ErrGatewayConfigInvalid, err)
 	}
 
 	return &Config{
+		ExchangeRateConfig:  exchangeCfg,
 		APIURL:              apiURL,
 		CheckoutBaseURLRaw:  checkoutBaseURL,
 		APIKey:              resolvedAPIKey,
@@ -330,4 +345,73 @@ func parsePaymentMethodFilter(raw any) (map[string]any, error) {
 	default:
 		return nil, fmt.Errorf("moincash payment_method_filter must be a JSON object")
 	}
+}
+
+func isValidCheckoutBaseURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme == "https" {
+		return true
+	}
+	if scheme == "http" {
+		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		return host == "localhost" || host == "127.0.0.1" || host == "::1"
+	}
+	return false
+}
+
+func parseExchangeRateString(raw any) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v), nil
+	case json.Number:
+		return strings.TrimSpace(v.String()), nil
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), nil
+	case int:
+		return strconv.Itoa(v), nil
+	case int64:
+		return strconv.FormatInt(v, 10), nil
+	default:
+		return "", fmt.Errorf("moincash exchange_rate must be a decimal string or number")
+	}
+}
+
+func validateExchangeRateConfig(cfg gatewaycommon.ExchangeRateConfig) error {
+	hasTarget := cfg.TargetCurrency != ""
+	hasRate := cfg.ExchangeRate != ""
+	if !hasTarget && !hasRate {
+		return nil
+	}
+	if hasTarget != hasRate {
+		return fmt.Errorf("moincash target_currency and exchange_rate must be configured together")
+	}
+	if !isValidCurrencyCode(cfg.TargetCurrency) {
+		return fmt.Errorf("moincash target_currency %q is invalid", cfg.TargetCurrency)
+	}
+	rate, err := decimal.NewFromString(cfg.ExchangeRate)
+	if err != nil || !rate.IsPositive() {
+		return fmt.Errorf("moincash exchange_rate must be a positive decimal")
+	}
+	return nil
+}
+
+func isValidCurrencyCode(code string) bool {
+	if len(code) < 2 || len(code) > 16 {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		ch := code[i]
+		if (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
 }

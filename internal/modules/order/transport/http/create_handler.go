@@ -323,6 +323,12 @@ func (h *CreateHandler) respondCreateAndPay(c *gin.Context, order *orderdomain.O
 		resp["provider_type"] = result.Payment.ProviderType
 		resp["channel_type"] = result.Payment.ChannelType
 		resp["interaction_mode"] = result.Payment.InteractionMode
+		resp["payable_amount"] = result.Payment.Amount
+		resp["currency"] = result.Payment.Currency
+		resp["fee_amount"] = result.Payment.FeeAmount
+		if result.Payment.FeePolicy != "" {
+			resp["fee_policy"] = result.Payment.FeePolicy
+		}
 		resp["pay_url"] = result.Payment.PayURL
 		resp["qr_code"] = result.Payment.QRCode
 		if info := paymentpresenter.ExtractCryptoWalletInfo(result.Payment.ProviderType, result.Payment.InteractionMode, result.Payment.ProviderPayload); info.HasAny() {

@@ -1794,9 +1794,12 @@ func TestOpsBridgeAcquiringSummaryPaymentsRefreshAndWebhookLogs(t *testing.T) {
 		IsActive:        true,
 		ConfigJSON: jsonmap.JSON{
 			"api_url":               mockMoinCash.URL,
+			"checkout_base_url":     "https://checkout.moin.cash",
 			"api_key":               "ck_test_opsbridge_secret_key",
 			"webhook_secret":        "whsec_opsbridge_secret_value_1234",
 			"payment_environment":   "sandbox",
+			"target_currency":       "USD",
+			"exchange_rate":         "0.14",
 			"allowed_currencies":    "USD,USDT",
 			"amount_precision":      2,
 			"ui_mode":               "hosted",
@@ -1880,10 +1883,13 @@ func TestOpsBridgeAcquiringSummaryPaymentsRefreshAndWebhookLogs(t *testing.T) {
 		t.Fatalf("expected 1 channel, got %d", len(chResp.Data.Channels))
 	}
 	summary := chResp.Data.Channels[0].ConfigSummary
-	for _, key := range []string{"allowed_currencies", "amount_precision", "ui_mode", "cancel_url", "payment_method_filter", "remark"} {
+	for _, key := range []string{"checkout_base_url", "target_currency", "exchange_rate", "allowed_currencies", "amount_precision", "ui_mode", "cancel_url", "payment_method_filter", "remark"} {
 		if strings.TrimSpace(summary[key]) == "" {
 			t.Fatalf("config_summary missing expected safe key %q: %+v", key, summary)
 		}
+	}
+	if summary["checkout_base_url"] != "https://checkout.moin.cash" || summary["target_currency"] != "USD" || summary["exchange_rate"] != "0.14" {
+		t.Fatalf("unexpected fx/base summary values: %+v", summary)
 	}
 
 	// 2. GET /acquiring/payments with filters returns latest_verify_status and sanitized summary

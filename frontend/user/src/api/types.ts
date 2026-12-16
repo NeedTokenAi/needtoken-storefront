@@ -514,6 +514,18 @@ export interface PaymentCreateResult {
     embed_origin?: string
 }
 
+export interface CreateOrderAndPayOrderSummary {
+    order_no?: string
+    currency?: string
+    total_amount?: string
+    [key: string]: any
+}
+
+export interface CreateOrderAndPayResult extends PaymentCreateResult {
+    order?: CreateOrderAndPayOrderSummary
+    payment_error?: string
+}
+
 export interface CaptchaPayload {
     captcha_id?: string
     captcha_code?: string

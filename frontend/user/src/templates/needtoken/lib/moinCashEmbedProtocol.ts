@@ -118,6 +118,79 @@ export interface EmbeddedPaymentCandidate {
   pay_url?: unknown
 }
 
+export interface EmbeddedCheckoutAmountSource {
+  payable_amount?: string | number | null
+  online_pay_amount?: string | number | null
+  currency?: string | null
+  fee_amount?: string | number | null
+  fee_policy?: string | null
+  order?: {
+    total_amount?: string | number | null
+    currency?: string | null
+  } | null
+}
+
+export interface ResolvedEmbeddedCheckoutAmounts {
+  settlementAmountRaw: string
+  settlementCurrency: string
+  orderAmountRaw: string
+  orderCurrency: string
+  isCrossCurrency: boolean
+  amountDisplay: string
+  orderAmountDisplay: string
+}
+
+function readNonEmptyAmount(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  return String(value).trim()
+}
+
+function normalizeCurrencyCode(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  return value.trim().toUpperCase()
+}
+
+/**
+ * 解析嵌入式收银台弹窗与摘要的结算金额和原订单金额。
+ * - 主结算金额优先读取 `payable_amount`（回落 `online_pay_amount` / `order.total_amount`），
+ *   币种优先读取 `currency`（回落 `order.currency` / `fallbackCurrency`）；
+ * - 仅在发生跨币种换汇（例如订单 33.28 CNY 换汇为 4.66 USD）时返回原订单金额用于柔和辅显。
+ */
+export function resolveEmbeddedCheckoutAmounts(
+  source: EmbeddedCheckoutAmountSource | null | undefined,
+  fallbackCurrency: string,
+  formatPrice: (amount: string, currency?: string) => string,
+): ResolvedEmbeddedCheckoutAmounts {
+  const fallbackCur = normalizeCurrencyCode(fallbackCurrency)
+  const orderCurrency = normalizeCurrencyCode(source?.order?.currency) || fallbackCur
+  const settlementCurrency = normalizeCurrencyCode(source?.currency) || orderCurrency
+
+  const payableRaw = readNonEmptyAmount(source?.payable_amount)
+  const onlineRaw = readNonEmptyAmount(source?.online_pay_amount)
+  const orderTotalRaw = readNonEmptyAmount(source?.order?.total_amount)
+
+  const settlementAmountRaw = payableRaw || onlineRaw || orderTotalRaw
+  const orderAmountRaw = onlineRaw || orderTotalRaw
+
+  const isCrossCurrency = Boolean(
+    settlementAmountRaw &&
+    orderAmountRaw &&
+    settlementCurrency &&
+    orderCurrency &&
+    settlementCurrency !== orderCurrency,
+  )
+
+  return {
+    settlementAmountRaw,
+    settlementCurrency,
+    orderAmountRaw,
+    orderCurrency,
+    isCrossCurrency,
+    amountDisplay: settlementAmountRaw ? formatPrice(settlementAmountRaw, settlementCurrency) : '',
+    orderAmountDisplay: isCrossCurrency ? formatPrice(orderAmountRaw, orderCurrency) : '',
+  }
+}
+
 const VALID_COLOR_SCHEMES = new Set<MoinColorScheme>(['light', 'dark', 'auto'])
 const VALID_RADII = new Set<MoinButtonRadius>(['rounded', 'pill', 'square'])
 const VALID_FONTS = new Set<MoinFontFamily>(['system', 'inter', 'noto-sans', 'mono'])

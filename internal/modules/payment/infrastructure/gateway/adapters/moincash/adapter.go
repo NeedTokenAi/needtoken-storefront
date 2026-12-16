@@ -83,9 +83,27 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 		return nil, fmt.Errorf("%w: moincash amount must be positive", paymentcontract.ErrGatewayConfigInvalid)
 	}
 
-	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
-	if currency == "" || !cfg.AllowsCurrency(currency) {
-		return nil, fmt.Errorf("%w: moincash currency %s is not allowed", paymentcontract.ErrGatewayNoMatchingMethods, currency)
+	originalAmount := input.Amount.Decimal.String()
+	originalCurrency := strings.ToUpper(strings.TrimSpace(input.Currency))
+	payAmountDec := input.Amount.Decimal
+	payCurrency := originalCurrency
+	converted := false
+	if cfg.NeedsCurrencyConversion() {
+		convAmount, convCurrency, convErr := cfg.ConvertAmount(originalAmount, originalCurrency, int32(cfg.AmountPrecision))
+		if convErr != nil {
+			return nil, fmt.Errorf("%w: %v", paymentcontract.ErrGatewayConfigInvalid, convErr)
+		}
+		parsedConv, parseErr := decimal.NewFromString(convAmount)
+		if parseErr != nil || !parsedConv.IsPositive() {
+			return nil, fmt.Errorf("%w: moincash converted amount must be positive", paymentcontract.ErrGatewayConfigInvalid)
+		}
+		payAmountDec = parsedConv
+		payCurrency = strings.ToUpper(strings.TrimSpace(convCurrency))
+		converted = true
+	}
+
+	if payCurrency == "" || !cfg.AllowsCurrency(payCurrency) {
+		return nil, fmt.Errorf("%w: moincash currency %s is not allowed", paymentcontract.ErrGatewayNoMatchingMethods, payCurrency)
 	}
 
 	gatewayOrderNo := strings.TrimSpace(input.OrderNo)
@@ -97,7 +115,7 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 		idempotencyKey = fmt.Sprintf("%s:%d", gatewayOrderNo, input.PaymentID)
 	}
 
-	amountStr := input.Amount.Decimal.StringFixed(int32(cfg.AmountPrecision))
+	amountStr := payAmountDec.StringFixed(int32(cfg.AmountPrecision))
 
 	baseReturnURL := gatewaycommon.PickFirstNonEmpty(input.ReturnURL, cfg.ReturnURL)
 	returnQuery := copyStringMap(input.ReturnURLQuery)
@@ -154,7 +172,7 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 
 	reqBodyMap := map[string]any{
 		"amount":            amountStr,
-		"currency":          currency,
+		"currency":          payCurrency,
 		"clientReferenceId": gatewayOrderNo,
 		"uiMode":            cfg.UIMode,
 		"metadata":          metadata,
@@ -271,13 +289,18 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 	if ip := strings.TrimSpace(parsed.HeadlessIntentsPath); ip != "" {
 		payload["moincash_headless_intents_path"] = ip
 	}
+	if converted {
+		payload["exchange_rate"] = strings.TrimSpace(cfg.ExchangeRate)
+		payload["original_amount"] = originalAmount
+		payload["original_currency"] = originalCurrency
+	}
 
 	return &paymentcontract.GatewayCreateResult{
 		ProviderRef:  sessionID,
 		RedirectURL:  redirectURL,
 		QRCodeURL:    qrCode,
 		AmountSent:   amountStr,
-		CurrencySent: currency,
+		CurrencySent: payCurrency,
 		Payload:      payload,
 	}, nil
 }

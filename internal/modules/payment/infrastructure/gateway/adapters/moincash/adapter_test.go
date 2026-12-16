@@ -481,3 +481,186 @@ func TestMoinCashParseWebhookSecurityAndReconciliation(t *testing.T) {
 	assert.Contains(t, masked, ",v1=****")
 	assert.False(t, errors.Is(nil, paymentcontract.ErrGatewaySignatureInvalid))
 }
+
+func TestMoinCashExchangeRateAndCheckoutBaseURLConfigValidation(t *testing.T) {
+	adapter := NewMoinCashAdapter()
+	base := func(extra map[string]any) jsonmap.JSON {
+		cfg := jsonmap.JSON{
+			"api_url":             "https://api.moin.cash",
+			"api_key":             "ck_test_fx_validation_key_1234",
+			"webhook_secret":      "whsec_fx_validation_secret_1234",
+			"payment_environment": "sandbox",
+		}
+		for k, v := range extra {
+			cfg[k] = v
+		}
+		return cfg
+	}
+
+	// 留空不报错
+	require.NoError(t, adapter.ValidateConfig(base(nil), "card"))
+
+	// 成对合法字符串汇率与大小写/空白归一化
+	require.NoError(t, adapter.ValidateConfig(base(map[string]any{
+		"target_currency":   " usd ",
+		"exchange_rate":     " 0.14 ",
+		"checkout_base_url": "https://checkout.moin.cash/",
+	}), "card"))
+
+	// 数字型汇率与本地 loopback checkout_base_url 合法
+	require.NoError(t, adapter.ValidateConfig(base(map[string]any{
+		"target_currency":   "EUR",
+		"exchange_rate":     0.13,
+		"checkout_base_url": "http://127.0.0.1:4123",
+	}), "card"))
+
+	invalidCases := []struct {
+		name  string
+		extra map[string]any
+	}{
+		{name: "target_currency without exchange_rate", extra: map[string]any{"target_currency": "USD"}},
+		{name: "exchange_rate without target_currency", extra: map[string]any{"exchange_rate": "0.14"}},
+		{name: "zero exchange_rate", extra: map[string]any{"target_currency": "USD", "exchange_rate": "0"}},
+		{name: "negative exchange_rate", extra: map[string]any{"target_currency": "USD", "exchange_rate": "-0.14"}},
+		{name: "non-numeric exchange_rate", extra: map[string]any{"target_currency": "USD", "exchange_rate": "abc"}},
+		{name: "invalid exchange_rate type", extra: map[string]any{"target_currency": "USD", "exchange_rate": true}},
+		{name: "invalid target_currency", extra: map[string]any{"target_currency": "US$", "exchange_rate": "0.14"}},
+		{name: "public http checkout_base_url rejected", extra: map[string]any{"checkout_base_url": "http://moin.cash"}},
+		{name: "checkout_base_url with userinfo rejected", extra: map[string]any{"checkout_base_url": "https://user:pass@moin.cash"}},
+		{name: "checkout_base_url with query rejected", extra: map[string]any{"checkout_base_url": "https://moin.cash?foo=1"}},
+		{name: "checkout_base_url javascript scheme rejected", extra: map[string]any{"checkout_base_url": "javascript:alert(1)"}},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := adapter.ValidateConfig(base(tc.extra), "card")
+			require.ErrorIs(t, err, paymentcontract.ErrGatewayConfigInvalid)
+		})
+	}
+}
+
+func TestMoinCashCreatePaymentWithExchangeRateConversion(t *testing.T) {
+	var capturedBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &capturedBody)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":           true,
+			"mode":         "unified",
+			"sessionId":    "770e8400-e29b-41d4-a716-446655440222",
+			"publicToken":  "abcdef0123456789abcdef0123456789",
+			"uiMode":       "embedded",
+			"checkoutPath": "/checkout/l/abcdef0123456789abcdef0123456789",
+			"session": map[string]any{
+				"id":          "770e8400-e29b-41d4-a716-446655440222",
+				"environment": "sandbox",
+				"status":      "active",
+				"currency":    capturedBody["currency"],
+				"amount":      capturedBody["amount"],
+			},
+		})
+	}))
+	defer server.Close()
+
+	adapter := &moinCashAdapter{client: server.Client(), now: time.Now}
+	cfg := jsonmap.JSON{
+		"api_url":             server.URL,
+		"checkout_base_url":   "https://checkout.moin.cash",
+		"api_key":             "ck_test_fx_create_key_1234",
+		"webhook_secret":      "whsec_fx_create_secret_1234",
+		"payment_environment": "sandbox",
+		"allowed_currencies":  "USD,EUR,USDC,USDT",
+		"target_currency":     "USD",
+		"exchange_rate":       "0.14",
+		"amount_precision":    2,
+		"ui_mode":             "embedded",
+	}
+
+	// 1. 33.28 CNY * 0.14 = 4.6592 -> 4.66 USD，先换汇再校验 allowed_currencies
+	res, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   88,
+		OrderNo:     "DJP_FX_001",
+		Subject:     "Gemini Plus Recharge",
+		Amount:      money.FromDecimal(decimal.RequireFromString("33.28")),
+		Currency:    "CNY",
+		ChannelType: "card",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "4.66", capturedBody["amount"])
+	assert.Equal(t, "USD", capturedBody["currency"])
+	assert.Equal(t, "4.66", res.AmountSent)
+	assert.Equal(t, "USD", res.CurrencySent)
+	assert.Equal(t, "https://checkout.moin.cash/checkout/l/abcdef0123456789abcdef0123456789", res.RedirectURL)
+	assert.Equal(t, "0.14", res.Payload["exchange_rate"])
+	assert.Equal(t, "33.28", res.Payload["original_amount"])
+	assert.Equal(t, "CNY", res.Payload["original_currency"])
+
+	// 2. 10.00 CNY * 0.14 = 1.4 -> 严格按 amount_precision=2 格式化为 "1.40"
+	res2, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   89,
+		OrderNo:     "DJP_FX_002",
+		Amount:      money.FromDecimal(decimal.RequireFromString("10.00")),
+		Currency:    "CNY",
+		ChannelType: "card",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "1.40", capturedBody["amount"])
+	assert.Equal(t, "1.40", res2.AmountSent)
+	assert.Equal(t, "USD", res2.CurrencySent)
+
+	// 3. 换汇后目标币种不在 allowed_currencies 必须拦截返回 ErrGatewayNoMatchingMethods
+	disallowedCfg := jsonmap.JSON{
+		"api_url":             server.URL,
+		"api_key":             "ck_test_fx_create_key_1234",
+		"webhook_secret":      "whsec_fx_create_secret_1234",
+		"payment_environment": "sandbox",
+		"allowed_currencies":  "EUR,USDT",
+		"target_currency":     "USD",
+		"exchange_rate":       "0.14",
+		"amount_precision":    2,
+	}
+	_, err = adapter.CreatePayment(context.Background(), disallowedCfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   90,
+		OrderNo:     "DJP_FX_003",
+		Amount:      money.FromDecimal(decimal.RequireFromString("33.28")),
+		Currency:    "CNY",
+		ChannelType: "card",
+	})
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayNoMatchingMethods)
+
+	// 4. 换汇后四舍五入为 0.00 必须拦截
+	_, err = adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   91,
+		OrderNo:     "DJP_FX_004",
+		Amount:      money.FromDecimal(decimal.RequireFromString("0.01")),
+		Currency:    "CNY",
+		ChannelType: "card",
+	})
+	require.ErrorIs(t, err, paymentcontract.ErrGatewayConfigInvalid)
+
+	// 5. 未配换汇时不应写入 exchange_rate/original_amount/original_currency
+	noFXCfg := jsonmap.JSON{
+		"api_url":             server.URL,
+		"api_key":             "ck_test_fx_create_key_1234",
+		"webhook_secret":      "whsec_fx_create_secret_1234",
+		"payment_environment": "sandbox",
+		"allowed_currencies":  "USD",
+		"amount_precision":    2,
+	}
+	resNoFX, err := adapter.CreatePayment(context.Background(), noFXCfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   92,
+		OrderNo:     "DJP_NO_FX",
+		Amount:      money.FromDecimal(decimal.RequireFromString("4.66")),
+		Currency:    "USD",
+		ChannelType: "card",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "4.66", resNoFX.AmountSent)
+	assert.Equal(t, "USD", resNoFX.CurrencySent)
+	_, hasRate := resNoFX.Payload["exchange_rate"]
+	_, hasOrigAmt := resNoFX.Payload["original_amount"]
+	assert.False(t, hasRate)
+	assert.False(t, hasOrigAmt)
+}

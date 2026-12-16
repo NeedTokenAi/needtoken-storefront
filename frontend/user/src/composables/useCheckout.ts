@@ -8,7 +8,7 @@ import { useInvoiceRequestStore } from '../stores/invoiceRequest'
 import { getActiveTemplate } from '../templates/registry'
 import { useAppStore } from '../stores/app'
 import { useUserAuthStore } from '../stores/userAuth'
-import { guestOrderAPI, userOrderAPI, walletAPI, type CaptchaPayload } from '../api'
+import { guestOrderAPI, userOrderAPI, walletAPI, type CaptchaPayload, type CreateOrderAndPayResult } from '../api'
 import { debounceAsync } from '../utils/debounce'
 import { type PageAlert } from '../utils/alerts'
 import { amountToCents, basisPointsToPercent, centsToAmount, parseInteger, rateToBasisPoints } from '../utils/money'
@@ -58,7 +58,7 @@ export function useCheckout(options: {
   autoSelectFirstChannel?: boolean
   guestAutoPassword?: boolean
   onCreateAndPayResult?: (ctx: {
-    responseData: any
+    responseData: CreateOrderAndPayResult
     isGuest: boolean
     guestAuth?: { email: string; order_password: string }
     paymentRoute: string
@@ -900,7 +900,7 @@ export function useCheckout(options: {
         use_balance: showBalanceOption.value && useBalance.value,
       }
 
-      let responseData: any
+      let responseData: CreateOrderAndPayResult | undefined
       let submittedGuestAuth: { email: string; order_password: string } | undefined
 
       if (userAuthStore.isAuthenticated) {

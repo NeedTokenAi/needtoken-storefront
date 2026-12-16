@@ -23,6 +23,10 @@
           <span>{{ t('payment.payableAmountLabel') }}</span>
           <strong>{{ embeddedSession.amountDisplay }}</strong>
         </div>
+        <div v-if="embeddedSession.orderAmountDisplay" class="nt-offer-embedded-origin-row">
+          <span>{{ t('payment.moincashEmbed.orderAmountLabel') }}</span>
+          <small>{{ embeddedSession.orderAmountDisplay }}</small>
+        </div>
       </div>
 
       <GuestAutoPasswordBanner
@@ -71,6 +75,7 @@
         :pay-url="embeddedSession.payUrl"
         :order-no="embeddedSession.orderNo"
         :amount-display="embeddedSession.amountDisplay"
+        :order-amount-display="embeddedSession.orderAmountDisplay"
         :channel-name="embeddedSession.channelName"
         :verifying="embeddedVerifying"
         :verify-error="embeddedVerifyError"
@@ -604,7 +609,11 @@ import { amountToCents } from '../../../utils/money'
 import { normalizeSkuId } from '../../../utils/sku'
 import { useDisplayCurrency } from '../composables/useDisplayCurrency'
 import { useSlidingIndicator } from '../composables/useSlidingIndicator'
-import { isEmbeddedMoinCashPayment, resolveMoinEmbedOrigin } from '../lib/moinCashEmbedProtocol'
+import {
+  isEmbeddedMoinCashPayment,
+  resolveEmbeddedCheckoutAmounts,
+  resolveMoinEmbedOrigin,
+} from '../lib/moinCashEmbedProtocol'
 import { isKnownPurchasePrice } from '../lib/purchaseSelection'
 import {
   normalizeCheckoutVoucherTab,
@@ -675,6 +684,7 @@ interface EmbeddedCheckoutSession {
   guestAuth?: { email: string; order_password: string }
   channelName: string
   amountDisplay: string
+  orderAmountDisplay: string
 }
 
 const PAID_ORDER_STATUSES = new Set(['paid', 'fulfilling', 'partially_delivered', 'delivered', 'completed'])
@@ -825,8 +835,7 @@ const {
     const payUrl = String(responseData.pay_url || '').trim()
     const embedOrigin = resolveMoinEmbedOrigin(responseData.embed_origin, payUrl)
     const paymentId = Number(responseData.payment_id || 0)
-    const amountRaw = responseData.online_pay_amount ?? responseData.order?.total_amount
-    const currencyRaw = responseData.currency ?? responseData.order?.currency ?? previewCurrency.value
+    const amounts = resolveEmbeddedCheckoutAmounts(responseData, previewCurrency.value, formatPrice)
     embeddedRedirecting = false
     embeddedVerifying.value = false
     embeddedVerifyError.value = ''
@@ -840,7 +849,8 @@ const {
       isGuest,
       guestAuth,
       channelName: selectedChannel.value?.name || t('payment.channelTypes.moincash'),
-      amountDisplay: amountRaw ? formatPrice(String(amountRaw), currencyRaw) : displayAmountText.value,
+      amountDisplay: amounts.amountDisplay || displayAmountText.value,
+      orderAmountDisplay: amounts.orderAmountDisplay,
     }
     embeddedModalOpen.value = true
     startEmbeddedPolling(4000)
@@ -1325,6 +1335,14 @@ void giftCardTurnstileRef
   color: var(--ui-text-primary);
   font-family: var(--nt-font-mono);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.nt-offer-embedded-meta small {
+  color: var(--ui-text-secondary);
+  font-family: var(--nt-font-mono);
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   text-align: right;
