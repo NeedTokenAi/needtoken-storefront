@@ -23,6 +23,14 @@ func New(client *queue.Client) *Queue {
 	return &Queue{client: client, orders: orderqueue.New(client)}
 }
 
+// NewWithOrderQueue 允许复用已配置无队列邮件降级能力的订单队列适配器。
+func NewWithOrderQueue(client *queue.Client, orders ordercontract.Queue) *Queue {
+	if orders == nil {
+		orders = orderqueue.New(client)
+	}
+	return &Queue{client: client, orders: orders}
+}
+
 func (q *Queue) Enabled() bool {
 	return q != nil && q.client != nil && q.client.Enabled()
 }

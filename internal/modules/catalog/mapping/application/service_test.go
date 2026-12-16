@@ -9,11 +9,14 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
 	mappingcontract "github.com/dujiao-next/internal/modules/catalog/mapping/contract"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	"github.com/dujiao-next/internal/upstream"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type recordingMediaRecorder struct {
@@ -352,5 +355,116 @@ func TestDeleteMappingClearsSKUEntitlementAndReservationTerms(t *testing.T) {
 		got.RequiresReservation || got.ReservationPolicyKnown || got.ReservationContractJSON != nil ||
 		got.ReservationConnectionID != 0 || got.ReservationUpstreamSKUID != 0 {
 		t.Fatalf("Delete must clear all SKU entitlement and reservation fields, got %+v", got)
+	}
+}
+
+type badCredentialURLFulfillmentAdapter struct {
+	upstream.Adapter
+	product *upstream.UpstreamProduct
+}
+
+func (a badCredentialURLFulfillmentAdapter) GetProduct(context.Context, uint) (*upstream.UpstreamProduct, error) {
+	return a.product, nil
+}
+func (a badCredentialURLFulfillmentAdapter) SubscriptionCredentialURL() (string, error) {
+	return "", errors.New("upstream base_url must not contain path prefix")
+}
+
+func TestCheckFulfillmentCheckoutEmitsStructuredRejectionLogs(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	requireTrue := true
+
+	cases := []struct {
+		name        string
+		authEnabled bool
+		adapter     func(p *upstream.UpstreamProduct) upstream.Adapter
+		mutate      func(p *upstream.UpstreamProduct)
+		wantReason  string
+	}{
+		{
+			name:        "order auth disabled",
+			authEnabled: false,
+			adapter:     func(p *upstream.UpstreamProduct) upstream.Adapter { return fulfillmentAdapter{product: p} },
+			wantReason:  "order_auth_disabled",
+		},
+		{
+			name:        "contract hash mismatch",
+			authEnabled: true,
+			adapter:     func(p *upstream.UpstreamProduct) upstream.Adapter { return fulfillmentAdapter{product: p} },
+			mutate:      func(p *upstream.UpstreamProduct) { p.EntitlementContractHash = strings.Repeat("z", 64) },
+			wantReason:  "contract_hash_mismatch",
+		},
+		{
+			name:        "upstream inactive",
+			authEnabled: true,
+			adapter:     func(p *upstream.UpstreamProduct) upstream.Adapter { return fulfillmentAdapter{product: p} },
+			mutate:      func(p *upstream.UpstreamProduct) { p.IsActive = false },
+			wantReason:  "upstream_inactive",
+		},
+		{
+			name:        "subscription credential url invalid",
+			authEnabled: true,
+			adapter: func(p *upstream.UpstreamProduct) upstream.Adapter {
+				return badCredentialURLFulfillmentAdapter{product: p}
+			},
+			wantReason: "subscription_credential_url_invalid",
+		},
+		{
+			name:        "terms unsupported",
+			authEnabled: true,
+			adapter:     func(p *upstream.UpstreamProduct) upstream.Adapter { return fulfillmentAdapter{product: p} },
+			mutate: func(p *upstream.UpstreamProduct) {
+				sub := p.EntitlementContract["subscription_contract"].(map[string]any)
+				sub["platform"] = "claude"
+			},
+			wantReason: "terms_unsupported",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			core, recorded := observer.New(zap.WarnLevel)
+			prev := logger.L
+			logger.L = zap.New(core)
+			t.Cleanup(func() { logger.L = prev })
+
+			terms := map[string]any{
+				"version": 1, "platform": "openai", "route": "policy_routed", "route_version": 1,
+				"plan": "go-monthly", "period": "month", "renewal_policy": "single_cycle", "budget_minor": "2000", "currency": "USD",
+			}
+			product := &upstream.UpstreamProduct{
+				ID:                         22,
+				IsActive:                   true,
+				OrderAuthorizationRequired: &requireTrue,
+				EntitlementContractHash:    hash,
+				EntitlementContract:        map[string]any{"kind": "recharge", "subscription_contract": terms},
+				SKUs:                       []upstream.UpstreamSKU{{ID: 901, IsActive: true, StockQuantity: -1}},
+			}
+			if tc.mutate != nil {
+				tc.mutate(product)
+			}
+			svc := &Service{
+				connections: planCheckoutConnections{tc.adapter(product)},
+				mappings:    &reservationMappingRepo{row: &mappingdomain.Mapping{ID: 7, ConnectionID: 77, LocalProductID: 14, UpstreamProductID: 22, IsActive: true, UpstreamStatus: mappingdomain.UpstreamStatusActive}},
+				skuMappings: planCheckoutSKUMappings{row: &mappingdomain.SKUMapping{ProductMappingID: 7, LocalSKUID: 42, UpstreamSKUID: 901, UpstreamIsActive: true}},
+			}
+			svc.SetOrderAuthorizationEnabled(tc.authEnabled)
+
+			if _, err := svc.CheckFulfillmentCheckout(42, "recharge", hash); err == nil {
+				t.Fatal("expected rejection error")
+			}
+
+			entries := recorded.FilterMessage("fulfillment_checkout_rejected").All()
+			if len(entries) == 0 {
+				t.Fatal("expected fulfillment_checkout_rejected log entry")
+			}
+			fields := entries[0].ContextMap()
+			if fields["reason"] != tc.wantReason {
+				t.Fatalf("reason = %v, want %q (fields=%+v)", fields["reason"], tc.wantReason, fields)
+			}
+			if fields["sku_id"] != uint64(42) || fields["product_id"] != uint64(14) {
+				t.Fatalf("expected sku_id=42 product_id=14, got %+v", fields)
+			}
+		})
 	}
 }

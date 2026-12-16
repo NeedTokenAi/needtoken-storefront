@@ -14,10 +14,26 @@ import (
 
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
 
+	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
+	mappinggormstore "github.com/dujiao-next/internal/modules/catalog/mapping/infrastructure/gormstore"
+	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
+	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
+	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
+	paymentgormstore "github.com/dujiao-next/internal/modules/payment/infrastructure/gormstore"
+	procurementapp "github.com/dujiao-next/internal/modules/procurement/application"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
+	procurementgormstore "github.com/dujiao-next/internal/modules/procurement/infrastructure/gormstore"
+	procurementmapping "github.com/dujiao-next/internal/modules/procurement/infrastructure/mappingreader"
+	procurementorder "github.com/dujiao-next/internal/modules/procurement/infrastructure/orderreader"
+	procurementpaymentguard "github.com/dujiao-next/internal/modules/procurement/infrastructure/paymentguard"
+	procurementqueue "github.com/dujiao-next/internal/modules/procurement/infrastructure/queueadapter"
+	procurementupstream "github.com/dujiao-next/internal/modules/procurement/infrastructure/upstreamgateway"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
+	"github.com/dujiao-next/internal/queue"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
+	"github.com/shopspring/decimal"
 )
 
 func TestAPIPlanProcurementUsesFrozenRouteAfterMappingMovedOrDeleted(t *testing.T) {
@@ -504,5 +520,381 @@ func TestSubmitToUpstream_StatusChangedDuringRequest_KeepsStatusAndRecordsUpstre
 					concurrent, updated.Status, updated.UpstreamOrderID, updated.UpstreamOrderNo)
 			}
 		})
+	}
+}
+
+func TestProcurementSandboxPaymentGuardBlocksUnsafeAndAllowsLegitimatePayments(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name           string
+		childOfParent  bool
+		seedPayment    func(orderID uint) *paymentdomain.Payment
+		wantAllow      bool
+		wantUpstreamOK bool
+	}{
+		{
+			name: "sandbox online gateway blocked",
+			seedPayment: func(orderID uint) *paymentdomain.Payment {
+				return &paymentdomain.Payment{
+					OrderID:      orderID,
+					ProviderType: constants.PaymentProviderMoinCash,
+					Status:       constants.PaymentStatusSuccess,
+					Amount:       money.FromDecimal(decimal.NewFromInt(33)),
+					Currency:     "CNY",
+					PaidAt:       &now,
+					ProviderPayload: jsonmap.JSON{
+						paymentcontract.GatewayPayloadPaymentEnvironment: "sandbox",
+					},
+				}
+			},
+			wantAllow: false,
+		},
+		{
+			name: "unknown online gateway blocked fail closed",
+			seedPayment: func(orderID uint) *paymentdomain.Payment {
+				return &paymentdomain.Payment{
+					OrderID:      orderID,
+					ProviderType: constants.PaymentProviderMoinCash,
+					Status:       constants.PaymentStatusSuccess,
+					Amount:       money.FromDecimal(decimal.NewFromInt(33)),
+					Currency:     "CNY",
+					PaidAt:       &now,
+				}
+			},
+			wantAllow: false,
+		},
+		{
+			name: "missing payment blocked fail closed",
+			seedPayment: func(uint) *paymentdomain.Payment {
+				return nil
+			},
+			wantAllow: false,
+		},
+		{
+			name: "sandbox redemption voucher blocked",
+			seedPayment: func(orderID uint) *paymentdomain.Payment {
+				return &paymentdomain.Payment{
+					OrderID:      orderID,
+					ProviderType: constants.PaymentProviderRedemptionVoucher,
+					ChannelType:  constants.PaymentChannelTypeCDK,
+					Status:       constants.PaymentStatusSuccess,
+					Amount:       money.FromDecimal(decimal.Zero),
+					Currency:     "CNY",
+					PaidAt:       &now,
+					ProviderPayload: jsonmap.JSON{
+						paymentcontract.GatewayPayloadPaymentEnvironment: "sandbox",
+					},
+				}
+			},
+			wantAllow: false,
+		},
+		{
+			name:          "child order under sandbox parent blocked",
+			childOfParent: true,
+			seedPayment: func(orderID uint) *paymentdomain.Payment {
+				return &paymentdomain.Payment{
+					OrderID:      orderID,
+					ProviderType: constants.PaymentProviderMoinCash,
+					Status:       constants.PaymentStatusSuccess,
+					Amount:       money.FromDecimal(decimal.NewFromInt(33)),
+					Currency:     "CNY",
+					PaidAt:       &now,
+					ProviderPayload: jsonmap.JSON{
+						paymentcontract.GatewayPayloadPaymentEnvironment: "sandbox",
+					},
+				}
+			},
+			wantAllow: false,
+		},
+		{
+			name: "live online gateway allowed",
+			seedPayment: func(orderID uint) *paymentdomain.Payment {
+				return &paymentdomain.Payment{
+					OrderID:      orderID,
+					ProviderType: constants.PaymentProviderMoinCash,
+					Status:       constants.PaymentStatusSuccess,
+					Amount:       money.FromDecimal(decimal.NewFromInt(33)),
+					Currency:     "CNY",
+					PaidAt:       &now,
+					ProviderPayload: jsonmap.JSON{
+						paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+					},
+				}
+			},
+			wantAllow: true,
+		},
+		{
+			name: "full wallet balance or zero coupon allowed",
+			seedPayment: func(orderID uint) *paymentdomain.Payment {
+				return &paymentdomain.Payment{
+					OrderID:      orderID,
+					ProviderType: constants.PaymentProviderWallet,
+					ChannelType:  constants.PaymentChannelTypeBalance,
+					Status:       constants.PaymentStatusSuccess,
+					Amount:       money.FromDecimal(decimal.NewFromInt(33)),
+					Currency:     "CNY",
+					PaidAt:       &now,
+				}
+			},
+			wantAllow: true,
+		},
+		{
+			name: "live redemption voucher allowed",
+			seedPayment: func(orderID uint) *paymentdomain.Payment {
+				return &paymentdomain.Payment{
+					OrderID:      orderID,
+					ProviderType: constants.PaymentProviderRedemptionVoucher,
+					ChannelType:  constants.PaymentChannelTypeCDK,
+					Status:       constants.PaymentStatusSuccess,
+					Amount:       money.FromDecimal(decimal.Zero),
+					Currency:     "CNY",
+					PaidAt:       &now,
+					ProviderPayload: jsonmap.JSON{
+						paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+					},
+				}
+			},
+			wantAllow: true,
+		},
+		{
+			name:          "child order under live parent allowed",
+			childOfParent: true,
+			seedPayment: func(orderID uint) *paymentdomain.Payment {
+				return &paymentdomain.Payment{
+					OrderID:      orderID,
+					ProviderType: constants.PaymentProviderMoinCash,
+					Status:       constants.PaymentStatusSuccess,
+					Amount:       money.FromDecimal(decimal.NewFromInt(33)),
+					Currency:     "CNY",
+					PaidAt:       &now,
+					ProviderPayload: jsonmap.JSON{
+						paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+					},
+				}
+			},
+			wantAllow: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupProcurementTestDB(t)
+			upstreamCalls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upstreamCalls++
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok": true, "order_id": 5001, "order_no": "UP-LIVE-5001", "amount": "20.00", "currency": "CNY",
+				})
+			}))
+			defer server.Close()
+
+			connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+			conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+				Name: "glue", BaseURL: server.URL, ApiKey: "k", ApiSecret: "s", Protocol: constants.ConnectionProtocolDujiaoNext,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pm := &mappingdomain.Mapping{ConnectionID: conn.ID, LocalProductID: 1, UpstreamProductID: 101, IsActive: true}
+			db.Create(pm)
+			db.Create(&mappingdomain.SKUMapping{ProductMappingID: pm.ID, LocalSKUID: 1, UpstreamSKUID: 201, UpstreamIsActive: true})
+
+			var targetOrderID uint
+			var payOrderID uint
+			if tc.childOfParent {
+				parent := &orderdomain.Order{
+					OrderNo:        "PARENT-GUARD",
+					UserID:         1,
+					Status:         constants.OrderStatusPaid,
+					PaidAt:         &now,
+					Currency:       "CNY",
+					OriginalAmount: money.FromDecimal(decimal.NewFromInt(33)),
+					TotalAmount:    money.FromDecimal(decimal.NewFromInt(33)),
+				}
+				db.Create(parent)
+				child := &orderdomain.Order{
+					OrderNo:        "PARENT-GUARD-1",
+					ParentID:       &parent.ID,
+					UserID:         1,
+					Status:         constants.OrderStatusFulfilling,
+					PaidAt:         &now,
+					Currency:       "CNY",
+					OriginalAmount: money.FromDecimal(decimal.NewFromInt(33)),
+					TotalAmount:    money.FromDecimal(decimal.NewFromInt(33)),
+				}
+				db.Create(child)
+				db.Create(&orderdomain.OrderItem{
+					OrderID:         child.ID,
+					ProductID:       1,
+					SKUID:           1,
+					Quantity:        1,
+					FulfillmentType: constants.FulfillmentTypeUpstream,
+					TitleJSON:       jsonmap.JSON{"zh-CN": "Gemini Plus"},
+					UnitPrice:       money.FromDecimal(decimal.NewFromInt(33)),
+					TotalPrice:      money.FromDecimal(decimal.NewFromInt(33)),
+				})
+				targetOrderID = child.ID
+				payOrderID = parent.ID
+			} else {
+				order := &orderdomain.Order{
+					OrderNo:        "SINGLE-GUARD",
+					UserID:         1,
+					Status:         constants.OrderStatusFulfilling,
+					PaidAt:         &now,
+					Currency:       "CNY",
+					OriginalAmount: money.FromDecimal(decimal.NewFromInt(33)),
+					TotalAmount:    money.FromDecimal(decimal.NewFromInt(33)),
+				}
+				db.Create(order)
+				db.Create(&orderdomain.OrderItem{
+					OrderID:         order.ID,
+					ProductID:       1,
+					SKUID:           1,
+					Quantity:        1,
+					FulfillmentType: constants.FulfillmentTypeUpstream,
+					TitleJSON:       jsonmap.JSON{"zh-CN": "Gemini Plus"},
+					UnitPrice:       money.FromDecimal(decimal.NewFromInt(33)),
+					TotalPrice:      money.FromDecimal(decimal.NewFromInt(33)),
+				})
+				targetOrderID = order.ID
+				payOrderID = order.ID
+			}
+
+			if p := tc.seedPayment(payOrderID); p != nil {
+				if err := db.Create(p).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			svc := newTestProcurementService(db, connSvc)
+			if err := svc.CreateForOrder(payOrderID); err != nil {
+				t.Fatalf("CreateForOrder: %v", err)
+			}
+			var proc ProcurementOrder
+			if err := db.Where("local_order_id = ?", targetOrderID).First(&proc).Error; err != nil {
+				t.Fatalf("procurement order missing: %v", err)
+			}
+
+			if !tc.wantAllow {
+				if proc.Status != constants.ProcurementStatusRejected {
+					t.Fatalf("expected CreateForOrder to mark sandbox procurement rejected, got %q", proc.Status)
+				}
+				if !strings.Contains(proc.ErrorMessage, paymentdomain.UpstreamProcurementBlockedCode) {
+					t.Fatalf("expected reason code %q, got %q", paymentdomain.UpstreamProcurementBlockedCode, proc.ErrorMessage)
+				}
+				// Even if manually reset to pending via RetryManual, SubmitToUpstream must still fail closed.
+				if err := svc.RetryManual(proc.ID); err != nil {
+					t.Fatalf("RetryManual: %v", err)
+				}
+				if err := svc.SubmitToUpstream(proc.ID); err != nil {
+					t.Fatalf("SubmitToUpstream after manual retry: %v", err)
+				}
+				if upstreamCalls != 0 {
+					t.Fatalf("sandbox/unsafe payment hit real upstream %d times", upstreamCalls)
+				}
+				var reloaded ProcurementOrder
+				db.First(&reloaded, proc.ID)
+				if reloaded.Status != constants.ProcurementStatusRejected || !strings.Contains(reloaded.ErrorMessage, paymentdomain.UpstreamProcurementBlockedCode) {
+					t.Fatalf("expected terminal rejected with block code after retry, got status=%q err=%q", reloaded.Status, reloaded.ErrorMessage)
+				}
+				// Must not be picked up by fallback retry scanner.
+				retryIDs, err := procurementgormstore.New(db).ListRetryableOrderIDs(time.Now(), 50)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(retryIDs) != 0 {
+					t.Fatalf("blocked procurement must not enter retry scan, got %v", retryIDs)
+				}
+				return
+			}
+
+			if proc.Status != constants.ProcurementStatusPending {
+				t.Fatalf("expected legitimate procurement pending, got %q (%q)", proc.Status, proc.ErrorMessage)
+			}
+			if err := svc.SubmitToUpstream(proc.ID); err != nil {
+				t.Fatalf("SubmitToUpstream failed for legitimate payment: %v", err)
+			}
+			if upstreamCalls != 1 {
+				t.Fatalf("expected legitimate payment to hit upstream once, got %d", upstreamCalls)
+			}
+		})
+	}
+}
+
+func TestProcurementQueueAdapterTypedNilAndAsyncFallbackSubmit(t *testing.T) {
+	var typedNilClient *queue.Client
+	if enq := procurementqueue.New(typedNilClient); enq != nil {
+		t.Fatalf("expected procurementqueue.New(typed-nil) to return nil, got %#v", enq)
+	}
+	disabledClient, err := queue.NewClient(&config.QueueConfig{Enabled: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enq := procurementqueue.New(disabledClient); enq != nil {
+		t.Fatalf("expected procurementqueue.New(disabled) to return nil, got %#v", enq)
+	}
+
+	// Verify queue-disabled CreateForOrder asynchronously submits to upstream when fallback is enabled.
+	db := setupProcurementTestDB(t)
+	order := createProcTestOrder(t, db, "PROC-ASYNC-FALLBACK", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+
+	submitted := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case submitted <- struct{}{}:
+		default:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true, "order_id": 7777, "order_no": "UP-ASYNC-7777", "amount": "50.00", "currency": "CNY",
+		})
+	}))
+	defer server.Close()
+
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "async-upstream", BaseURL: server.URL, ApiKey: "k", ApiSecret: "s", Protocol: constants.ConnectionProtocolDujiaoNext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := &mappingdomain.Mapping{ConnectionID: conn.ID, LocalProductID: 1, UpstreamProductID: 101, IsActive: true}
+	db.Create(pm)
+	db.Create(&mappingdomain.SKUMapping{ProductMappingID: pm.ID, LocalSKUID: 1, UpstreamSKUID: 201, UpstreamIsActive: true})
+
+	orders := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	payments := paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	svc := procurementapp.NewService(procurementapp.Options{
+		Repository:                procurementgormstore.New(db),
+		Orders:                    procurementorder.New(orders),
+		ProductMappings:           procurementmapping.NewProducts(mappinggormstore.NewMappingStore(db)),
+		SKUMappings:               procurementmapping.NewSKUs(mappinggormstore.NewSKUMappingStore(db)),
+		Connections:               procurementupstream.New(connSvc),
+		Queue:                     procurementqueue.New(typedNilClient),
+		OrderLifecycle:            procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		PaymentGuard:              procurementpaymentguard.New(payments),
+		EnableAsyncSubmitFallback: true,
+	})
+
+	if err := svc.CreateForOrder(order.ID); err != nil {
+		t.Fatalf("CreateForOrder: %v", err)
+	}
+	select {
+	case <-submitted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queue-disabled CreateForOrder did not trigger async SubmitToUpstream")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var proc ProcurementOrder
+		if err := db.Where("local_order_id = ?", order.ID).First(&proc).Error; err == nil && proc.Status == constants.ProcurementStatusAccepted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("procurement order did not transition to accepted via async fallback")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

@@ -47,6 +47,11 @@ func (Payment) TableName() string {
 	return "payments"
 }
 
+const (
+	// UpstreamProcurementBlockedCode 是沙箱/未验证支付单禁止提交真实上游采购的稳定原因码。
+	UpstreamProcurementBlockedCode = "sandbox_payment_upstream_blocked"
+)
+
 // FrozenPaymentEnvironment 返回创建该在线支付单时持久冻结的运行环境（live / sandbox），缺失则为 unknown。
 func (p *Payment) FrozenPaymentEnvironment() string {
 	if p == nil || p.ProviderPayload == nil {
@@ -61,4 +66,41 @@ func (p *Payment) FrozenPaymentEnvironment() string {
 		return env
 	}
 	return "unknown"
+}
+
+// EvaluateUpstreamProcurementEligibility 严格 fail-closed 校验订单关联支付记录是否允许向真实上游提交采购：
+// - 在线网关支付单与兑换券（redemption_voucher）支付单必须明确冻结为 "live"，否则（"sandbox"/"unknown"）一律阻断；
+// - 纯钱包余额 / 0 元全额优惠券支付单（有效成功支付单均为 provider_type="wallet"）放行；
+// - 没有任何有效成功支付单时一律阻断。
+func EvaluateUpstreamProcurementEligibility(payments []Payment) (bool, string) {
+	hasWallet := false
+	hasNonWallet := false
+	validCount := 0
+	for i := range payments {
+		p := &payments[i]
+		if strings.ToLower(strings.TrimSpace(p.Status)) != "success" ||
+			p.SupersededAt != nil ||
+			strings.TrimSpace(p.ExceptionCode) != "" {
+			continue
+		}
+		validCount++
+		provider := strings.ToLower(strings.TrimSpace(p.ProviderType))
+		if provider == "wallet" {
+			hasWallet = true
+			continue
+		}
+		hasNonWallet = true
+		env := p.FrozenPaymentEnvironment()
+		if env != "live" {
+			return false, fmt.Sprintf("%s: provider=%s payment_environment=%s payment_id=%d",
+				UpstreamProcurementBlockedCode, provider, env, p.ID)
+		}
+	}
+	if validCount == 0 {
+		return false, UpstreamProcurementBlockedCode + ": missing_verified_payment"
+	}
+	if hasNonWallet || hasWallet {
+		return true, ""
+	}
+	return false, UpstreamProcurementBlockedCode + ": missing_verified_payment"
 }

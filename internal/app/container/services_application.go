@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/dujiao-next/internal/bootstrap/statusemail"
 	"github.com/dujiao-next/internal/logger"
 	"github.com/dujiao-next/internal/modules/content/infrastructure/gormstore"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
@@ -110,7 +111,18 @@ func (c *Container) initApplicationServices() {
 		Settings:    c.SettingService,
 		RateLimiter: orderrisklimiter.New(),
 	})
-	orderQueue := orderqueue.New(c.QueueClient)
+	statusEmailDispatcher := statusemail.NewDispatcher(statusemail.Options{
+		Orders:             c.OrderStore,
+		Users:              c.UserStore,
+		Settings:           c.SettingService,
+		DefaultEmailConfig: c.Config.Email,
+		Sender:             c.EmailSender,
+		BrandResolver:      c.EmailBrandResolver,
+		RefundResolver:     c.OrderRefundService,
+	})
+	c.StatusEmailQueue = statusemail.NewFallbackQueue(c.QueueClient, statusEmailDispatcher.Dispatch)
+	orderQueue := orderqueue.NewWithEmailFallback(c.QueueClient, statusEmailDispatcher.Dispatch)
+	c.OrderQueue = orderQueue
 	c.OrderService = orderapp.NewOrderService(orderapp.OrderServiceOptions{
 		OrderStore:              c.OrderStore,
 		UserStore:               c.UserStore,

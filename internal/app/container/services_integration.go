@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"os"
 
 	catalogmappingbootstrap "github.com/dujiao-next/internal/bootstrap/catalogmapping"
@@ -20,10 +21,12 @@ import (
 	downstreamcallbackcredentialreader "github.com/dujiao-next/internal/modules/downstreamcallback/infrastructure/credentialreader"
 	downstreamcallbackorderreader "github.com/dujiao-next/internal/modules/downstreamcallback/infrastructure/orderreader"
 	downstreamcallbackqueue "github.com/dujiao-next/internal/modules/downstreamcallback/infrastructure/queueadapter"
+	fulfillmentapp "github.com/dujiao-next/internal/modules/fulfillment/application"
 	adminapitokenapp "github.com/dujiao-next/internal/modules/identity/adminapitoken/application"
 	notificationapp "github.com/dujiao-next/internal/modules/notification/application"
 	notificationasyncqueue "github.com/dujiao-next/internal/modules/notification/infrastructure/asyncqueue"
 	notificationfeishu "github.com/dujiao-next/internal/modules/notification/infrastructure/feishu"
+	orderapp "github.com/dujiao-next/internal/modules/order/application"
 	subscriptionauth "github.com/dujiao-next/internal/modules/order/application/subscriptionauthorization"
 	paymentapp "github.com/dujiao-next/internal/modules/payment/application"
 	paymentqueue "github.com/dujiao-next/internal/modules/payment/infrastructure/queueadapter"
@@ -32,6 +35,7 @@ import (
 	procurementmapping "github.com/dujiao-next/internal/modules/procurement/infrastructure/mappingreader"
 	procurementnotification "github.com/dujiao-next/internal/modules/procurement/infrastructure/notificationadapter"
 	procurementorder "github.com/dujiao-next/internal/modules/procurement/infrastructure/orderreader"
+	procurementpaymentguard "github.com/dujiao-next/internal/modules/procurement/infrastructure/paymentguard"
 	procurementqueue "github.com/dujiao-next/internal/modules/procurement/infrastructure/queueadapter"
 	procurementupstream "github.com/dujiao-next/internal/modules/procurement/infrastructure/upstreamgateway"
 	reconciliationapp "github.com/dujiao-next/internal/modules/reconciliation/application"
@@ -56,15 +60,17 @@ func (c *Container) initIntegrationServices() {
 	c.NotificationLogService = notificationapp.NewLogService(c.NotificationLogRepo)
 	c.DashboardService = dashboardapp.NewService(c.DashboardRepo, c.SettingService)
 	telegramNotifyService := notifyapp.NewService(c.SettingService, c.Config.TelegramAuth, notifybotapi.New())
+	notificationQueue := notificationasyncqueue.New(c.QueueClient)
 	c.NotificationService = notificationapp.NewService(
 		c.SettingService,
 		c.EmailSender,
-		notificationasyncqueue.New(c.QueueClient),
+		notificationQueue,
 		c.DashboardService,
 		c.NotificationLogService,
 		telegramNotifyService,
 		notificationfeishu.New(),
 	)
+	notificationQueue.SetFallbackDispatcher(c.NotificationService.Dispatch)
 	c.ApiCredentialService = apicredentialapp.NewService(c.ApiCredentialRepo)
 	c.SiteConnectionService = siteconnectionapp.NewService(c.SiteConnectionRepo, c.Config.App.SecretKey, "uploads")
 	mediaCore := contentapp.NewMediaService(
@@ -105,6 +111,21 @@ func (c *Container) initIntegrationServices() {
 		Deliverer:   downstreamcallbackclient.New(),
 	})
 	checkoutReservations := checkoutreservation.New(c.PaymentStore, paymentreservations.New(c.SiteConnectionService))
+	var autoFulfillFn func(orderID uint) error
+	if c.FulfillmentService != nil {
+		fulfillments := c.FulfillmentService
+		autoFulfillFn = func(orderID uint) error {
+			_, err := fulfillments.CreateAuto(orderID)
+			if err == nil ||
+				errors.Is(err, fulfillmentapp.ErrFulfillmentExists) ||
+				errors.Is(err, fulfillmentapp.ErrFulfillmentNotAuto) ||
+				errors.Is(err, orderapp.ErrOrderStatusInvalid) ||
+				errors.Is(err, orderapp.ErrOrderNotFound) {
+				return nil
+			}
+			return err
+		}
+	}
 	c.PaymentService = paymentapp.NewPaymentService(paymentapp.PaymentServiceOptions{
 		OrderStore:              c.OrderStore,
 		ProductRepo:             c.ProductRepo,
@@ -115,7 +136,7 @@ func (c *Container) initIntegrationServices() {
 		WalletRepo:              c.WalletRepo,
 		UserStore:               c.UserStore,
 		ExternalIdentityStore:   c.ExternalIdentityStore,
-		Queue:                   paymentqueue.New(c.QueueClient),
+		Queue:                   paymentqueue.NewWithOrderQueue(c.QueueClient, c.OrderQueue),
 		WalletService:           c.WalletService,
 		SettingService:          c.SettingService,
 		DefaultEmailConfig:      c.Config.Email,
@@ -126,18 +147,22 @@ func (c *Container) initIntegrationServices() {
 		ResellerAccounting:      c.ResellerAccountingLedger,
 		CheckoutReservations:    checkoutReservations,
 		PlanEligibility:         c.ProductMappingService,
+		AutoFulfill:             autoFulfillFn,
 	})
+	queueEnabled := c.QueueClient != nil && c.QueueClient.Enabled()
 	c.ProcurementOrderService = procurementapp.NewService(procurementapp.Options{
-		Repository:         c.ProcurementOrderRepo,
-		Orders:             procurementorder.New(c.OrderStore),
-		ProductMappings:    procurementmapping.NewProducts(c.ProductMappingRepo),
-		SKUMappings:        procurementmapping.NewSKUs(c.SKUMappingRepo),
-		Connections:        procurementupstream.New(c.SiteConnectionService),
-		Queue:              procurementqueue.New(c.QueueClient),
-		OrderLifecycle:     c.ProcurementOrderRepo.NewLifecycle(c.QueueClient, c.SettingService, c.Config.Email),
-		DownstreamCallback: c.DownstreamCallbackService,
-		BotNotifier:        c.FulfillmentService,
-		Notifications:      procurementnotification.New(c.NotificationService),
+		Repository:                c.ProcurementOrderRepo,
+		Orders:                    procurementorder.New(c.OrderStore),
+		ProductMappings:           procurementmapping.NewProducts(c.ProductMappingRepo),
+		SKUMappings:               procurementmapping.NewSKUs(c.SKUMappingRepo),
+		Connections:               procurementupstream.New(c.SiteConnectionService),
+		Queue:                     procurementqueue.New(c.QueueClient),
+		OrderLifecycle:            c.ProcurementOrderRepo.NewLifecycle(c.StatusEmailQueue, c.SettingService, c.Config.Email),
+		DownstreamCallback:        c.DownstreamCallbackService,
+		BotNotifier:               c.FulfillmentService,
+		Notifications:             procurementnotification.New(c.NotificationService),
+		PaymentGuard:              procurementpaymentguard.New(c.PaymentStore),
+		EnableAsyncSubmitFallback: !queueEnabled,
 	})
 	c.ReconciliationService = reconciliationapp.NewService(reconciliationapp.Options{
 		Jobs: c.ReconciliationJobRepo, Items: c.ReconciliationItemRepo,
@@ -169,6 +194,7 @@ func (c *Container) initIntegrationServices() {
 		ProcurementService:    c.ProcurementOrderService,
 		FulfillmentService:    c.FulfillmentService,
 		QueueClient:           c.QueueClient,
+		OrderQueue:            c.OrderQueue,
 		Reservations:          checkoutReservations,
 	})
 }

@@ -1,6 +1,7 @@
 package application
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -97,18 +98,54 @@ func (s *Service) createProcurementForSingleOrder(order *procurementdomain.Local
 		}
 	}
 
+	blockedBySandbox := false
+	blockReason := ""
+	if s.paymentGuard != nil {
+		allowed, reason, guardErr := s.paymentGuard.AllowUpstreamProcurement(order.ID, order.ParentID)
+		if guardErr != nil {
+			logger.Warnw("procurement_payment_environment_check_failed",
+				"local_order_id", order.ID,
+				"local_order_no", order.OrderNo,
+				"error", guardErr,
+			)
+		} else if !allowed {
+			blockedBySandbox = true
+			blockReason = strings.TrimSpace(reason)
+			if blockReason == "" {
+				blockReason = "sandbox_payment_upstream_blocked: payment_environment_not_live"
+			}
+		}
+	}
+
 	procOrder := &procurementdomain.Order{
 		ConnectionID:    connectionID,
 		LocalOrderID:    order.ID,
 		LocalOrderNo:    order.OrderNo,
-		Status:          "pending",
+		Status:          constants.ProcurementStatusPending,
 		LocalSellAmount: order.TotalAmount,
 		Currency:        order.Currency,
 		TraceID:         uuid.NewString(),
 	}
+	if blockedBySandbox {
+		procOrder.Status = constants.ProcurementStatusRejected
+		procOrder.ErrorMessage = blockReason
+	}
 
 	if err := s.procRepo.Create(procOrder); err != nil {
 		return fmt.Errorf("create procurement order: %w", err)
+	}
+
+	if blockedBySandbox {
+		logger.Warnw("sandbox_payment_upstream_blocked",
+			"stage", "procurement_create",
+			"procurement_order_id", procOrder.ID,
+			"local_order_id", order.ID,
+			"local_order_no", order.OrderNo,
+			"connection_id", connectionID,
+			"reason", blockReason,
+		)
+		s.rollbackLocalOrderOnProcurementFailure(procOrder, blockReason)
+		return nil
 	}
 
 	logger.Infow("procurement_order_created",
@@ -117,14 +154,25 @@ func (s *Service) createProcurementForSingleOrder(order *procurementdomain.Local
 		"connection_id", connectionID,
 	)
 
-	// 入队提交任务
+	// 入队提交任务；无队列模式下降级为受控异步提交（DB 补偿循环兜底重试）
 	if s.queue != nil {
 		if err := s.queue.EnqueueSubmit(procOrder.ID, 0); err != nil {
 			logger.Warnw("procurement_enqueue_submit_failed",
 				"procurement_order_id", procOrder.ID,
 				"error", err,
 			)
+			if errors.Is(err, procurementcontract.ErrQueueDisabled) && s.enableAsyncSubmitFallback && s.fallbackSubmitRunner != nil {
+				procID := procOrder.ID
+				s.fallbackSubmitRunner.Submit(fmt.Sprintf("procurement_submit:%d", procID), func(_ context.Context) error {
+					return s.SubmitToUpstream(procID)
+				})
+			}
 		}
+	} else if s.enableAsyncSubmitFallback && s.fallbackSubmitRunner != nil {
+		procID := procOrder.ID
+		s.fallbackSubmitRunner.Submit(fmt.Sprintf("procurement_submit:%d", procID), func(_ context.Context) error {
+			return s.SubmitToUpstream(procID)
+		})
 	}
 
 	return nil

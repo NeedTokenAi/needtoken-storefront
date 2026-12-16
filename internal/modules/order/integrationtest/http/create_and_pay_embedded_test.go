@@ -117,3 +117,74 @@ func TestCreateAndPayExposesEmbeddedMoinCashFieldsWithoutLeakingSecrets(t *testi
 		})
 	}
 }
+
+type failingOrderCreateService struct {
+	err error
+}
+
+func (f failingOrderCreateService) CreateOrder(orderhttp.CreateOrderInput) (*orderdomain.Order, error) {
+	return nil, f.err
+}
+
+func (f failingOrderCreateService) CreateGuestOrder(orderhttp.CreateGuestOrderInput) (*orderdomain.Order, error) {
+	return nil, f.err
+}
+
+func TestMemberAndGuestOrderCreateMapErrQueueUnavailable(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := orderhttp.NewCreateHandler(failingOrderCreateService{err: orderhttp.ErrQueueUnavailable}, nil, nil, nil)
+
+	for _, tc := range []struct {
+		name string
+		fn   gin.HandlerFunc
+		body string
+	}{
+		{
+			name: "member POST /orders",
+			fn:   handler.CreateOrder,
+			body: `{"items":[{"product_id":1,"sku_id":2,"quantity":1}]}`,
+		},
+		{
+			name: "member POST /orders/create-and-pay",
+			fn:   handler.CreateOrderAndPay,
+			body: `{"items":[{"product_id":1,"sku_id":2,"quantity":1}],"channel_id":5}`,
+		},
+		{
+			name: "guest POST /guest/orders",
+			fn:   handler.CreateGuestOrder,
+			body: `{"items":[{"product_id":1,"sku_id":2,"quantity":1}],"email":"buyer@example.com","order_password":"secret-password"}`,
+		},
+		{
+			name: "guest POST /guest/orders/create-and-pay",
+			fn:   handler.CreateGuestOrderAndPay,
+			body: `{"items":[{"product_id":1,"sku_id":2,"quantity":1}],"email":"buyer@example.com","order_password":"secret-password","channel_id":5}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set("user_id", uint(7)); c.Next() })
+			router.POST("/orders", tc.fn)
+
+			req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept-Language", "en-US")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			var envelope struct {
+				StatusCode int    `json:"status_code"`
+				Msg        string `json:"msg"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+				t.Fatalf("decode response: %v body=%s", err, rec.Body.String())
+			}
+			if envelope.StatusCode != 500 {
+				t.Fatalf("status_code = %d, want 500; body=%s", envelope.StatusCode, rec.Body.String())
+			}
+			if strings.Contains(strings.ToLower(envelope.Msg), "failed to create order") ||
+				!strings.Contains(strings.ToLower(envelope.Msg), "queue") {
+				t.Fatalf("expected queue_unavailable message, got %q (body=%s)", envelope.Msg, rec.Body.String())
+			}
+		})
+	}
+}

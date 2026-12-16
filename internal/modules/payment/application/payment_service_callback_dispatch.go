@@ -1,7 +1,9 @@
 package application
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
@@ -38,7 +40,7 @@ func (s *PaymentService) enqueueOrderPaidAsync(order *orderdomain.Order, payment
 			}
 		}
 	}
-	if s.queue != nil && s.queue.Enabled() && !isOrderFullyAutoFulfill(order) {
+	if s.queue != nil && !isOrderFullyAutoFulfill(order) {
 		// 完全自动交付的订单会紧接着发送含卡密内容的"已完成"邮件，跳过"已支付"邮件避免重复打扰
 		if _, err := orderapp.EnqueueStatusEmailTaskIfEligible(s.orderRepo, s.queue, s.settingService, s.defaultEmailConfig, order.ID, constants.OrderStatusPaid); err != nil {
 			log.Warnw("payment_enqueue_status_email_failed",
@@ -66,8 +68,33 @@ func (s *PaymentService) enqueueOrderPaidAsync(order *orderdomain.Order, payment
 
 	// Procurement creation must not depend on the Redis queue switch.
 	s.enqueueProcurementAsync(order, log)
-	if s.queue == nil || !s.queue.Enabled() {
-		return
+	dispatchAutoFulfill := func(targetOrderID uint, isChild bool) {
+		if s.queue != nil && s.queue.Enabled() {
+			if err := s.queue.EnqueueOrderAutoFulfill(targetOrderID); err != nil {
+				if isChild {
+					log.Warnw("payment_enqueue_auto_fulfill_failed",
+						"order_id", order.ID,
+						"child_order_id", targetOrderID,
+						"order_no", order.OrderNo,
+						"error", err,
+					)
+				} else {
+					log.Warnw("payment_enqueue_auto_fulfill_failed",
+						"order_id", targetOrderID,
+						"order_no", order.OrderNo,
+						"error", err,
+					)
+				}
+			}
+			return
+		}
+		if s.autoFulfill == nil || s.autoFulfillRunner == nil {
+			return
+		}
+		taskName := fmt.Sprintf("auto_fulfill:%d", targetOrderID)
+		s.autoFulfillRunner.Submit(taskName, func(_ context.Context) error {
+			return s.autoFulfill(targetOrderID)
+		})
 	}
 	if len(order.Children) > 0 {
 		for _, child := range order.Children {
@@ -75,14 +102,7 @@ func (s *PaymentService) enqueueOrderPaidAsync(order *orderdomain.Order, payment
 				s.enqueueManualFulfillmentPendingAsync(&child, order, log)
 			}
 			if shouldAutoFulfill(&child) {
-				if err := s.queue.EnqueueOrderAutoFulfill(child.ID); err != nil {
-					log.Warnw("payment_enqueue_auto_fulfill_failed",
-						"order_id", order.ID,
-						"child_order_id", child.ID,
-						"order_no", order.OrderNo,
-						"error", err,
-					)
-				}
+				dispatchAutoFulfill(child.ID, true)
 			}
 		}
 		// B 侧：订单支付成功后检查是否需要回调下游
@@ -93,13 +113,7 @@ func (s *PaymentService) enqueueOrderPaidAsync(order *orderdomain.Order, payment
 		s.enqueueManualFulfillmentPendingAsync(order, nil, log)
 	}
 	if shouldAutoFulfill(order) {
-		if err := s.queue.EnqueueOrderAutoFulfill(order.ID); err != nil {
-			log.Warnw("payment_enqueue_auto_fulfill_failed",
-				"order_id", order.ID,
-				"order_no", order.OrderNo,
-				"error", err,
-			)
-		}
+		dispatchAutoFulfill(order.ID, false)
 	}
 	// B 侧：订单支付成功后检查是否需要回调下游
 	s.enqueueDownstreamCallbackAsync(order, log)
