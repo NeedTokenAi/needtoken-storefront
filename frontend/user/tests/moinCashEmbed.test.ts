@@ -18,6 +18,7 @@ import {
   MOIN_EMBED_PROTOCOL,
   normalizeMoinLocale,
   parseMoinEmbedMessage,
+  resolveEmbeddedCheckoutAmounts,
   resolveMoinEmbedOrigin,
   sanitizeMoinVisualTheme,
 } from '../src/templates/needtoken/lib/moinCashEmbedProtocol.ts'
@@ -236,6 +237,74 @@ test('iframe sandbox attribute grants required checkout permissions without unsa
   }
 })
 
+test('resolveEmbeddedCheckoutAmounts prioritizes settlement payable_amount/currency and exposes origin order amount on FX conversion', () => {
+  const formatPrice = (amount: string, currency?: string) => (currency ? `${amount} ${currency}` : amount)
+
+  // 1. CNY 订单 33.28 换汇为 USD 4.66：弹窗标题与收银台严格展示 4.66 USD，并柔和保留原金额 33.28 CNY
+  const fx = resolveEmbeddedCheckoutAmounts(
+    {
+      payable_amount: '4.66',
+      currency: 'USD',
+      online_pay_amount: '33.28',
+      fee_amount: '0.00',
+      fee_policy: 'none',
+      order: { total_amount: '33.28', currency: 'CNY' },
+    },
+    'CNY',
+    formatPrice,
+  )
+  assert.equal(fx.isCrossCurrency, true)
+  assert.equal(fx.settlementAmountRaw, '4.66')
+  assert.equal(fx.settlementCurrency, 'USD')
+  assert.equal(fx.amountDisplay, '4.66 USD')
+  assert.equal(fx.orderAmountDisplay, '33.28 CNY')
+
+  // 2. 余额部分抵扣 + 换汇：原金额展示本次在线折算部分 online_pay_amount
+  const partialWalletFx = resolveEmbeddedCheckoutAmounts(
+    {
+      payable_amount: '3.26',
+      currency: 'USD',
+      online_pay_amount: '23.28',
+      order: { total_amount: '33.28', currency: 'CNY' },
+    },
+    'CNY',
+    formatPrice,
+  )
+  assert.equal(partialWalletFx.isCrossCurrency, true)
+  assert.equal(partialWalletFx.amountDisplay, '3.26 USD')
+  assert.equal(partialWalletFx.orderAmountDisplay, '23.28 CNY')
+
+  // 3. 同币种含客户承担手续费：主展示 payable_amount（含手续费），不重复展示原金额
+  const sameCurrencyFee = resolveEmbeddedCheckoutAmounts(
+    {
+      payable_amount: '10.30',
+      currency: 'USD',
+      fee_amount: '0.30',
+      fee_policy: 'customer_surcharge',
+      online_pay_amount: '10.00',
+      order: { total_amount: '10.00', currency: 'USD' },
+    },
+    'USD',
+    formatPrice,
+  )
+  assert.equal(sameCurrencyFee.isCrossCurrency, false)
+  assert.equal(sameCurrencyFee.amountDisplay, '10.30 USD')
+  assert.equal(sameCurrencyFee.orderAmountDisplay, '')
+
+  // 4. 向后兼容旧接口（缺少 payable_amount 与 currency）
+  const legacy = resolveEmbeddedCheckoutAmounts(
+    {
+      online_pay_amount: '19.99',
+      order: { total_amount: '19.99', currency: 'USD' },
+    },
+    'CNY',
+    formatPrice,
+  )
+  assert.equal(legacy.isCrossCurrency, false)
+  assert.equal(legacy.amountDisplay, '19.99 USD')
+  assert.equal(legacy.orderAmountDisplay, '')
+})
+
 test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, guest banner and i18n cleanly', () => {
   const embedVue = fs.readFileSync(
     path.join(USER_ROOT, 'src/templates/needtoken/components/MoinCashEmbed.vue'),
@@ -263,11 +332,15 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
   assert.equal(embedVue.includes('isTrustedMoinOrigin'), true)
   assert.equal(embedVue.includes('EMBED_LOAD_TIMEOUT'), true)
 
-  // Offer page keeps GuestAutoPasswordBanner visible and verifies via server capture/detail
+  // Offer page keeps GuestAutoPasswordBanner visible, aligns FX payable_amount/currency and verifies via server capture/detail
   assert.equal(offerPane.includes('MoinCashEmbed'), true)
   assert.equal(offerPane.includes('GuestAutoPasswordBanner'), true)
   assert.equal(offerPane.includes('isEmbeddedMoinCashPayment'), true)
+  assert.equal(offerPane.includes('resolveEmbeddedCheckoutAmounts'), true)
+  assert.equal(offerPane.includes(':order-amount-display="embeddedSession.orderAmountDisplay"'), true)
   assert.equal(offerPane.includes('capturePayment'), true)
+  assert.equal(embedVue.includes('data-moin-embed-amount'), true)
+  assert.equal(embedVue.includes('data-moin-embed-origin-amount'), true)
 
   // /pay mounts inline MoinCashEmbed and triggers server capture on paid
   assert.equal(paymentView.includes('<MoinCashEmbed'), true)
@@ -301,6 +374,7 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
     'reopenCheckout',
     'offerSessionTitle',
     'offerSessionDesc',
+    'orderAmountLabel',
     'verifyingTitle',
     'verifyingDesc',
     'statusPending',

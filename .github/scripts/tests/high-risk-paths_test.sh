@@ -112,6 +112,7 @@ high_risk_cases=(
   "frontend/user/src/i18n/locales/en-US.json"
   "frontend/user/src/i18n/locales/zh-CN.json"
   "frontend/user/src/i18n/locales/zh-TW.json"
+  "frontend/user/tests/moinCashEmbed.test.ts"
   "frontend/user/tests/subscriptionAuthorization.test.ts"
   "internal/app/container/services_integration.go"
   "internal/architecture/catalog_module_structure_test.go"

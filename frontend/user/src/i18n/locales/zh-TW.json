@@ -1573,6 +1573,7 @@
       "reopenCheckout": "開啟站內收銀台",
       "offerSessionTitle": "訂單已建立 · 請完成站內付款",
       "offerSessionDesc": "您可在站內彈窗直接完成付款，系統核實入帳後將自動前往交付與授權頁。",
+      "orderAmountLabel": "原訂單金額",
       "verifyingTitle": "付款已確認，正在核對入帳...",
       "verifyingDesc": "正在與伺服端同步最終入帳狀態，核實完成後將自動跳轉至訂單交付頁。",
       "statusPending": "待付款",

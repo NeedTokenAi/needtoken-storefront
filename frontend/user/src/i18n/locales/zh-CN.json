@@ -1521,6 +1521,7 @@
       "reopenCheckout": "打开站内收银台",
       "offerSessionTitle": "订单已创建 · 请完成站内付款",
       "offerSessionDesc": "您可在站内弹窗直接完成支付，系统核实入账后将自动前往交付与授权页。",
+      "orderAmountLabel": "原订单金额",
       "verifyingTitle": "支付已确认，正在核对入账...",
       "verifyingDesc": "正在与服务端同步最终入账状态，核实完成后将自动跳转至订单交付页。",
       "statusPending": "待支付",

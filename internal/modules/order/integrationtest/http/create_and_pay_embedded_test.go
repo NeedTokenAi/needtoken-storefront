@@ -188,3 +188,134 @@ func TestMemberAndGuestOrderCreateMapErrQueueUnavailable(t *testing.T) {
 		})
 	}
 }
+
+type fxStubOrderCreateService struct{}
+
+func (fxStubOrderCreateService) CreateOrder(orderhttp.CreateOrderInput) (*orderdomain.Order, error) {
+	return &orderdomain.Order{
+		ID:          21,
+		OrderNo:     "NT20261216FX01",
+		Currency:    "CNY",
+		TotalAmount: money.FromDecimal(decimal.RequireFromString("33.28")),
+	}, nil
+}
+
+func (fxStubOrderCreateService) CreateGuestOrder(orderhttp.CreateGuestOrderInput) (*orderdomain.Order, error) {
+	return &orderdomain.Order{
+		ID:          22,
+		OrderNo:     "NT20261216FX02",
+		Currency:    "CNY",
+		TotalAmount: money.FromDecimal(decimal.RequireFromString("33.28")),
+	}, nil
+}
+
+type fxStubOrderPaymentCreator struct {
+	payment         *paymentdomain.Payment
+	onlinePayAmount money.Amount
+}
+
+func (s fxStubOrderPaymentCreator) CreatePayment(orderhttp.CreatePaymentInput) (*orderhttp.CreatePaymentResult, error) {
+	return &orderhttp.CreatePaymentResult{
+		Payment:          s.payment,
+		OnlinePayAmount:  s.onlinePayAmount,
+		WalletPaidAmount: money.FromDecimal(decimal.Zero),
+	}, nil
+}
+
+func TestCreateAndPayReturnsSettlementAndFeeFieldsForExchangeRate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const publicToken = "fedcba9876543210fedcba9876543210"
+
+	fxPayment := &paymentdomain.Payment{
+		ID:              108,
+		OrderID:         21,
+		ChannelID:       1,
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "card",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		Amount:          money.FromDecimal(decimal.RequireFromString("4.66")),
+		Currency:        "USD",
+		FeeAmount:       money.FromDecimal(decimal.RequireFromString("0.50")),
+		FeePolicy:       constants.PaymentFeePolicyCustomerSurcharge,
+		PayURL:          "https://checkout.moin.cash/checkout/l/" + publicToken,
+		ProviderPayload: jsonmap.JSON{
+			"moincash_public_token": publicToken,
+			"moincash_ui_mode":      "embedded",
+			"exchange_rate":         "0.14",
+			"original_amount":       "33.28",
+			"original_currency":     "CNY",
+		},
+	}
+
+	handler := orderhttp.NewCreateHandler(
+		fxStubOrderCreateService{},
+		nil,
+		nil,
+		fxStubOrderPaymentCreator{
+			payment:         fxPayment,
+			onlinePayAmount: money.FromDecimal(decimal.RequireFromString("33.28")),
+		},
+	)
+
+	for _, tc := range []struct {
+		name string
+		fn   gin.HandlerFunc
+		body string
+	}{
+		{
+			name: "member create-and-pay with fx settlement fields",
+			fn:   handler.CreateOrderAndPay,
+			body: `{"items":[{"product_id":34,"sku_id":66,"quantity":1}],"channel_id":1}`,
+		},
+		{
+			name: "guest create-and-pay with fx settlement fields",
+			fn:   handler.CreateGuestOrderAndPay,
+			body: `{"items":[{"product_id":34,"sku_id":66,"quantity":1}],"email":"buyer@example.com","order_password":"secret-password","channel_id":1}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set("user_id", uint(7)); c.Next() })
+			router.POST("/create-and-pay", tc.fn)
+
+			req := httptest.NewRequest(http.MethodPost, "/create-and-pay", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			var envelope struct {
+				StatusCode int            `json:"status_code"`
+				Data       map[string]any `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if envelope.StatusCode != 0 {
+				t.Fatalf("status_code = %d, want 0; body=%s", envelope.StatusCode, rec.Body.String())
+			}
+			if envelope.Data["currency"] != "USD" {
+				t.Fatalf("currency = %v, want USD", envelope.Data["currency"])
+			}
+			if envelope.Data["payable_amount"] != "4.66" {
+				t.Fatalf("payable_amount = %v, want 4.66", envelope.Data["payable_amount"])
+			}
+			if envelope.Data["fee_amount"] != "0.50" {
+				t.Fatalf("fee_amount = %v, want 0.50", envelope.Data["fee_amount"])
+			}
+			if envelope.Data["fee_policy"] != constants.PaymentFeePolicyCustomerSurcharge {
+				t.Fatalf("fee_policy = %v, want %q", envelope.Data["fee_policy"], constants.PaymentFeePolicyCustomerSurcharge)
+			}
+			// 保留既有字段，100% 向后兼容
+			if envelope.Data["online_pay_amount"] != "33.28" {
+				t.Fatalf("online_pay_amount = %v, want 33.28", envelope.Data["online_pay_amount"])
+			}
+			if envelope.Data["embed_origin"] != "https://checkout.moin.cash" {
+				t.Fatalf("embed_origin = %v, want https://checkout.moin.cash", envelope.Data["embed_origin"])
+			}
+			orderMap, ok := envelope.Data["order"].(map[string]any)
+			if !ok || orderMap["currency"] != "CNY" || orderMap["total_amount"] != "33.28" {
+				t.Fatalf("unexpected order snapshot: %+v", envelope.Data["order"])
+			}
+		})
+	}
+}

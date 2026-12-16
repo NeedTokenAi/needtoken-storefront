@@ -18,8 +18,17 @@
             <h1 :id="dialogTitleId" class="nt-moin-dialog-title">
               {{ t('payment.moincashEmbed.modalTitle') }}
             </h1>
-            <p v-if="orderMetaText" class="nt-moin-dialog-sub">
-              {{ orderMetaText }}
+            <p v-if="orderMetaText" class="nt-moin-dialog-sub" data-moin-embed-meta>
+              <span v-if="orderNo" class="nt-moin-dialog-order-no">{{ orderNo }}</span>
+              <span v-if="orderNo && amountDisplay" class="nt-moin-dialog-sep" aria-hidden="true">·</span>
+              <strong v-if="amountDisplay" class="nt-moin-dialog-amount" data-moin-embed-amount>{{ amountDisplay }}</strong>
+              <span
+                v-if="amountDisplay && orderAmountDisplay"
+                class="nt-moin-dialog-origin-amount"
+                data-moin-embed-origin-amount
+              >
+                ({{ orderAmountDisplay }})
+              </span>
             </p>
           </div>
         </div>
@@ -175,7 +184,14 @@
           <LockKeyhole :size="13" />
         </span>
         <span class="nt-moin-inline-label">{{ channelName || t('payment.channelTypes.moincash') }}</span>
-        <span v-if="amountDisplay" class="nt-moin-inline-amount">{{ amountDisplay }}</span>
+        <span v-if="amountDisplay" class="nt-moin-inline-amount" data-moin-embed-amount>{{ amountDisplay }}</span>
+        <span
+          v-if="amountDisplay && orderAmountDisplay"
+          class="nt-moin-inline-origin-amount"
+          data-moin-embed-origin-amount
+        >
+          ({{ orderAmountDisplay }})
+        </span>
       </div>
       <span v-if="statusPill" class="nt-moin-status-pill" :class="`is-${statusPill.tone}`" role="status">
         <LoaderCircle v-if="statusPill.spin" :size="12" class="nt-moin-spin" aria-hidden="true" />
@@ -342,6 +358,7 @@ const props = withDefaults(defineProps<{
   open?: boolean
   orderNo?: string
   amountDisplay?: string
+  orderAmountDisplay?: string
   channelName?: string
   verifying?: boolean
   verifyError?: string
@@ -355,6 +372,7 @@ const props = withDefaults(defineProps<{
   open: false,
   orderNo: '',
   amountDisplay: '',
+  orderAmountDisplay: '',
   channelName: '',
   verifying: false,
   verifyError: '',
@@ -911,16 +929,51 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 .nt-moin-dialog-sub {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
   margin: 2px 0 0;
   font-size: 12px;
   color: var(--ui-text-muted, #667770);
   font-variant-numeric: tabular-nums;
+}
+
+.nt-moin-dialog-order-no {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.nt-moin-dialog-sep {
+  flex: none;
+  opacity: 0.65;
+}
+
+.nt-moin-dialog-amount {
+  flex: none;
+  font-weight: 650;
+  color: var(--ui-text-primary, #0f1714);
+}
+
+:global(.dark) .nt-moin-dialog-amount {
+  color: var(--ui-text-primary, #e8edf3);
+}
+
+.nt-moin-dialog-origin-amount {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--ui-text-muted, #667770);
+  opacity: 0.85;
+}
+
 :global(.dark) .nt-moin-dialog-sub {
+  color: var(--ui-text-muted, #94a3b8);
+}
+
+:global(.dark) .nt-moin-dialog-origin-amount {
   color: var(--ui-text-muted, #94a3b8);
 }
 
@@ -1075,6 +1128,18 @@ dialog.nt-moin-dialog::backdrop {
 
 :global(.dark) .nt-moin-inline-amount {
   color: var(--ui-accent, #10b981);
+}
+
+.nt-moin-inline-origin-amount {
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--ui-text-muted, #667770);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+:global(.dark) .nt-moin-inline-origin-amount {
+  color: var(--ui-text-muted, #94a3b8);
 }
 
 /* 状态胶囊 */

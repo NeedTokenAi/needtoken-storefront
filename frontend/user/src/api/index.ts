@@ -50,6 +50,8 @@ export type {
     ResellerWithdrawApplyPayload,
     CreatePaymentPayload,
     PaymentCreateResult,
+    CreateOrderAndPayOrderSummary,
+    CreateOrderAndPayResult,
     CaptchaPayload,
     UpdateUsernamePayload,
     UserDeviceItem,

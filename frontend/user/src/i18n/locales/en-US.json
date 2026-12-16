@@ -1573,6 +1573,7 @@
       "reopenCheckout": "Open embedded checkout",
       "offerSessionTitle": "Order created · Complete payment in-page",
       "offerSessionDesc": "Finish payment in the checkout dialog. Once verified server-side, you will be taken straight to delivery and authorization.",
+      "orderAmountLabel": "Order amount",
       "verifyingTitle": "Payment received, verifying settlement...",
       "verifyingDesc": "Confirming final settlement with our server. You will be redirected to your order page automatically.",
       "statusPending": "Awaiting payment",

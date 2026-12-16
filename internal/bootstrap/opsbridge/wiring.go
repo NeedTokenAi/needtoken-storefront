@@ -540,8 +540,9 @@ type acquiringStoreAdapter struct {
 
 var safeChannelSummaryKeys = []string{
 	"app_id", "mch_id", "merchant_id", "pid", "client_id",
-	"api_url", "gateway_url", "notify_url", "return_url", "cancel_url",
+	"api_url", "gateway_url", "checkout_base_url", "notify_url", "return_url", "cancel_url",
 	"trade_type", "order_mode", "payment_environment",
+	"target_currency", "exchange_rate",
 	"allowed_currencies", "amount_precision", "ui_mode", "payment_method_filter", "remark",
 }
 
