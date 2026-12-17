@@ -100,6 +100,7 @@
                   :pay-url="paymentResult.pay_url"
                   :order-no="order.order_no"
                   :amount-display="payableAmountDisplay"
+                  :order-amount-display="moinCashOrderAmountDisplay"
                   :channel-name="resultChannelName"
                   :verifying="moinCashVerifying"
                   :verify-error="paymentAlert?.level === 'error' ? paymentAlert.message : ''"
@@ -549,7 +550,7 @@ const {
   openedPayWindow, cachedPayment, guestAuth, guestAuthError, walletLoading, useBalance,
   backLink, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
   selectedChannel, selectedChannelName, cachedChannelName, resultChannelName, interactionLabel,
-  paymentResultTitle, paymentGuideTitle, paymentGuideTip, showPayLink, showMoinCashEmbed, moinCashClientSecret, moinCashEmbedOrigin, moinCashVerifying, showTelegramPayHint, payLinkOpenedTip,
+  paymentResultTitle, paymentGuideTitle, paymentGuideTip, showPayLink, showMoinCashEmbed, moinCashClientSecret, moinCashEmbedOrigin, moinCashVerifying, moinCashOrderAmountDisplay, showTelegramPayHint, payLinkOpenedTip,
   cryptoWalletAddress, cryptoPaymentDetails, hasCryptoPaymentDetails, qrUsingPayLinkFallback, showQRCode, qrImageUrl,
   orderExpired, orderCanceled, paymentAlert, countdownExpired, countdownText, showCountdown, showResultView, pollingActive, orderItems,
   customerFeeApplied, customerFeeAmountDisplay, payableAmountDisplay, walletBalanceDisplay,

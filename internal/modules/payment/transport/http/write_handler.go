@@ -51,6 +51,7 @@ type CreatePaymentInput struct {
 	ChannelID     uint
 	UseBalance    bool
 	ClientIP      string
+	Locale        string
 	Context       context.Context
 	RequestScheme string
 }
@@ -132,6 +133,7 @@ func (h *WriteHandler) CreatePayment(c *gin.Context) {
 		ChannelID:     req.ChannelID,
 		UseBalance:    req.UseBalance,
 		ClientIP:      c.ClientIP(),
+		Locale:        i18n.ResolveLocale(c),
 		Context:       c.Request.Context(),
 		RequestScheme: ginutil.RequestScheme(c),
 	})
@@ -221,6 +223,7 @@ func (h *WriteHandler) CreateGuestPayment(c *gin.Context) {
 		ChannelID:     req.ChannelID,
 		UseBalance:    false,
 		ClientIP:      c.ClientIP(),
+		Locale:        i18n.ResolveLocale(c),
 		Context:       c.Request.Context(),
 		RequestScheme: ginutil.RequestScheme(c),
 	})

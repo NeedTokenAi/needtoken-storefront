@@ -319,3 +319,74 @@ func TestCreateAndPayReturnsSettlementAndFeeFieldsForExchangeRate(t *testing.T) 
 		})
 	}
 }
+
+type localeRecordingPaymentCreator struct {
+	payment      *paymentdomain.Payment
+	capturedLang string
+}
+
+func (s *localeRecordingPaymentCreator) CreatePayment(input orderhttp.CreatePaymentInput) (*orderhttp.CreatePaymentResult, error) {
+	s.capturedLang = input.Locale
+	return &orderhttp.CreatePaymentResult{
+		Payment:          s.payment,
+		OnlinePayAmount:  money.FromDecimal(decimal.RequireFromString("19.99")),
+		WalletPaidAmount: money.FromDecimal(decimal.Zero),
+	}, nil
+}
+
+func TestCreateAndPayPropagatesResolvedLocaleToPaymentCreator(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	embeddedPayment := &paymentdomain.Payment{
+		ID:              112,
+		OrderID:         11,
+		ChannelID:       5,
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "moincash",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		PayURL:          "https://moin.cash/checkout/l/0123456789abcdef0123456789abcdef",
+	}
+
+	for _, tc := range []struct {
+		name           string
+		guest          bool
+		xLang          string
+		acceptLanguage string
+		wantLocale     string
+	}{
+		{name: "member X-Lang en-US beats Accept-Language zh-CN", xLang: "en-US", acceptLanguage: "zh-CN,zh;q=0.9", wantLocale: constants.LocaleEnUS},
+		{name: "guest X-Lang zh-TW propagated", guest: true, xLang: "zh-TW", acceptLanguage: "en-US,en;q=0.9", wantLocale: constants.LocaleZhTW},
+		{name: "Accept-Language fallback when X-Lang absent", acceptLanguage: "en-US,en;q=0.9", wantLocale: constants.LocaleEnUS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := &localeRecordingPaymentCreator{payment: embeddedPayment}
+			handler := orderhttp.NewCreateHandler(stubOrderCreateService{}, nil, nil, recorder)
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set("user_id", uint(7)); c.Next() })
+			body := `{"items":[{"product_id":1,"sku_id":2,"quantity":1}],"channel_id":5}`
+			fn := handler.CreateOrderAndPay
+			if tc.guest {
+				body = `{"items":[{"product_id":1,"sku_id":2,"quantity":1}],"email":"buyer@example.com","order_password":"secret-password","channel_id":5}`
+				fn = handler.CreateGuestOrderAndPay
+			}
+			router.POST("/create-and-pay", fn)
+
+			req := httptest.NewRequest(http.MethodPost, "/create-and-pay", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			if tc.xLang != "" {
+				req.Header.Set("X-Lang", tc.xLang)
+			}
+			if tc.acceptLanguage != "" {
+				req.Header.Set("Accept-Language", tc.acceptLanguage)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("HTTP status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+			}
+			if recorder.capturedLang != tc.wantLocale {
+				t.Fatalf("CreatePaymentInput.Locale = %q, want %q", recorder.capturedLang, tc.wantLocale)
+			}
+		})
+	}
+}

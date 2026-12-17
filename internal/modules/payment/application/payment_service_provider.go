@@ -151,6 +151,10 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *o
 	extra["order_user_key"] = resolveTokenPayOrderUserKey(order)
 	extra["business_order_no"] = strings.TrimSpace(order.OrderNo)
 	extra["channel_id"] = strconv.FormatUint(uint64(channel.ID), 10)
+	resolvedLocale := strings.TrimSpace(input.Locale)
+	if resolvedLocale == "" && order != nil {
+		resolvedLocale = strings.TrimSpace(order.GuestLocale)
+	}
 	if order != nil {
 		if order.ExpiresAt != nil {
 			extra["expires_in_seconds"] = int(time.Until(*order.ExpiresAt).Seconds())
@@ -164,8 +168,11 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *o
 				}
 			}
 		}
-		localeCandidates := make([]string, 0, 6)
-		if loc := strings.TrimSpace(strings.ReplaceAll(order.GuestLocale, "_", "-")); loc != "" {
+		localeCandidates := make([]string, 0, 7)
+		if loc := strings.TrimSpace(strings.ReplaceAll(resolvedLocale, "_", "-")); loc != "" {
+			localeCandidates = append(localeCandidates, loc)
+		}
+		if loc := strings.TrimSpace(strings.ReplaceAll(order.GuestLocale, "_", "-")); loc != "" && !strings.EqualFold(loc, strings.ReplaceAll(resolvedLocale, "_", "-")) {
 			localeCandidates = append(localeCandidates, loc)
 		}
 		localeCandidates = append(localeCandidates, constants.LocaleZhCN, constants.LocaleZhTW, constants.LocaleEnUS, "en", "zh")
@@ -246,6 +253,7 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *o
 		Currency:       payment.Currency,
 		Email:          strings.TrimSpace(customerEmail),
 		ClientIP:       strings.TrimSpace(input.ClientIP),
+		Locale:         resolvedLocale,
 		ChannelType:    channel.ChannelType,
 		Extra:          extra,
 		ReturnURLQuery: returnURLQuery,

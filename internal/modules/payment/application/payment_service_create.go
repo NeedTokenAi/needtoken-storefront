@@ -30,6 +30,7 @@ type CreatePaymentInput struct {
 	ChannelID        uint
 	UseBalance       bool
 	ClientIP         string
+	Locale           string
 	Context          context.Context
 	ReturnBizType    string
 	ReturnBusinessNo string

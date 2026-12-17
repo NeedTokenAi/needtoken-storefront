@@ -29,6 +29,7 @@ type GatewayCreateInput struct {
 	ReturnURL      string
 	ReturnURLQuery map[string]string
 	ClientIP       string
+	Locale         string
 	ChannelType    string
 	Extra          jsonmap.JSON
 }

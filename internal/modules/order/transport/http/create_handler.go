@@ -43,6 +43,7 @@ type CreatePaymentInput struct {
 	ChannelID     uint
 	UseBalance    bool
 	ClientIP      string
+	Locale        string
 	Context       context.Context
 	RequestScheme string
 }
@@ -299,6 +300,7 @@ func (h *CreateHandler) respondCreateAndPay(c *gin.Context, order *orderdomain.O
 		ChannelID:     channelID,
 		UseBalance:    useBalance,
 		ClientIP:      c.ClientIP(),
+		Locale:        i18n.ResolveLocale(c),
 		Context:       c.Request.Context(),
 		RequestScheme: ginutil.RequestScheme(c),
 	})

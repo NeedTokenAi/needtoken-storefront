@@ -1121,3 +1121,95 @@ func TestMoinCashCancelPayment(t *testing.T) {
 	require.ErrorIs(t, err, paymentcontract.ErrGatewayConfigInvalid)
 	assert.Equal(t, prevCount, requestCount)
 }
+
+func TestMoinCashCreatePaymentLocalePropagationAndNormalization(t *testing.T) {
+	var capturedBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		capturedBody = map[string]any{}
+		_ = json.Unmarshal(raw, &capturedBody)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":           true,
+			"mode":         "unified",
+			"sessionId":    "770e8400-e29b-41d4-a716-446655440000",
+			"publicToken":  "0123456789abcdef0123456789abcdef",
+			"uiMode":       "embedded",
+			"checkoutPath": "/checkout/l/0123456789abcdef0123456789abcdef",
+			"checkoutUrl":  "https://moin.cash/checkout/l/0123456789abcdef0123456789abcdef",
+			"session": map[string]any{
+				"id":          "770e8400-e29b-41d4-a716-446655440000",
+				"environment": "sandbox",
+				"status":      "active",
+				"currency":    "USD",
+				"amount":      "10.00",
+			},
+		})
+	}))
+	defer server.Close()
+
+	adapter := &moinCashAdapter{
+		client: server.Client(),
+		now:    time.Now,
+	}
+	cfg := jsonmap.JSON{
+		"api_url":             server.URL,
+		"checkout_base_url":   "https://moin.cash",
+		"api_key":             "ck_test_locale_1234567890",
+		"webhook_secret":      "whsec_test_locale_1234567890",
+		"payment_environment": "sandbox",
+		"allowed_currencies":  "USD",
+		"amount_precision":    2,
+		"ui_mode":             "embedded",
+	}
+
+	cases := []struct {
+		name       string
+		rawLocale  string
+		wantLocale string
+	}{
+		{name: "zh-CN exact", rawLocale: "zh-CN", wantLocale: "zh-CN"},
+		{name: "zh_cn underscore", rawLocale: "zh_cn", wantLocale: "zh-CN"},
+		{name: "zh-Hans simplified", rawLocale: "zh-Hans", wantLocale: "zh-CN"},
+		{name: "zh bare", rawLocale: "zh", wantLocale: "zh-CN"},
+		{name: "zh-TW exact", rawLocale: "zh-TW", wantLocale: "zh-TW"},
+		{name: "zh-HK traditional", rawLocale: "zh-HK", wantLocale: "zh-TW"},
+		{name: "zh-MO traditional", rawLocale: "zh-MO", wantLocale: "zh-TW"},
+		{name: "zh-Hant traditional", rawLocale: "zh-Hant", wantLocale: "zh-TW"},
+		{name: "zh-Hant-TW traditional", rawLocale: "zh-Hant-TW", wantLocale: "zh-TW"},
+		{name: "en-US normalized to en", rawLocale: "en-US", wantLocale: "en"},
+		{name: "en-GB normalized to en", rawLocale: "en-GB", wantLocale: "en"},
+		{name: "en exact", rawLocale: "en", wantLocale: "en"},
+		{name: "es-ES normalized to es", rawLocale: "es-ES", wantLocale: "es"},
+		{name: "ru-RU normalized to ru", rawLocale: "ru-RU", wantLocale: "ru"},
+		{name: "Accept-Language list prioritizes first match", rawLocale: "en-US,en;q=0.9,zh-CN;q=0.8", wantLocale: "en"},
+		{name: "Accept-Language skips unsupported leading tag", rawLocale: "fr-FR,zh-TW;q=0.8", wantLocale: "zh-TW"},
+		{name: "empty omitted", rawLocale: "", wantLocale: ""},
+		{name: "unsupported omitted", rawLocale: "fr-FR,ja-JP;q=0.8", wantLocale: ""},
+		{name: "invalid characters omitted", rawLocale: "../../etc/passwd", wantLocale: ""},
+	}
+
+	for idx, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			capturedBody = nil
+			_, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+				PaymentID:   uint(100 + idx),
+				OrderNo:     "DJP20261217LOC" + string(rune('A'+idx)),
+				Amount:      money.FromDecimal(decimal.RequireFromString("10.00")),
+				Currency:    "USD",
+				Locale:      tc.rawLocale,
+				ChannelType: "moincash",
+			})
+			require.NoError(t, err)
+			val, exists := capturedBody["locale"]
+			if tc.wantLocale == "" {
+				assert.False(t, exists, "locale should be omitted for %q", tc.rawLocale)
+			} else {
+				require.True(t, exists, "locale should be present for %q", tc.rawLocale)
+				assert.Equal(t, tc.wantLocale, val)
+			}
+		})
+	}
+}

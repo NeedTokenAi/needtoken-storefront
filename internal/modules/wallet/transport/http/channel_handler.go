@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/dujiao-next/internal/i18n"
 	paymentpresenter "github.com/dujiao-next/internal/modules/payment/transport/presenter"
 
 	"github.com/dujiao-next/internal/platform/http/channelresponse"
@@ -162,6 +163,7 @@ func (h *ChannelHandler) CreateWalletRecharge(c *gin.Context) {
 		ChannelID: req.ChannelID,
 		Amount:    money.FromDecimal(amount),
 		ClientIP:  c.ClientIP(),
+		Locale:    i18n.ResolveLocale(c),
 		Context:   c.Request.Context(),
 	})
 	if err != nil {

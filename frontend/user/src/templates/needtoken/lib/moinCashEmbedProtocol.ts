@@ -1,9 +1,9 @@
 /**
- * Moin.Cash 嵌入式收银台桥接协议（严格对齐 cash-project `moincash:embed:v1`）。
+ * Moin.Cash 嵌入式收银台桥接协议（严格对齐 cash-project `moincash:embed:v1` / checkout-js v1.1.0）。
  *
  * - 零外部脚本依赖，彻底消除第三方 CDN 单点故障与白屏风险；
- * - 严格按 Origin + event.source + protocol + token 四重校验 postMessage；
- * - 视觉主题仅允许 cash-project 白名单内的 10 个纯视觉 Token。
+ * - 严格按 Origin + event.source + protocol + token 四重校验 postMessage（仅读自有属性，阻断原型链污染）；
+ * - 视觉主题仅允许 cash-project v1.1.0 白名单内的 12 个纯视觉与无框融合 Token（含 `frameless` / `hideHeader`）。
  */
 
 export const MOIN_EMBED_PROTOCOL = 'moincash:embed:v1' as const
@@ -43,6 +43,23 @@ export interface MoinVisualTheme {
   buttonRadius?: MoinButtonRadius
   fontFamily?: MoinFontFamily
   density?: MoinDensity
+  /** v1.1.0：去掉嵌入页内层卡片边框、圆角、阴影与冗余边距，原生融入宿主容器 */
+  frameless?: boolean
+  /** v1.1.0：隐藏嵌入页内部重复的「完成付款 / 应付金额」抬头（仍强制保留平台安全署名与沙箱/防误转警示） */
+  hideHeader?: boolean
+}
+
+export interface MoinMethodSelectedDetail {
+  method?: string
+  category?: string
+  [key: string]: unknown
+}
+
+export interface MoinAttemptCreatedDetail {
+  attemptId?: string | null
+  orderNo?: string | null
+  method?: string
+  [key: string]: unknown
 }
 
 export interface MoinReadyDetail {
@@ -95,6 +112,8 @@ export interface MoinErrorDetail {
 export type ParsedMoinEmbedEvent =
   | { type: 'ready'; payload: MoinReadyDetail }
   | { type: 'resize'; height: number; payload: Record<string, unknown> }
+  | { type: 'method_selected'; payload: MoinMethodSelectedDetail }
+  | { type: 'attempt_created'; payload: MoinAttemptCreatedDetail }
   | { type: 'status'; payload: MoinStatusDetail }
   | { type: 'paid'; payload: MoinPaidDetail }
   | { type: 'cancel'; payload: MoinCancelDetail }
@@ -308,57 +327,91 @@ export function isTrustedMoinOrigin(
   }
 }
 
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined
+}
+
 function cleanHexColor(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return STRICT_HEX_COLOR_RE.test(trimmed) ? trimmed : undefined
 }
 
+function cleanBooleanFlag(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value
+  if (typeof value !== 'string') return undefined
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'true' || normalized === '1') return true
+  if (normalized === 'false' || normalized === '0') return false
+  return undefined
+}
+
 /**
- * 严格白名单消毒纯视觉 Theme Token，拒绝非 Hex 颜色、CSS 注入及品牌身份字段。
+ * 严格白名单消毒纯视觉 Theme Token，仅读取对象自有属性，拒绝非 Hex 颜色、CSS 注入、原型链污染及品牌身份字段。
  */
 export function sanitizeMoinVisualTheme(input: unknown): MoinVisualTheme {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {}
   const src = input as Record<string, unknown>
   const out: MoinVisualTheme = {}
 
-  if (typeof src.colorScheme === 'string' && VALID_COLOR_SCHEMES.has(src.colorScheme.trim() as MoinColorScheme)) {
-    out.colorScheme = src.colorScheme.trim() as MoinColorScheme
+  const colorScheme = ownProp(src, 'colorScheme')
+  if (typeof colorScheme === 'string' && VALID_COLOR_SCHEMES.has(colorScheme.trim() as MoinColorScheme)) {
+    out.colorScheme = colorScheme.trim() as MoinColorScheme
   }
-  const themeColor = cleanHexColor(src.themeColor)
+  const themeColor = cleanHexColor(ownProp(src, 'themeColor'))
   if (themeColor) out.themeColor = themeColor
-  const backgroundColor = cleanHexColor(src.backgroundColor)
+  const backgroundColor = cleanHexColor(ownProp(src, 'backgroundColor'))
   if (backgroundColor) out.backgroundColor = backgroundColor
-  const surfaceColor = cleanHexColor(src.surfaceColor)
+  const surfaceColor = cleanHexColor(ownProp(src, 'surfaceColor'))
   if (surfaceColor) out.surfaceColor = surfaceColor
-  const textColor = cleanHexColor(src.textColor)
+  const textColor = cleanHexColor(ownProp(src, 'textColor'))
   if (textColor) out.textColor = textColor
-  const mutedTextColor = cleanHexColor(src.mutedTextColor)
+  const mutedTextColor = cleanHexColor(ownProp(src, 'mutedTextColor'))
   if (mutedTextColor) out.mutedTextColor = mutedTextColor
-  const borderColor = cleanHexColor(src.borderColor)
+  const borderColor = cleanHexColor(ownProp(src, 'borderColor'))
   if (borderColor) out.borderColor = borderColor
 
-  if (typeof src.buttonRadius === 'string' && VALID_RADII.has(src.buttonRadius.trim() as MoinButtonRadius)) {
-    out.buttonRadius = src.buttonRadius.trim() as MoinButtonRadius
+  const buttonRadius = ownProp(src, 'buttonRadius')
+  if (typeof buttonRadius === 'string' && VALID_RADII.has(buttonRadius.trim() as MoinButtonRadius)) {
+    out.buttonRadius = buttonRadius.trim() as MoinButtonRadius
   }
-  if (typeof src.fontFamily === 'string' && VALID_FONTS.has(src.fontFamily.trim() as MoinFontFamily)) {
-    out.fontFamily = src.fontFamily.trim() as MoinFontFamily
+  const fontFamily = ownProp(src, 'fontFamily')
+  if (typeof fontFamily === 'string' && VALID_FONTS.has(fontFamily.trim() as MoinFontFamily)) {
+    out.fontFamily = fontFamily.trim() as MoinFontFamily
   }
-  if (typeof src.density === 'string' && VALID_DENSITIES.has(src.density.trim() as MoinDensity)) {
-    out.density = src.density.trim() as MoinDensity
+  const density = ownProp(src, 'density')
+  if (typeof density === 'string' && VALID_DENSITIES.has(density.trim() as MoinDensity)) {
+    out.density = density.trim() as MoinDensity
   }
+  const frameless = cleanBooleanFlag(ownProp(src, 'frameless'))
+  if (frameless !== undefined) out.frameless = frameless
+  const hideHeader = cleanBooleanFlag(
+    ownProp(src, 'hideHeader') ?? ownProp(src, 'hide_header') ?? ownProp(src, 'hide-header'),
+  )
+  if (hideHeader !== undefined) out.hideHeader = hideHeader
   return out
 }
 
+export interface NeedtokenMoinThemeOptions {
+  /** 默认开启 v1.1.0 无框模式（从源头移除内层圆角卡片边框与冗余外边距） */
+  frameless?: boolean
+  /** 默认隐藏嵌入页内部重复的「完成付款 / 应付金额」抬头 */
+  hideHeader?: boolean
+}
+
 /**
- * 将 NeedToken 浅/暗双主题映射为 moin.cash 嵌入式白名单纯视觉 Token（严格 6 位 #RRGGBB 安全 Hex）。
- * - `backgroundColor` / `surfaceColor` / `borderColor` 均与外层弹窗面板色保持一致（亮色 `#ffffff`、暗色 `#0e1218`），
- *   消除四层套娃边框并实现无缝隐边融合，同时避免 8 位透明 Hex 在部分边界场景下的兼容风险。
+ * 将 NeedToken 浅/暗双主题映射为 moin.cash v1.1.0 嵌入式白名单纯视觉 Token（严格 6 位 #RRGGBB 安全 Hex）。
+ * - 默认开启 `frameless: true` 与 `hideHeader: true`，从源头消除内层卡片边框与重复抬头；
+ * - `backgroundColor` / `surfaceColor` 与外层弹窗/内嵌面板底色精确一致（亮色 `#ffffff`、暗色 `#0e1218`），
+ *   同时在无框模式下为内部大类分组卡片与控件保留清晰柔和的 `borderColor`（亮 `#e2e8f0` / 暗 `#243041`）。
  */
 export function buildNeedtokenMoinTheme(
   resolvedTheme: 'light' | 'dark',
   density: MoinDensity = 'comfortable',
+  options: NeedtokenMoinThemeOptions = {},
 ): MoinVisualTheme {
+  const frameless = options.frameless ?? true
+  const hideHeader = options.hideHeader ?? true
   if (resolvedTheme === 'dark') {
     return sanitizeMoinVisualTheme({
       colorScheme: 'dark',
@@ -367,10 +420,12 @@ export function buildNeedtokenMoinTheme(
       surfaceColor: '#0e1218',
       textColor: '#e8edf3',
       mutedTextColor: '#94a3b8',
-      borderColor: '#0e1218',
+      borderColor: frameless ? '#243041' : '#0e1218',
       buttonRadius: 'rounded',
       fontFamily: 'system',
       density,
+      frameless,
+      hideHeader,
     })
   }
   return sanitizeMoinVisualTheme({
@@ -380,12 +435,17 @@ export function buildNeedtokenMoinTheme(
     surfaceColor: '#ffffff',
     textColor: '#0f1714',
     mutedTextColor: '#52645c',
-    borderColor: '#ffffff',
+    borderColor: frameless ? '#e2e8f0' : '#ffffff',
     buttonRadius: 'rounded',
     fontFamily: 'system',
     density,
+    frameless,
+    hideHeader,
   })
 }
+
+/** `buildNeedtokenMoinTheme` 的协议载荷别名（用于 `postMessage set_theme` 与首帧 URL 参数对齐）。 */
+export const buildMoinCashThemePayload = buildNeedtokenMoinTheme
 
 export function buildMoinEmbedUrl(options: {
   embedOrigin?: string | null
@@ -393,6 +453,8 @@ export function buildMoinEmbedUrl(options: {
   locale?: unknown
   clientSecret: string
   theme?: MoinVisualTheme
+  frameless?: boolean
+  hideHeader?: boolean
 }): string {
   const token = typeof options.clientSecret === 'string' ? options.clientSecret.trim() : ''
   if (!isValidMoinClientSecret(token)) {
@@ -402,14 +464,24 @@ export function buildMoinEmbedUrl(options: {
   const locale = normalizeMoinLocale(options.locale, 'en')
   const url = new URL(`/${encodeURIComponent(locale)}/embed/checkout/${encodeURIComponent(token)}`, origin)
 
-  const safeTheme = sanitizeMoinVisualTheme(options.theme)
+  const sanitizedInputTheme = sanitizeMoinVisualTheme(options.theme)
+  const safeTheme = sanitizeMoinVisualTheme({
+    ...sanitizedInputTheme,
+    frameless: sanitizedInputTheme.frameless ?? options.frameless ?? true,
+    hideHeader: sanitizedInputTheme.hideHeader ?? options.hideHeader ?? true,
+  })
   for (const [key, value] of Object.entries(safeTheme)) {
-    if (value) {
+    if (typeof value === 'boolean') {
+      url.searchParams.set(key, value ? '1' : '0')
+    } else if (typeof value === 'string' && value) {
       url.searchParams.set(key, value)
     }
   }
   return url.toString()
 }
+
+/** `buildMoinEmbedUrl` 的协议命名别名，默认附加 `frameless=1&hideHeader=1`。 */
+export const buildMoinCashEmbedUrl = buildMoinEmbedUrl
 
 export function clampMoinIframeHeight(rawHeight: unknown): number | null {
   const value = typeof rawHeight === 'number' ? rawHeight : Number(rawHeight)
@@ -429,41 +501,43 @@ export function buildMoinHostCommand(
 }
 
 /**
- * 严格解析来自 moin.cash 嵌入页的 `moincash:embed:v1` 事件信封。
+ * 严格解析来自 moin.cash 嵌入页的 `moincash:embed:v1` 事件信封（仅读自有属性）。
  */
 export function parseMoinEmbedMessage(
   data: unknown,
   expectedClientSecret: string,
 ): ParsedMoinEmbedEvent | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null
-  const msg = data as {
-    protocol?: unknown
-    type?: unknown
-    token?: unknown
-    payload?: unknown
-  }
-  if (msg.protocol !== MOIN_EMBED_PROTOCOL) return null
+  const msg = data as Record<string, unknown>
+  if (ownProp(msg, 'protocol') !== MOIN_EMBED_PROTOCOL) return null
 
   const secret = expectedClientSecret.trim()
-  if (secret && (typeof msg.token !== 'string' || msg.token !== secret)) {
+  const rawToken = ownProp(msg, 'token')
+  if (secret && (typeof rawToken !== 'string' || rawToken !== secret)) {
     return null
   }
 
+  const rawPayload = ownProp(msg, 'payload')
   const payload =
-    msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
-      ? (msg.payload as Record<string, unknown>)
+    rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+      ? (rawPayload as Record<string, unknown>)
       : {}
 
-  switch (msg.type) {
+  switch (ownProp(msg, 'type')) {
     case 'ready':
       return { type: 'ready', payload: payload as MoinReadyDetail }
     case 'resize': {
-      const height = clampMoinIframeHeight(payload.height)
+      const height = clampMoinIframeHeight(ownProp(payload, 'height'))
       if (height === null) return null
       return { type: 'resize', height, payload }
     }
+    case 'method_selected':
+      return { type: 'method_selected', payload: payload as MoinMethodSelectedDetail }
+    case 'attempt_created':
+      return { type: 'attempt_created', payload: payload as MoinAttemptCreatedDetail }
     case 'status_changed': {
-      const rawStatus = typeof payload.status === 'string' ? payload.status.trim().toLowerCase() : ''
+      const statusVal = ownProp(payload, 'status')
+      const rawStatus = typeof statusVal === 'string' ? statusVal.trim().toLowerCase() : ''
       if (!VALID_STATUSES.has(rawStatus as MoinBridgeStatus)) return null
       return {
         type: 'status',

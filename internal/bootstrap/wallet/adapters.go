@@ -111,7 +111,7 @@ func (a walletTransportAdapter) GetAvailableWalletRechargeChannels(amount money.
 func (a walletTransportAdapter) CreateWalletRechargePayment(input wallettransport.CreateRechargePaymentInput) (*wallettransport.CreateRechargePaymentResult, error) {
 	result, err := a.payments.CreateWalletRechargePayment(paymentapp.CreateWalletRechargePaymentInput{
 		UserID: input.UserID, ChannelID: input.ChannelID, Amount: input.Amount, Currency: input.Currency,
-		Remark: input.Remark, ClientIP: input.ClientIP, Context: input.Context, RequestScheme: input.RequestScheme,
+		Remark: input.Remark, ClientIP: input.ClientIP, Locale: input.Locale, Context: input.Context, RequestScheme: input.RequestScheme,
 	})
 	if err != nil {
 		return nil, mapWalletTransportError(err)

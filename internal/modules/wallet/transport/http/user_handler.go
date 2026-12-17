@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/i18n"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 	walletdomain "github.com/dujiao-next/internal/modules/wallet/domain"
 
@@ -78,6 +79,7 @@ type CreateRechargePaymentInput struct {
 	Currency      string
 	Remark        string
 	ClientIP      string
+	Locale        string
 	Context       context.Context
 	RequestScheme string
 }
@@ -229,7 +231,7 @@ func (h *UserHandler) Recharge(c *gin.Context) {
 	}
 	result, err := h.payments.CreateWalletRechargePayment(CreateRechargePaymentInput{
 		UserID: uid, ChannelID: req.ChannelID, Amount: money.FromDecimal(amount), Currency: strings.TrimSpace(req.Currency),
-		Remark: strings.TrimSpace(req.Remark), ClientIP: c.ClientIP(), Context: c.Request.Context(), RequestScheme: ginutil.RequestScheme(c),
+		Remark: strings.TrimSpace(req.Remark), ClientIP: c.ClientIP(), Locale: i18n.ResolveLocale(c), Context: c.Request.Context(), RequestScheme: ginutil.RequestScheme(c),
 	})
 	if err != nil {
 		switch {
