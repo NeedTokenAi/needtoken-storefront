@@ -5145,6 +5145,7 @@
       "contactEmailLabel": "聯絡信箱",
       "contactEmailPlaceholder": "name{'@'}example.com",
       "contactEmailHint": "訂單進度、交付憑證與售後通知均發送至此信箱，替他人購買也請填寫本人信箱。",
+      "contactEmailHintAria": "檢視聯絡信箱說明",
       "postPayManualFormHint": "付款後填寫儲值帳號信箱，支援一鍵複用下單信箱",
       "contactEmailRequired": "請先填寫有效的聯絡信箱。",
       "haveAccountLogin": "已有帳號？登入",

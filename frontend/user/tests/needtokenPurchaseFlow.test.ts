@@ -272,6 +272,16 @@ test('one-screen offer page, CheckoutPanel and guest credential banner enforce a
   assert.match(offerCheckoutSrc, /<CheckoutManualForm[\s\S]*?\bcompact\b/)
   assert.equal(offerCheckoutSrc.includes('<Coins'), true)
 
+  // OfferCheckoutPane 紧凑精修不变量：邮箱说明收敛为悬浮/点击气泡、隐藏可见验证码文案行保留无障碍、沙箱标签按需并入网络行
+  assert.equal(offerCheckoutSrc.includes('data-offer-email-hint-trigger'), true)
+  assert.equal(offerCheckoutSrc.includes('data-offer-email-hint-popover'), true)
+  assert.equal(offerCheckoutSrc.includes('role="tooltip"'), true)
+  assert.equal(offerCheckoutSrc.includes('nt-offer-field-hint'), false)
+  assert.equal(offerCheckoutSrc.includes('nt-offer-captcha-label'), false)
+  assert.equal(offerCheckoutSrc.includes('data-offer-captcha'), true)
+  assert.equal(offerCheckoutSrc.includes(':aria-label="t(\'auth.common.captchaLabel\')"'), true)
+  assert.equal(offerCheckoutSrc.includes('showInlineNetworkSandbox'), true)
+
   // CheckoutManualForm 使用 @container 容器查询而非视口断点，textarea/radio/checkbox 跨整行，支持 compact 紧凑模式
   assert.equal(manualFormSrc.includes('@container'), true)
   assert.equal(manualFormSrc.includes('@[480px]:grid-cols-2'), true)
@@ -316,7 +326,7 @@ test('all three locale files define complete checkoutVouchers, purchaseCompact a
     'totalUnitSuffix', 'unitMultiplyHint', 'perPeriodTag', 'stockPurchasable',
     'memberOnlyHint', 'secureHint', 'submitOrder', 'paymentModePrefix',
     'paymentFeeSuffix', 'noChannelsHint', 'contactSupportAction',
-    'contactEmailLabel', 'contactEmailPlaceholder', 'contactEmailHint',
+    'contactEmailLabel', 'contactEmailPlaceholder', 'contactEmailHint', 'contactEmailHintAria',
     'contactEmailRequired', 'haveAccountLogin', 'customPasswordToggle',
     'customPasswordPlaceholder', 'signedInAs', 'voucherTriggerCoupon',
     'voucherTriggerBoth', 'viewMoreBenefits', 'fullProductDetails',

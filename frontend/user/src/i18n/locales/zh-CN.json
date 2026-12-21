@@ -5145,6 +5145,7 @@
       "contactEmailLabel": "联系邮箱",
       "contactEmailPlaceholder": "name{'@'}example.com",
       "contactEmailHint": "订单进度、交付凭证与售后通知均发送至此邮箱，替他人购买也请填写本人邮箱。",
+      "contactEmailHintAria": "查看联系邮箱说明",
       "postPayManualFormHint": "付款后填写充值账号邮箱，支持一键复用下单邮箱",
       "contactEmailRequired": "请先填写有效的联系邮箱。",
       "haveAccountLogin": "已有账号？登录",

@@ -208,8 +208,11 @@ test('PostPayManualFormPanel is mounted on all order detail views and tri-locale
   }
 
   const offerSrc = fs.readFileSync(path.join(USER_ROOT, 'src/templates/needtoken/components/OfferCheckoutPane.vue'), 'utf8')
-  assert.ok(offerSrc.includes('hasPostPayManualFormProducts'), 'OfferCheckoutPane must render post-pay hint')
-  assert.ok(offerSrc.includes('data-postpay-manual-form-hint'), 'OfferCheckoutPane must expose data-postpay-manual-form-hint')
+  const checkoutPanelSrc = fs.readFileSync(path.join(USER_ROOT, 'src/templates/needtoken/components/CheckoutPanel.vue'), 'utf8')
+  const classicCheckoutSrc = fs.readFileSync(path.join(USER_ROOT, 'src/views/Checkout.vue'), 'utf8')
+  assert.equal(offerSrc.includes('data-postpay-manual-form-hint'), false, 'OfferCheckoutPane must not render redundant pre-payment post-pay hint banner')
+  assert.equal(checkoutPanelSrc.includes('data-postpay-manual-form-hint'), false, 'CheckoutPanel must not render redundant pre-payment post-pay hint banner')
+  assert.equal(classicCheckoutSrc.includes('data-postpay-manual-form-hint'), false, 'classic Checkout must not render redundant pre-payment post-pay hint banner')
 
   for (const locale of ['zh-CN', 'zh-TW', 'en-US']) {
     const json = JSON.parse(fs.readFileSync(path.join(USER_ROOT, `src/i18n/locales/${locale}.json`), 'utf8'))

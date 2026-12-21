@@ -73,15 +73,6 @@
             :manual-field-error="manualFieldError"
           />
 
-          <p
-            v-if="hasPostPayManualFormProducts && userAuthStore.isAuthenticated"
-            class="flex items-center gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/[0.06] px-4 py-3 text-xs text-muted-foreground"
-            data-postpay-manual-form-hint
-          >
-            <LockKeyhole class="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-            <span>{{ t('checkout.postPayManualFormHint') }}</span>
-          </p>
-
           <section v-if="!userAuthStore.isAuthenticated" :class="panel">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <h2 :class="panelTitle">{{ t('checkout.modeTitle') }}</h2>
@@ -107,14 +98,6 @@
                 <Input v-model="guestPassword" type="password" class="h-11 rounded-xl" :placeholder="t('checkout.guestPasswordPlaceholder')" />
               </div>
               <p v-if="guestEmail && !guestEmailValid" class="mt-2 text-xs text-destructive">{{ t('error.email_invalid') }}</p>
-              <p
-                v-if="hasPostPayManualFormProducts"
-                class="mt-2.5 flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] px-3 py-2 text-xs text-muted-foreground"
-                data-postpay-manual-form-hint
-              >
-                <LockKeyhole class="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                <span>{{ t('checkout.postPayManualFormHint') }}</span>
-              </p>
 
               <div v-if="guestCaptchaEnabled" class="mt-4 space-y-2">
                 <p class="text-[13px] font-semibold text-muted-foreground">{{ t('auth.common.captchaLabel') }}</p>
@@ -284,7 +267,6 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { LockKeyhole } from 'lucide-vue-next'
 import { pageAlertVariant, pageAlertToneClass } from '../utils/alerts'
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
@@ -312,7 +294,7 @@ const {
   isBuyNowMode, cartItems, totalItems, cartItemKey, checkoutItemImage, itemSkuDisplay,
   itemStockExceeded, itemStockHint,
   checkoutItemCurrency, checkoutItemPriceParts, checkoutItemOriginalPriceParts, checkoutItemHasPriceDiscount,
-  manualFormProducts, hasPostPayManualFormProducts, manualFormData, submitAttempted, getManualFieldLabel, getManualFieldPlaceholder, manualFieldError,
+  manualFormProducts, manualFormData, submitAttempted, getManualFieldLabel, getManualFieldPlaceholder, manualFieldError,
   couponCode, isResellerTenant,
   checkoutMode, guestEmail, guestPassword, guestEmailValid,
   guestCaptchaEnabled, captchaProvider, guestCaptchaPayload, guestTurnstileToken, guestTurnstileSiteKey,
