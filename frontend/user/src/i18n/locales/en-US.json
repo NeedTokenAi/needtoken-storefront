@@ -5145,6 +5145,7 @@
       "contactEmailLabel": "Contact email",
       "contactEmailPlaceholder": "name{'@'}example.com",
       "contactEmailHint": "Order tracking, delivery receipts and after-sales updates are sent here. Use your own email even when buying for someone else.",
+      "contactEmailHintAria": "About contact email",
       "postPayManualFormHint": "Enter your target account email after payment — one-click reuse of your order email supported",
       "contactEmailRequired": "Please enter a valid contact email first.",
       "haveAccountLogin": "Have an account? Sign in",

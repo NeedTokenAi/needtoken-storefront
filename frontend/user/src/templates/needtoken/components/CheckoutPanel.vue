@@ -136,11 +136,6 @@
           </div>
         </section>
 
-        <p v-if="hasPostPayManualFormProducts" class="nt-checkout-postpay-hint mt-2.5" data-postpay-manual-form-hint>
-          <LockKeyhole :size="13" aria-hidden="true" />
-          <span>{{ t('checkout.postPayManualFormHint') }}</span>
-        </p>
-
         <details v-if="voucherUi.visible" class="nt-checkout-vouchers" data-checkout-vouchers>
           <summary>
             <span class="nt-vouchers-summary-left">
@@ -321,7 +316,7 @@ const {
   isBuyNowMode, cartItems, totalItems, cartItemKey, checkoutItemImage, itemSkuDisplay,
   itemStockExceeded, itemStockHint,
   checkoutItemCurrency, checkoutItemPriceParts,
-  manualFormProducts, hasPostPayManualFormProducts, manualFormData, submitAttempted, getManualFieldLabel, getManualFieldPlaceholder, manualFieldError,
+  manualFormProducts, manualFormData, submitAttempted, getManualFieldLabel, getManualFieldPlaceholder, manualFieldError,
   couponCode, isResellerTenant,
   checkoutMode, guestEmail, guestPassword, guestEmailValid,
   guestCaptchaEnabled, captchaProvider, guestCaptchaPayload, guestTurnstileToken, guestTurnstileSiteKey,
@@ -601,8 +596,6 @@ void giftCardTurnstileRef
 .nt-checkout-guest-fields label { display: grid; gap: 4px; font-size: 11.5px; color: var(--ui-text-secondary); min-width: 0; }
 .nt-checkout-guest-fields label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nt-checkout-field-error { grid-column: 1 / -1; color: var(--nt-warning-ink); font-size: 11.5px; line-height: 1.4; }
-.nt-checkout-postpay-hint { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid color-mix(in srgb, var(--ui-accent) 26%, var(--ui-border)); border-radius: 9px; background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-bg-soft)); color: var(--ui-text-secondary); font-size: 12px; line-height: 1.45; }
-.nt-checkout-postpay-hint > svg { flex: none; color: var(--ui-accent); }
 .nt-checkout-captcha > p { color: var(--ui-text-muted); font-size: 11.5px; margin-bottom: 6px; }
 
 /* 默认折叠辅助码行（优惠券 / 礼品卡充余额收拢） */

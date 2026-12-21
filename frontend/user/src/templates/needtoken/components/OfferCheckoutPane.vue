@@ -356,6 +356,13 @@
                         <span>{{ opt.networkLabel }}</span>
                       </button>
                     </div>
+                    <span
+                      v-if="showInlineNetworkSandbox"
+                      class="nt-offer-sandbox-pill"
+                      data-offer-sandbox-badge
+                    >
+                      {{ t('needtoken.offerPage.sandboxBadge') }}
+                    </span>
                   </div>
                 </template>
 
@@ -399,7 +406,7 @@
                 </div>
 
                 <div
-                  v-if="activePayGroup?.showNetworkRow && (activeChannelWarnText || activeOptionFeeText || activePayOption?.isSandbox)"
+                  v-if="showPaySubmeta"
                   class="nt-offer-pay-submeta"
                 >
                   <span v-if="activeChannelWarnText" class="nt-offer-pay-submeta-text is-warn">
@@ -464,10 +471,53 @@
           </div>
         </section>
 
-        <!-- 联系方式区（游客极简单邮箱 + 折叠可选自定义密码；已登录极简账号胶囊） -->
+        <!-- 联系方式区（游客极简单邮箱 + 悬浮提示气泡 + 折叠可选自定义密码；已登录极简账号胶囊） -->
         <section v-if="!userAuthStore.isAuthenticated" class="nt-offer-guest" :aria-label="t('needtoken.offerPage.contactEmailLabel')">
           <div class="nt-offer-field-head">
-            <label for="nt-offer-email">{{ t('needtoken.offerPage.contactEmailLabel') }}</label>
+            <div class="nt-offer-field-label-group">
+              <label for="nt-offer-email">{{ t('needtoken.offerPage.contactEmailLabel') }}</label>
+              <Popover :open="emailHintOpen" :modal="false" @update:open="handleEmailHintOpenChange">
+                <PopoverAnchor as-child>
+                  <button
+                    ref="emailHintTriggerEl"
+                    type="button"
+                    class="nt-offer-email-hint-trigger"
+                    data-offer-email-hint-trigger
+                    :aria-label="t('needtoken.offerPage.contactEmailHintAria')"
+                    :aria-expanded="emailHintOpen"
+                    :aria-controls="EMAIL_HINT_POPOVER_ID"
+                    :aria-describedby="emailHintOpen ? EMAIL_HINT_POPOVER_ID : undefined"
+                    @pointerenter="handleEmailHintPointerEnter"
+                    @pointerleave="handleEmailHintPointerLeave"
+                    @focus="handleEmailHintFocus"
+                    @blur="handleEmailHintBlur"
+                    @click="handleEmailHintClick"
+                    @keydown.escape="handleEmailHintEscape"
+                  >
+                    <CircleHelp :size="14" aria-hidden="true" />
+                  </button>
+                </PopoverAnchor>
+                <PopoverContent
+                  :id="EMAIL_HINT_POPOVER_ID"
+                  role="tooltip"
+                  side="top"
+                  align="start"
+                  :side-offset="8"
+                  :collision-padding="12"
+                  class="nt-offer-email-hint-popover"
+                  data-offer-email-hint-popover
+                  @pointerenter="handleEmailHintContentEnter"
+                  @pointerleave="handleEmailHintContentLeave"
+                  @open-auto-focus.prevent
+                  @close-auto-focus.prevent
+                  @pointer-down-outside="handleEmailHintPointerDownOutside"
+                  @interact-outside="handleEmailHintInteractOutside"
+                >
+                  <Info :size="14" class="nt-offer-email-hint-icon" aria-hidden="true" />
+                  <span>{{ t('needtoken.offerPage.contactEmailHint') }}</span>
+                </PopoverContent>
+              </Popover>
+            </div>
             <router-link :to="loginRedirectTarget" class="nt-offer-login-link">
               {{ t('needtoken.offerPage.haveAccountLogin') }}
               <ChevronRight :size="13" aria-hidden="true" />
@@ -487,7 +537,6 @@
           <p v-if="(guestEmail && !guestEmailValid) || (submitAttempted && !guestEmailValid)" class="nt-offer-field-error" role="alert">
             {{ guestEmail.trim() ? t('error.email_invalid') : t('needtoken.offerPage.contactEmailRequired') }}
           </p>
-          <p v-else class="nt-offer-field-hint">{{ t('needtoken.offerPage.contactEmailHint') }}</p>
 
           <details class="nt-offer-optional-pwd" data-offer-optional-password>
             <summary>
@@ -511,8 +560,13 @@
             </div>
           </details>
 
-          <div v-if="guestCaptchaEnabled" class="nt-offer-captcha">
-            <p class="nt-offer-captcha-label">{{ t('auth.common.captchaLabel') }}</p>
+          <div
+            v-if="guestCaptchaEnabled"
+            class="nt-offer-captcha"
+            role="group"
+            :aria-label="t('auth.common.captchaLabel')"
+            data-offer-captcha
+          >
             <ImageCaptcha
               v-if="captchaProvider === 'image'"
               ref="guestImageCaptchaRef"
@@ -537,12 +591,6 @@
           </div>
           <ApiAccountLinkBanner v-if="!isResellerTenant" next-path="/checkout" compact only-when-action-needed />
         </div>
-
-        <!-- 付款后填写微提示（after_payment 表单收敛到付款后，仅保留极简 1 行提示） -->
-        <p v-if="hasPostPayManualFormProducts" class="nt-offer-postpay-hint" data-postpay-manual-form-hint>
-          <LockKeyhole :size="13" aria-hidden="true" />
-          <span>{{ t('needtoken.offerPage.postPayManualFormHint') }}</span>
-        </p>
 
         <!-- 手工交付表单（仅商品配置了 manual_form_schema 时渲染） -->
         <div v-if="manualFormProducts.length > 0" ref="manualFormWrapEl" class="nt-offer-manual-form">
@@ -755,10 +803,12 @@ import {
   ArrowRight,
   Check,
   ChevronRight,
+  CircleHelp,
   Coins,
   CreditCard,
   ExternalLink,
   Gift,
+  Info,
   LoaderCircle,
   LockKeyhole,
   MessageCircle,
@@ -768,6 +818,7 @@ import {
   TicketPercent,
   Wallet,
 } from 'lucide-vue-next'
+import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import {
   giftCardAPI,
   guestOrderAPI,
@@ -1141,7 +1192,7 @@ function goToEmbeddedPaymentPage() {
 
 const {
   userAuthStore, formatPrice, getImageUrl,
-  manualFormProducts, hasPostPayManualFormProducts, manualFormData, submitAttempted, getManualFieldLabel, getManualFieldPlaceholder, manualFieldError,
+  manualFormProducts, manualFormData, submitAttempted, getManualFieldLabel, getManualFieldPlaceholder, manualFieldError,
   couponCode, isResellerTenant,
   guestEmail, guestPassword, guestEmailValid, guestPasswordValid,
   guestCaptchaEnabled, captchaProvider, guestCaptchaPayload, guestTurnstileToken, guestTurnstileSiteKey,
@@ -1492,6 +1543,14 @@ const activeChannelWarnText = computed(() => {
   return opt.disabledHint
 })
 
+const showPaySubmeta = computed(() => (
+  Boolean(activePayGroup.value?.showNetworkRow && (activeChannelWarnText.value || activeOptionFeeText.value))
+))
+
+const showInlineNetworkSandbox = computed(() => (
+  Boolean(activePayGroup.value?.showNetworkRow && activePayOption.value?.isSandbox && !showPaySubmeta.value)
+))
+
 const activeChannelDescText = computed(() => {
   const opt = activePayOption.value
   if (!opt) return ''
@@ -1717,6 +1776,139 @@ const handleRedeemGiftCard = async () => {
   }
 }
 
+// 联系邮箱悬浮/点击说明气泡（桌面 hover/focus-visible，触屏点击切换，Esc/外部收起）
+const EMAIL_HINT_POPOVER_ID = 'nt-offer-email-hint-popover'
+const emailHintTriggerEl = ref<HTMLButtonElement | null>(null)
+const emailHintOpen = ref(false)
+let emailHintPinned = false
+let emailHintOpenedByHover = false
+let emailHintHovered = false
+let emailHintFocused = false
+let emailHintHoverTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearEmailHintTimer() {
+  if (emailHintHoverTimer !== null) {
+    clearTimeout(emailHintHoverTimer)
+    emailHintHoverTimer = null
+  }
+}
+
+function closeEmailHint() {
+  clearEmailHintTimer()
+  emailHintOpen.value = false
+  emailHintPinned = false
+  emailHintOpenedByHover = false
+  emailHintHovered = false
+}
+
+function scheduleEmailHintClose() {
+  clearEmailHintTimer()
+  emailHintHoverTimer = setTimeout(() => {
+    emailHintHoverTimer = null
+    if (!emailHintPinned && !emailHintHovered && !emailHintFocused) {
+      emailHintOpen.value = false
+      emailHintOpenedByHover = false
+    }
+  }, 130)
+}
+
+function handleEmailHintPointerEnter(event: PointerEvent) {
+  if (event.pointerType === 'touch') return
+  clearEmailHintTimer()
+  emailHintHovered = true
+  if (!emailHintOpen.value) {
+    emailHintOpen.value = true
+    emailHintOpenedByHover = true
+  }
+}
+
+function handleEmailHintPointerLeave(event: PointerEvent) {
+  if (event.pointerType === 'touch') return
+  emailHintHovered = false
+  scheduleEmailHintClose()
+}
+
+function handleEmailHintContentEnter(event: PointerEvent) {
+  if (event.pointerType === 'touch') return
+  clearEmailHintTimer()
+  emailHintHovered = true
+}
+
+function handleEmailHintContentLeave(event: PointerEvent) {
+  if (event.pointerType === 'touch') return
+  emailHintHovered = false
+  scheduleEmailHintClose()
+}
+
+function handleEmailHintFocus() {
+  let isKeyboardFocus = false
+  try {
+    isKeyboardFocus = Boolean(emailHintTriggerEl.value?.matches(':focus-visible'))
+  } catch {
+    isKeyboardFocus = true
+  }
+  if (!isKeyboardFocus) return
+  clearEmailHintTimer()
+  emailHintFocused = true
+  if (!emailHintOpen.value) {
+    emailHintOpen.value = true
+    emailHintOpenedByHover = false
+  }
+}
+
+function handleEmailHintBlur() {
+  emailHintFocused = false
+  if (!emailHintPinned && !emailHintHovered) {
+    emailHintOpen.value = false
+    emailHintOpenedByHover = false
+  }
+}
+
+function handleEmailHintClick() {
+  clearEmailHintTimer()
+  if (emailHintOpen.value && emailHintOpenedByHover && !emailHintPinned) {
+    emailHintPinned = true
+    emailHintOpenedByHover = false
+    return
+  }
+  const next = !emailHintOpen.value
+  emailHintOpen.value = next
+  emailHintPinned = next
+  emailHintOpenedByHover = false
+}
+
+function handleEmailHintEscape(event: KeyboardEvent) {
+  if (!emailHintOpen.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeEmailHint()
+}
+
+function handleEmailHintOpenChange(nextOpen: boolean) {
+  if (!nextOpen) {
+    closeEmailHint()
+    return
+  }
+  emailHintOpen.value = true
+}
+
+function isEmailHintTriggerTarget(event: any): boolean {
+  const target = (event?.detail?.originalEvent?.target ?? event?.target) as Node | null
+  return Boolean(target && emailHintTriggerEl.value?.contains(target))
+}
+
+function handleEmailHintPointerDownOutside(event: any) {
+  if (isEmailHintTriggerTarget(event)) {
+    event.preventDefault()
+  }
+}
+
+function handleEmailHintInteractOutside(event: any) {
+  if (isEmailHintTriggerTarget(event)) {
+    event.preventDefault()
+  }
+}
+
 // 智能提示与聚焦：未填邮箱时静默不吵，点击提交时精准聚焦
 const guestEmailInputEl = ref<HTMLInputElement | null>(null)
 const manualFormWrapEl = ref<HTMLElement | null>(null)
@@ -1789,6 +1981,7 @@ onUnmounted(() => {
   if (typeof window !== 'undefined') {
     window.removeEventListener('pageshow', handlePageVisibilityResume)
   }
+  clearEmailHintTimer()
   stopEmbeddedPolling()
 })
 
@@ -1803,14 +1996,14 @@ void giftCardTurnstileRef
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 26px 26px 24px;
+  padding: 20px 22px 18px;
   background: var(--nt-offer-checkout-bg);
 }
 
 .nt-offer-form {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -1932,7 +2125,7 @@ void giftCardTurnstileRef
 /* 1. 价格区 */
 .nt-offer-price-section {
   display: grid;
-  gap: 6px;
+  gap: 4px;
 }
 .nt-offer-price-head {
   display: flex;
@@ -1959,15 +2152,15 @@ void giftCardTurnstileRef
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 4px 6px;
+  gap: 3px 6px;
   min-width: 0;
 }
 .nt-offer-price-value {
   display: inline-block;
   color: var(--ui-text-primary);
-  font-size: clamp(28px, 2.5vw, 34px);
+  font-size: clamp(26px, 2.3vw, 32px);
   font-weight: 680;
-  line-height: 1.12;
+  line-height: 1.08;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums lining-nums;
   animation: nt-offer-price-tick 190ms var(--nt-ease-spring-soft) backwards;
@@ -2041,7 +2234,7 @@ void giftCardTurnstileRef
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px 8px;
+  gap: 4px 7px;
   font-size: 11.5px;
   color: var(--ui-text-muted);
 }
@@ -2135,7 +2328,7 @@ void giftCardTurnstileRef
 /* 4. 支付方式滑动下划线 Tab + 说明框 */
 .nt-offer-payment {
   display: grid;
-  gap: 10px;
+  gap: 8px;
 }
 
 .nt-offer-wallet {
@@ -2176,7 +2369,7 @@ void giftCardTurnstileRef
 
 .nt-offer-pay-tabs-wrap {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -2201,9 +2394,9 @@ void giftCardTurnstileRef
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 40px;
+  min-height: 36px;
   min-width: 0;
-  padding: 6px 8px 10px;
+  padding: 4px 8px 8px;
   color: var(--ui-text-secondary);
   font-size: 13px;
   font-weight: 500;
@@ -2272,18 +2465,18 @@ void giftCardTurnstileRef
 }
 
 .nt-offer-pay-panel {
-  padding: 10px 13px;
+  padding: 8px 11px;
   border: 1px solid var(--nt-offer-divider);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--nt-offer-note-bg);
-  min-height: 44px;
+  min-height: 38px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
 }
 .nt-offer-pay-panel.has-network-row {
-  padding: 10px 12px;
+  padding: 7px 11px;
 }
 .nt-offer-pay-panel.is-warn {
   border-color: var(--nt-warning-border);
@@ -2293,34 +2486,36 @@ void giftCardTurnstileRef
 .nt-offer-network-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   min-width: 0;
 }
 .nt-offer-network-label {
   flex: none;
   min-width: 2.25em;
   color: var(--ui-text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
 }
 .nt-offer-network-pills {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 .nt-offer-network-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0 11px;
+  gap: 5px;
+  min-height: 29px;
+  padding: 0 10px;
   border: 1.5px solid transparent;
   border-radius: 999px;
   background: transparent;
   color: var(--ui-text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 550;
   white-space: nowrap;
   cursor: pointer;
@@ -2346,8 +2541,8 @@ void giftCardTurnstileRef
   cursor: not-allowed;
 }
 .nt-offer-network-icon {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   flex: none;
   border-radius: 999px;
   object-fit: contain;
@@ -2355,14 +2550,14 @@ void giftCardTurnstileRef
 
 /* 地区优惠胶囊行（复刻图 3：与网络行共享灰卡，以 1px hairline 自然衔接） */
 .nt-offer-pay-panel.is-region-only {
-  padding: 10px 12px;
+  padding: 7px 11px;
 }
 .nt-offer-region-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  padding-top: 9px;
+  padding-top: 7px;
   border-top: 1px solid var(--nt-offer-divider);
 }
 .nt-offer-region-row.is-standalone {
@@ -2373,27 +2568,27 @@ void giftCardTurnstileRef
   flex: none;
   min-width: 2.25em;
   color: var(--ui-text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
 }
 .nt-offer-region-pills {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 8px;
+  gap: 5px 6px;
   min-width: 0;
 }
 .nt-offer-region-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 34px;
-  padding: 4px 12px;
+  min-height: 30px;
+  padding: 3px 10px;
   border: 1px solid transparent;
-  border-radius: 11px;
+  border-radius: 9px;
   background: transparent;
   color: var(--ui-text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 550;
   line-height: 1.2;
   white-space: nowrap;
@@ -2426,7 +2621,7 @@ void giftCardTurnstileRef
 }
 .nt-offer-region-off {
   color: color-mix(in srgb, var(--ui-accent) 84%, var(--ui-text-secondary));
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
@@ -2440,8 +2635,8 @@ void giftCardTurnstileRef
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 8px;
-  padding-top: 7px;
+  gap: 5px 8px;
+  padding-top: 6px;
   border-top: 1px solid var(--nt-offer-divider);
   font-size: 11.5px;
 }
@@ -2541,7 +2736,7 @@ void giftCardTurnstileRef
 /* 5. 联系方式区 */
 .nt-offer-guest {
   display: grid;
-  gap: 7px;
+  gap: 6px;
 }
 .nt-offer-field-head {
   display: flex;
@@ -2549,10 +2744,48 @@ void giftCardTurnstileRef
   justify-content: space-between;
   gap: 10px;
 }
+.nt-offer-field-label-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
 .nt-offer-field-head label {
   color: var(--ui-text-primary);
   font-size: 13px;
   font-weight: 550;
+}
+.nt-offer-email-hint-trigger {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ui-text-muted);
+  cursor: pointer;
+  flex: none;
+  transition: color var(--nt-motion-fast, 120ms) var(--nt-motion-ease), background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease);
+}
+.nt-offer-email-hint-trigger::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+}
+.nt-offer-email-hint-trigger:hover,
+.nt-offer-email-hint-trigger[aria-expanded="true"] {
+  color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+}
+.nt-offer-email-hint-trigger:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+  color: var(--ui-accent);
+  background: var(--ui-accent-soft);
 }
 .nt-offer-login-link {
   display: inline-flex;
@@ -2568,19 +2801,19 @@ void giftCardTurnstileRef
 .nt-offer-input {
   width: 100%;
   min-width: 0;
-  height: 42px;
-  padding: 0 13px;
+  height: 38px;
+  padding: 0 12px;
   border: 1px solid var(--ui-border-strong);
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--nt-surface-input);
   color: var(--ui-text-primary);
-  font-size: 13.5px;
+  font-size: 13px;
   box-shadow: none;
   transition: border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease), background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease), box-shadow var(--nt-motion-fast, 120ms) var(--nt-motion-ease);
 }
 .nt-offer-input--sm {
-  height: 36px;
-  padding: 0 11px;
+  height: 34px;
+  padding: 0 10px;
   border-radius: 9px;
   font-size: 12.5px;
 }
@@ -2595,11 +2828,6 @@ void giftCardTurnstileRef
 .nt-offer-input[aria-invalid="true"] { border-color: var(--nt-warning-ink); }
 .nt-offer-input:disabled { color: var(--ui-text-muted); cursor: not-allowed; }
 
-.nt-offer-field-hint {
-  color: var(--ui-text-muted);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
 .nt-offer-field-error {
   color: var(--nt-warning-ink);
   font-size: 11.5px;
@@ -2607,7 +2835,7 @@ void giftCardTurnstileRef
 }
 
 .nt-offer-optional-pwd {
-  margin-top: 1px;
+  margin-top: 0;
 }
 .nt-offer-optional-pwd > summary {
   display: inline-flex;
@@ -2625,17 +2853,13 @@ void giftCardTurnstileRef
 .nt-offer-optional-pwd-body {
   display: grid;
   gap: 5px;
-  margin-top: 7px;
+  margin-top: 6px;
 }
 
 .nt-offer-captcha {
   display: grid;
-  gap: 5px;
-  margin-top: 4px;
-}
-.nt-offer-captcha-label {
-  color: var(--ui-text-muted);
-  font-size: 11.5px;
+  gap: 4px;
+  margin-top: 1px;
 }
 
 .nt-offer-member-bar {
@@ -2675,23 +2899,6 @@ void giftCardTurnstileRef
   font-weight: 550;
 }
 
-.nt-offer-postpay-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--ui-accent) 26%, var(--ui-border));
-  background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-bg-soft));
-  color: var(--ui-text-secondary);
-  font-size: 12px;
-  line-height: 1.45;
-}
-.nt-offer-postpay-hint > svg {
-  flex: none;
-  color: var(--ui-accent);
-}
-
 .nt-offer-manual-form {
   padding-top: 2px;
 }
@@ -2729,9 +2936,9 @@ void giftCardTurnstileRef
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 28px;
+  min-height: 24px;
   color: var(--ui-text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   cursor: pointer;
   list-style: none;
   user-select: none;
@@ -2904,9 +3111,9 @@ void giftCardTurnstileRef
 /* 7. 全宽胶囊主按钮 + 光泽扫过微动效 */
 .nt-offer-submit-wrap {
   display: grid;
-  gap: 9px;
+  gap: 7px;
   margin-top: auto;
-  padding-top: 2px;
+  padding-top: 0;
 }
 
 .nt-offer-cta {
@@ -2917,13 +3124,13 @@ void giftCardTurnstileRef
   justify-content: center;
   gap: 7px;
   width: 100%;
-  min-height: 46px;
+  min-height: 43px;
   padding: 0 20px;
   border-radius: 999px;
   background: var(--nt-offer-cta-bg);
   border-color: var(--nt-offer-cta-bg);
   color: var(--nt-purchase-fg);
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 650;
   letter-spacing: 0.01em;
   box-shadow: var(--nt-offer-cta-shadow);
@@ -2976,9 +3183,18 @@ void giftCardTurnstileRef
 .nt-spin { animation: nt-offer-spin 0.8s linear infinite; }
 @keyframes nt-offer-spin { to { transform: rotate(360deg); } }
 
+@media (max-width: 1320px) and (min-width: 961px) {
+  .nt-offer-checkout {
+    padding: 18px 20px 16px;
+  }
+  .nt-offer-form {
+    gap: 10px;
+  }
+}
+
 @media (max-width: 960px) {
   .nt-offer-checkout {
-    padding: 20px 20px 18px;
+    padding: 16px 18px 16px;
   }
   .nt-offer-submit-wrap > .nt-offer-cta,
   .nt-offer-login-gate > .nt-offer-cta {
@@ -2993,17 +3209,17 @@ void giftCardTurnstileRef
 
 @media (max-width: 640px) {
   .nt-offer-checkout {
-    padding: 18px 16px 20px;
+    padding: 14px 16px 16px;
   }
   .nt-offer-input {
-    height: 44px;
+    height: 42px;
     font-size: 14px;
   }
   .nt-offer-qty {
-    height: 38px;
+    height: 36px;
   }
   .nt-offer-qty button {
-    width: 34px;
+    width: 32px;
   }
 }
 
@@ -3041,6 +3257,28 @@ void giftCardTurnstileRef
 </style>
 
 <style>
+.nt-offer-email-hint-popover {
+  z-index: 95;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: min(286px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border: 1px solid var(--nt-accent-border);
+  border-radius: 12px;
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  box-shadow: var(--nt-popover-shadow);
+}
+
+.nt-offer-email-hint-icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ui-accent);
+}
+
 .nt-offer-mobile-bar { display: none; }
 
 @media (max-width: 960px) {
