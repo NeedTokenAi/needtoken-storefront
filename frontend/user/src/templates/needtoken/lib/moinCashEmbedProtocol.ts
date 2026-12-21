@@ -11,6 +11,7 @@ export const DEFAULT_MOIN_EMBED_ORIGIN = 'https://moin.cash' as const
 export const MOIN_EMBED_MIN_HEIGHT = 240
 export const MOIN_EMBED_MAX_HEIGHT = 2400
 export const MOIN_EMBED_LOAD_TIMEOUT_MS = 10_000
+export const MOIN_INTENT_PRETRIGGER_TIMEOUT_MS = 6_000
 
 /**
  * 与 `@moincash/checkout-js` 保持完全一致的 iframe 沙箱权限集合：
@@ -559,5 +560,348 @@ export function parseMoinEmbedMessage(
       return { type: 'dismiss_requested', payload }
     default:
       return null
+  }
+}
+
+export type MoinSessionInvalidatedReason = 'expired' | 'cancelled' | 'unavailable' | 'already_paid'
+
+export type MoinIntentPretriggerOutcome =
+  | {
+      kind: 'mount_embed'
+      nextActionType?: string
+      attemptId?: string | null
+      degraded?: boolean
+      degradeReason?: string
+    }
+  | {
+      kind: 'redirect'
+      redirectUrl: string
+      method: string
+      attemptId?: string | null
+    }
+  | {
+      kind: 'session_invalidated'
+      reason: MoinSessionInvalidatedReason
+      code?: string
+      message?: string
+    }
+  | {
+      kind: 'aborted'
+    }
+
+export interface PretriggerMoinIntentOptions {
+  embedOrigin?: string | null
+  payUrl?: string | null
+  clientSecret: string
+  method: string
+  orderNo?: string | null
+  paymentId?: number | string | null
+  locale?: unknown
+  timeoutMs?: number
+  signal?: AbortSignal
+  fetchImpl?: typeof fetch
+}
+
+const SELECTED_METHOD_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+
+function isSafeRedirectHttpUrl(rawUrl: unknown): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.username || parsed.password) return false
+    if (parsed.protocol === 'https:') return true
+    if (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+function sanitizeIdempotencySegment(raw: unknown, fallback: string, maxLen = 36): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, maxLen)
+  return cleaned || fallback
+}
+
+/**
+ * 构造路径 A+ `POST /intents` 的确定性幂等键：`nt_intent_<orderNo>_<paymentId>_<method>`。
+ */
+export function buildMoinIntentIdempotencyKey(
+  orderNo: string | null | undefined,
+  paymentId: number | string | null | undefined,
+  method: string,
+): string {
+  const safeOrder = sanitizeIdempotencySegment(orderNo, 'order', 40)
+  const safePayment = sanitizeIdempotencySegment(paymentId, '0', 20)
+  const safeMethod = sanitizeIdempotencySegment(method.toLowerCase(), 'method', 40)
+  return `nt_intent_${safeOrder}_${safePayment}_${safeMethod}`.slice(0, 128)
+}
+
+/**
+ * 校验客户端预选支付方式码是否合法（严格对齐后端 `NormalizePaymentMethod`）。
+ */
+export function normalizeMoinPaymentMethod(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const normalized = raw.trim().toLowerCase()
+  return SELECTED_METHOD_RE.test(normalized) ? normalized : ''
+}
+
+/**
+ * 判断本地保存的嵌入式会话 `expiresAt` 是否已过有效期。
+ */
+export function isMoinCashSessionExpired(expiresAt?: string | null, nowMs: number = Date.now()): boolean {
+  if (!expiresAt) return false
+  const ts = new Date(expiresAt).getTime()
+  if (Number.isNaN(ts)) return false
+  return ts <= nowMs
+}
+
+function readNestedObject(root: Record<string, unknown>, ...keys: string[]): Record<string, unknown> | null {
+  for (const key of keys) {
+    const candidate = ownProp(root, key)
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      return candidate as Record<string, unknown>
+    }
+  }
+  return null
+}
+
+function readFirstString(sources: Array<Record<string, unknown> | null | undefined>, keys: string[]): string {
+  for (const src of sources) {
+    if (!src) continue
+    for (const key of keys) {
+      const value = ownProp(src, key)
+      if (typeof value === 'string' && value.trim()) {
+        return value.trim()
+      }
+    }
+  }
+  return ''
+}
+
+function classifyTerminalIntentError(
+  status: number,
+  body: Record<string, unknown> | null,
+): { reason: MoinSessionInvalidatedReason; code?: string; message?: string } | null {
+  if (!body) return null
+  const errObj = readNestedObject(body, 'error', 'data')
+  const code = readFirstString([body, errObj], ['code', 'errorCode', 'error_code'])
+  const message = readFirstString([body, errObj], ['message', 'detail', 'error'])
+  const combined = `${code} ${message}`.toUpperCase()
+
+  if (!combined.trim() && status >= 500) return null
+
+  if (
+    combined.includes('ALREADY_PAID') ||
+    combined.includes('PAYMENT_REQUEST_PAID') ||
+    combined.includes('SESSION_PAID') ||
+    combined.includes('ALREADY_SETTLED') ||
+    combined.includes('ALREADY_COMPLETED')
+  ) {
+    return { reason: 'already_paid', code: code || undefined, message: message || undefined }
+  }
+
+  if (
+    combined.includes('EXPIRED') ||
+    combined.includes('SESSION_EXPIRED') ||
+    combined.includes('PAYMENT_REQUEST_EXPIRED')
+  ) {
+    return { reason: 'expired', code: code || undefined, message: message || undefined }
+  }
+
+  if (
+    combined.includes('CANCELLED') ||
+    combined.includes('CANCELED') ||
+    combined.includes('VOIDED')
+  ) {
+    return { reason: 'cancelled', code: code || undefined, message: message || undefined }
+  }
+
+  if (status === 410) {
+    return { reason: 'expired', code: code || undefined, message: message || undefined }
+  }
+
+  return null
+}
+
+function isSandboxStripeCopySimulation(
+  body: Record<string, unknown>,
+  dataObj: Record<string, unknown> | null,
+  attemptObj: Record<string, unknown> | null,
+  nextAction: Record<string, unknown> | null,
+  redirectUrl: string,
+): boolean {
+  const kind = readFirstString([nextAction, attemptObj, dataObj, body], ['kind', 'provider', 'rail', 'flow', 'actionKind']).toLowerCase()
+  if (kind === 'stripe_copy' || kind === 'stripe-copy' || kind === 'sandbox_stripe' || kind === 'mock_redirect') {
+    return true
+  }
+  if (nextAction && ownProp(nextAction, 'simulated') === true) {
+    return true
+  }
+  if (attemptObj && ownProp(attemptObj, 'simulated') === true && kind.includes('stripe')) {
+    return true
+  }
+  try {
+    const parsed = new URL(redirectUrl)
+    if (parsed.pathname.includes('/embed/checkout/')) return true
+  } catch {
+    return true
+  }
+  return false
+}
+
+/**
+ * 路径 A+：由买家浏览器直连 Moin.Cash 公开 CORS 接口
+ * `POST {embedOrigin}/cash/v1/checkout/headless/{publicToken}/intents`，
+ * 在挂载 iframe 前一步预建活跃 attempt：
+ * - 返回 `redirect`（非沙箱 `stripe_copy`）→ 直接返回 `redirectUrl`，供宿主按设备策略直跳；
+ * - 返回 `crypto_transfer` / `qr_code` / `stripe_copy` / `cash_popup` → 返回 `mount_embed`，
+ *   随后挂载 iframe 由 `GET /bootstrap` 零额外 RTT 自动恢复 `activeAttempt`，0 点击直达图 5；
+ * - 网络错误 / 超时 / 429 / 5xx → 无损平滑降级为 `mount_embed`（`degraded: true`），绝不阻断付款；
+ * - 明确返回 `expired` / `cancelled` / `already_paid` → 返回 `session_invalidated`。
+ *
+ * 严禁发送 Authorization 或任何 Cookie（`credentials: 'omit'`）。
+ */
+export async function pretriggerMoinCashIntent(
+  options: PretriggerMoinIntentOptions,
+): Promise<MoinIntentPretriggerOutcome> {
+  const token = typeof options.clientSecret === 'string' ? options.clientSecret.trim() : ''
+  const method = normalizeMoinPaymentMethod(options.method)
+  if (!isValidMoinClientSecret(token) || !method) {
+    return { kind: 'mount_embed', degraded: true, degradeReason: 'invalid_params' }
+  }
+
+  const fetchFn = options.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
+  if (!fetchFn) {
+    return { kind: 'mount_embed', degraded: true, degradeReason: 'fetch_unavailable' }
+  }
+
+  if (options.signal?.aborted) {
+    return { kind: 'aborted' }
+  }
+
+  const origin = resolveMoinEmbedOrigin(options.embedOrigin, options.payUrl)
+  const endpoint = new URL(
+    `/cash/v1/checkout/headless/${encodeURIComponent(token)}/intents`,
+    origin,
+  ).toString()
+
+  const controller = new AbortController()
+  let timedOut = false
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : MOIN_INTENT_PRETRIGGER_TIMEOUT_MS
+
+  const onExternalAbort = () => controller.abort()
+  options.signal?.addEventListener('abort', onExternalAbort, { once: true })
+
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+
+  try {
+    const response = await fetchFn(endpoint, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': buildMoinIntentIdempotencyKey(options.orderNo, options.paymentId, method),
+        'X-Cash-Locale': normalizeMoinLocale(options.locale, 'en'),
+      },
+      body: JSON.stringify({ method }),
+      signal: controller.signal,
+    })
+
+    let parsedBody: Record<string, unknown> | null = null
+    try {
+      const json = await response.json()
+      if (json && typeof json === 'object' && !Array.isArray(json)) {
+        parsedBody = json as Record<string, unknown>
+      }
+    } catch {
+      parsedBody = null
+    }
+
+    if (!response.ok) {
+      const terminal = classifyTerminalIntentError(response.status, parsedBody)
+      if (terminal) {
+        return { kind: 'session_invalidated', ...terminal }
+      }
+      return {
+        kind: 'mount_embed',
+        degraded: true,
+        degradeReason: `http_${response.status}`,
+      }
+    }
+
+    if (!parsedBody) {
+      return { kind: 'mount_embed', degraded: true, degradeReason: 'empty_body' }
+    }
+
+    const dataObj = readNestedObject(parsedBody, 'data')
+    const attemptObj = readNestedObject(dataObj ?? parsedBody, 'attempt', 'activeAttempt', 'active_attempt')
+    const nextAction =
+      readNestedObject(dataObj ?? parsedBody, 'nextAction', 'next_action') ||
+      (attemptObj ? readNestedObject(attemptObj, 'nextAction', 'next_action') : null)
+
+    const status = readFirstString([attemptObj, dataObj, parsedBody], ['status']).toLowerCase()
+    if (status === 'paid' || status === 'settled') {
+      return { kind: 'session_invalidated', reason: 'already_paid' }
+    }
+    if (status === 'expired') {
+      return { kind: 'session_invalidated', reason: 'expired' }
+    }
+    if (status === 'cancelled' || status === 'canceled' || status === 'voided') {
+      return { kind: 'session_invalidated', reason: 'cancelled' }
+    }
+
+    const attemptId = readFirstString([attemptObj, dataObj, parsedBody], ['attemptId', 'attempt_id', 'id']) || null
+    const nextActionType = readFirstString([nextAction, dataObj, parsedBody], ['type', 'nextActionType', 'next_action_type']).toLowerCase()
+    const redirectUrl = readFirstString([nextAction, dataObj, parsedBody], ['redirectUrl', 'redirect_url', 'url'])
+
+    if (
+      nextActionType === 'redirect' &&
+      isSafeRedirectHttpUrl(redirectUrl) &&
+      !isSandboxStripeCopySimulation(parsedBody, dataObj, attemptObj, nextAction, redirectUrl)
+    ) {
+      return {
+        kind: 'redirect',
+        redirectUrl,
+        method,
+        attemptId,
+      }
+    }
+
+    return {
+      kind: 'mount_embed',
+      nextActionType: nextActionType || undefined,
+      attemptId,
+    }
+  } catch (err: unknown) {
+    if (options.signal?.aborted) {
+      return { kind: 'aborted' }
+    }
+    if (timedOut) {
+      return { kind: 'mount_embed', degraded: true, degradeReason: 'timeout' }
+    }
+    const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : ''
+    if (name === 'AbortError') {
+      return { kind: 'aborted' }
+    }
+    return { kind: 'mount_embed', degraded: true, degradeReason: 'network_error' }
+  } finally {
+    clearTimeout(timer)
+    options.signal?.removeEventListener('abort', onExternalAbort)
   }
 }

@@ -4,4 +4,5 @@ Source: https://github.com/simple-icons/simple-icons
 Tether (USDT), BNB and TRON: Cryptocurrency Icons, CC0 1.0.
 Source: https://github.com/spothq/cryptocurrency-icons
 Visa and Mastercard: Minimal geometric vector badges created in-house for storefront payment method display.
+Polygon, Ethereum, Arbitrum, Solana, Base and USDC: Minimal geometric vector marks created in-house for checkout network and token selection.
 Trademarks belong to their respective owners.

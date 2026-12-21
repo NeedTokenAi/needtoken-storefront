@@ -36,6 +36,8 @@ is_high_risk_path() {
       frontend/user/src/i18n/locales/zh-CN.json | \
       frontend/user/src/i18n/locales/zh-TW.json | \
       frontend/user/tests/moinCashEmbed.test.ts | \
+      frontend/user/tests/offerPaymentCatalog.test.ts | \
+      frontend/user/tests/paymentDevice.test.ts | \
       frontend/user/tests/subscriptionAuthorization.test.ts | \
       internal/app/container/services_integration.go | \
       internal/architecture/catalog_module_structure_test.go | \
@@ -106,6 +108,8 @@ is_high_risk_path() {
       frontend/user/src/templates/atelier/RechargeOrderDetail.vue | \
       frontend/user/src/composables/useRechargeOrderDetail.ts | \
       frontend/user/src/utils/paymentResumePolicy.ts | \
+      frontend/user/src/utils/paymentDevice.ts | \
+      frontend/user/src/components/payment/PaymentChannelSelector.vue | \
       frontend/user/src/utils/theme.ts | frontend/user/src/utils/themeState.ts | \
       frontend/user/src/utils/chunkRecovery.ts | frontend/admin/src/utils/chunkRecovery.ts | \
       frontend/admin/src/api/admin.ts | frontend/admin/src/views/admin/components/OrderDetailDialog.vue | \

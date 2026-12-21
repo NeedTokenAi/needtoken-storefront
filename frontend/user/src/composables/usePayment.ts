@@ -24,9 +24,12 @@ import {
   type PaymentResetReason,
 } from '../utils/paymentResumePolicy'
 import {
+  isMoinCashSessionExpired,
+  normalizeMoinPaymentMethod,
   resolveEmbeddedCheckoutAmounts,
   resolveMoinEmbedOrigin,
 } from '../templates/needtoken/lib/moinCashEmbedProtocol'
+import { isSafePaymentRedirectUrl } from '../utils/paymentDevice'
 import QRCode from 'qrcode'
 import { type PageAlert } from '../utils/alerts'
 import { loadGuestOrderAuth, saveGuestOrderAuth } from '../utils/guestOrderAuth'
@@ -48,6 +51,7 @@ export function usePayment() {
   const paymentResult = ref<any>(null)
   const error = ref('')
   const selectedChannelId = ref<number | null>(null)
+  const selectedPaymentMethod = ref<string>('')
   const copied = ref(false)
   const walletAddressCopied = ref(false)
   const capturing = ref(false)
@@ -179,13 +183,25 @@ export function usePayment() {
 
   const cachedChannel = computed(() => findChannelByID(cachedPayment.value?.channel_id))
 
-  const selectedChannelName = computed(() => resolveChannelName(selectedChannel.value, selectedChannel.value?.channel_type))
+  const selectedChannelName = computed(() => {
+    const method = normalizeMoinPaymentMethod(selectedPaymentMethod.value)
+    if (method) return channelTypeLabel(method)
+    return resolveChannelName(selectedChannel.value, selectedChannel.value?.channel_type)
+  })
 
-  const cachedChannelName = computed(() => resolveChannelName(cachedChannel.value, cachedPayment.value?.channel_type, cachedPayment.value?.channel_name))
+  const cachedChannelName = computed(() => {
+    const method = normalizeMoinPaymentMethod(cachedPayment.value?.selected_method)
+    if (method) return channelTypeLabel(method)
+    return resolveChannelName(cachedChannel.value, cachedPayment.value?.channel_type, cachedPayment.value?.channel_name)
+  })
 
   const resultChannel = computed(() => findChannelByID(paymentResult.value?.channel_id))
 
-  const resultChannelName = computed(() => resolveChannelName(resultChannel.value, paymentResult.value?.channel_type, paymentResult.value?.channel_name))
+  const resultChannelName = computed(() => {
+    const method = normalizeMoinPaymentMethod(paymentResult.value?.selected_method)
+    if (method) return channelTypeLabel(method)
+    return resolveChannelName(resultChannel.value, paymentResult.value?.channel_type, paymentResult.value?.channel_name)
+  })
 
   const currentPaymentID = () => {
     const paymentID = Number(paymentResult.value?.payment_id || paymentResult.value?.id || 0)
@@ -201,6 +217,11 @@ export function usePayment() {
   const showMoinCashEmbed = computed(() => isEmbeddedCheckoutPayment(paymentResult.value))
   const moinCashClientSecret = computed(() => String(paymentResult.value?.client_secret || '').trim())
   const moinCashEmbedOrigin = computed(() => resolveMoinEmbedOrigin(paymentResult.value?.embed_origin, payLink.value))
+  const moinCashSelectedMethod = computed(() => (
+    normalizeMoinPaymentMethod(paymentResult.value?.selected_method) ||
+    normalizeMoinPaymentMethod(selectedPaymentMethod.value)
+  ))
+  const moinCashPaymentId = computed(() => currentPaymentID())
 
   const interactionLabel = computed(() => {
     const mode = interactionMode.value
@@ -848,9 +869,14 @@ export function usePayment() {
       }
       const data = response.data.data
       if (data && (data.pay_url || data.qr_code || data.client_secret)) {
+        if (isMoinCashSessionExpired(data.expires_at, appStore.getServerTime())) {
+          cachedPayment.value = null
+          return
+        }
         cachedPayment.value = data
         paymentResult.value = data
         selectedChannelId.value = data.channel_id || null
+        selectedPaymentMethod.value = normalizeMoinPaymentMethod(data.selected_method)
         startPolling()
         void captureCurrentPayment({ silent: true })
         startCountdown()
@@ -1034,6 +1060,21 @@ export function usePayment() {
     }
   }
 
+  const handleMoinCashSessionInvalidated = () => {
+    cachedPayment.value = null
+  }
+
+  const handleMoinCashExternalRedirect = (detail: { url: string; strategy: string }) => {
+    const target = String(detail?.url || '').trim()
+    if (!isSafePaymentRedirectUrl(target)) return
+    if (detail.strategy === 'telegram_open_link' || isTelegramMiniApp.value) {
+      telegramMiniAppStore.openLink(target)
+      openedPayWindow.value = true
+      return
+    }
+    window.location.assign(target)
+  }
+
   const resolvePaymentCreateErrorMessage = (raw?: string): string => {
     const text = String(raw || '').trim()
     if (!text) return ''
@@ -1064,6 +1105,8 @@ export function usePayment() {
       if (isMoinCashReturn.value) {
         await captureMoinCashIfNeeded()
       } else if (hasMoinCashCancel && order.value?.status === 'pending_payment') {
+        cachedPayment.value = null
+        paymentResult.value = null
         error.value = t('payment.moincashCanceled')
       }
     } finally {
@@ -1096,7 +1139,21 @@ export function usePayment() {
       error.value = t('payment.orderExpired')
       return
     }
-    if (requiresOnlineChannel.value && cachedPayment.value && selectedChannelId.value && selectedChannelId.value === cachedPayment.value.channel_id) {
+    const normalizedMethod = normalizeMoinPaymentMethod(selectedPaymentMethod.value)
+    const cachedExpired = cachedPayment.value
+      ? isMoinCashSessionExpired(cachedPayment.value.expires_at, appStore.getServerTime())
+      : false
+    const cachedIsMoinCash = String(cachedPayment.value?.provider_type || cachedChannel.value?.provider_type || '').toLowerCase() === 'moincash'
+    const cachedMethodMatches = !cachedIsMoinCash || normalizeMoinPaymentMethod(cachedPayment.value?.selected_method) === normalizedMethod
+
+    if (
+      requiresOnlineChannel.value &&
+      cachedPayment.value &&
+      !cachedExpired &&
+      selectedChannelId.value &&
+      selectedChannelId.value === cachedPayment.value.channel_id &&
+      cachedMethodMatches
+    ) {
       paymentResult.value = cachedPayment.value
       openedPayWindow.value = false
       startPolling()
@@ -1104,6 +1161,9 @@ export function usePayment() {
       startCountdown()
       window.scrollTo({ top: 0, behavior: 'smooth' })
       return
+    }
+    if (cachedExpired) {
+      cachedPayment.value = null
     }
     submitting.value = true
     try {
@@ -1117,9 +1177,10 @@ export function usePayment() {
           order_password: guestAuth.value.order_password,
           order_no: orderNoResolved.value,
           channel_id: selectedChannelId.value,
+          ...(normalizedMethod ? { payment_method: normalizedMethod } : {}),
         })
         paymentResult.value = response.data.data
-        if (paymentResult.value?.pay_url || paymentResult.value?.qr_code) {
+        if (paymentResult.value?.pay_url || paymentResult.value?.qr_code || paymentResult.value?.client_secret) {
           cachedPayment.value = paymentResult.value
         }
         openedPayWindow.value = false
@@ -1132,6 +1193,9 @@ export function usePayment() {
         }
         if (requiresOnlineChannel.value && selectedChannelId.value) {
           payload.channel_id = selectedChannelId.value
+          if (normalizedMethod) {
+            payload.payment_method = normalizedMethod
+          }
         }
         const response = await paymentAPI.create(payload)
         const created = response.data.data || {}
@@ -1139,6 +1203,7 @@ export function usePayment() {
           paymentResult.value = null
           cachedPayment.value = null
           selectedChannelId.value = null
+          selectedPaymentMethod.value = ''
           useBalance.value = false
           stopPolling()
           stopCountdown()
@@ -1150,7 +1215,7 @@ export function usePayment() {
           return
         }
         paymentResult.value = created
-        if (paymentResult.value?.pay_url || paymentResult.value?.qr_code) {
+        if (paymentResult.value?.pay_url || paymentResult.value?.qr_code || paymentResult.value?.client_secret) {
           cachedPayment.value = paymentResult.value
         }
         openedPayWindow.value = false
@@ -1238,8 +1303,12 @@ export function usePayment() {
     openedPayWindow.value = false
     resetRedirectState()
     latestLoaded.value = !resetPolicy.resumeLatestPayment
+    if (reason === 'change_payment_method') {
+      cachedPayment.value = null
+    }
     if (resetPolicy.clearSelectedChannel) {
       selectedChannelId.value = null
+      selectedPaymentMethod.value = ''
     }
   }
 
@@ -1249,6 +1318,7 @@ export function usePayment() {
     resetPayment('route_change')
     cachedPayment.value = null
     selectedChannelId.value = null
+    selectedPaymentMethod.value = ''
     order.value = null
     orderPaymentChannels.value = []
     orderPaymentChannelsLoaded.value = false
@@ -1256,9 +1326,14 @@ export function usePayment() {
 
   const restoreCachedPayment = () => {
     if (!cachedPayment.value) return
+    if (isMoinCashSessionExpired(cachedPayment.value.expires_at, appStore.getServerTime())) {
+      cachedPayment.value = null
+      return
+    }
     const restorePolicy = getCachedPaymentRestorePolicy()
     paymentResult.value = cachedPayment.value
     selectedChannelId.value = cachedPayment.value.channel_id || null
+    selectedPaymentMethod.value = normalizeMoinPaymentMethod(cachedPayment.value.selected_method)
     openedPayWindow.value = false
     if (restorePolicy.startActivePaymentWatch) {
       startPolling()
@@ -1321,11 +1396,13 @@ export function usePayment() {
     const map: Record<string, string> = {
       wechat: t('payment.channelTypes.wechat'),
       wxpay: t('payment.channelTypes.wxpay'),
+      wechat_pay: t('payment.channelTypes.wechat'),
       alipay: t('payment.channelTypes.alipay'),
       qqpay: t('payment.channelTypes.qqpay'),
       paypal: t('payment.channelTypes.paypal'),
       stripe: t('payment.channelTypes.stripe'),
       card: t('payment.channelTypes.card'),
+      balance: t('needtoken.offerPage.paymentGroups.balance'),
       usdt: t('payment.channelTypes.usdt'),
       usdc: t('payment.channelTypes.usdc'),
       crypto: t('payment.channelTypes.crypto'),
@@ -1337,13 +1414,24 @@ export function usePayment() {
       'usdc-erc20': t('payment.channelTypes.usdcErc20'),
       'usdt-bep20': t('payment.channelTypes.usdtBep20'),
       'usdc-bep20': t('payment.channelTypes.usdcBep20'),
+      'usdt-polygon': 'USDT (Polygon)',
+      'usdc-polygon': 'USDC (Polygon)',
+      'usdt-arbitrum': 'USDT (Arbitrum)',
+      'usdc-arbitrum': 'USDC (Arbitrum)',
+      'usdt-sol': 'USDT (Solana)',
+      'usdc-sol': 'USDC (Solana)',
+      'usdc-base': 'USDC (Base)',
       trx: t('payment.channelTypes.trx'),
     }
     if (!value) return '-'
-    return map[value] || value
+    return map[value.toLowerCase()] || value
   }
 
   const resolveChannelName = (channel?: any, fallbackChannelType?: unknown, apiChannelName?: unknown) => {
+    const provider = String(channel?.provider_type || '').trim().toLowerCase()
+    if (provider === 'moincash') {
+      return t('needtoken.offerPage.paymentGroups.onlineCheckout')
+    }
     if (channel?.name) return channel.name
     const name = String(apiChannelName || '').trim()
     if (name) return name
@@ -1352,7 +1440,32 @@ export function usePayment() {
     return '-'
   }
 
+  let lastResumeWakeAt = 0
+  const handlePageResume = () => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+    if (!order.value || order.value.status !== 'pending_payment' || redirecting.value || redirected.value) return
+    const paymentID = currentPaymentID()
+    if (!paymentID && !openedPayWindow.value) return
+    const nowTs = Date.now()
+    if (nowTs - lastResumeWakeAt < 1500) return
+    lastResumeWakeAt = nowTs
+    if (paymentProviderType.value === 'moincash') {
+      void captureMoinCashNow({ silent: true })
+    } else {
+      void captureCurrentPayment({ silent: true })
+    }
+    void debouncedLoadOrder({ silent: true })
+    fastPollRemaining.value = Math.max(fastPollRemaining.value, 12)
+    startPolling(1500)
+  }
+
   onMounted(() => {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handlePageResume)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', handlePageResume)
+    }
     if (isRechargeReturn.value && rechargeNoQuery.value) {
       void redirectToWalletRecharge()
       return
@@ -1441,6 +1554,7 @@ export function usePayment() {
       const selected = findChannelByID(selectedChannelId.value)
       if (!selected || isChannelDisabledForAmount(selected)) {
         selectedChannelId.value = null
+        selectedPaymentMethod.value = ''
       }
     },
     { deep: true }
@@ -1461,6 +1575,12 @@ export function usePayment() {
   })
 
   onUnmounted(() => {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handlePageResume)
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pageshow', handlePageResume)
+    }
     stopPolling()
     stopCountdown()
     if (redirectTimer.value) {
@@ -1511,6 +1631,7 @@ export function usePayment() {
     order,
     paymentResult,
     selectedChannelId,
+    selectedPaymentMethod,
     copied,
     walletAddressCopied,
     openedPayWindow,
@@ -1540,6 +1661,8 @@ export function usePayment() {
     showMoinCashEmbed,
     moinCashClientSecret,
     moinCashEmbedOrigin,
+    moinCashSelectedMethod,
+    moinCashPaymentId,
     moinCashVerifying,
     moinCashOrderAmountDisplay,
     showTelegramPayHint,
@@ -1590,6 +1713,8 @@ export function usePayment() {
     handleCopyWalletAddress,
     handleOpenPayLink,
     handleMoinCashEmbeddedPaid,
+    handleMoinCashSessionInvalidated,
+    handleMoinCashExternalRedirect,
     restoreCachedPayment,
     handleChangePaymentMethod,
     handlePayment,
