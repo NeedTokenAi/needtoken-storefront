@@ -528,10 +528,124 @@ export interface PaymentCreateResult {
     selected_method?: string
 }
 
+export type ProductRegionDiscountMode = 'optional' | 'required'
+export type ProductRegionDiscountType = 'fixed'
+
+export interface ProductRegionDiscountOption {
+    region_code: string
+    label: Record<string, string>
+    discount_type: ProductRegionDiscountType | string
+    discount_amount: string
+    enabled: boolean
+    sort_order: number
+}
+
+export interface ProductRegionDiscountsConfig {
+    mode: ProductRegionDiscountMode | string
+    default_region?: string
+    allow_coupon_stack?: boolean
+    options: ProductRegionDiscountOption[]
+}
+
+export interface OrderItemRegionDiscountSnapshot {
+    region_code: string
+    label?: Record<string, string>
+    discount_amount?: string
+}
+
+export interface OrderItemSKUSnapshot {
+    sku_id?: number
+    sku_code?: string
+    spec_values?: Record<string, unknown>
+    image?: string
+    region_discount?: OrderItemRegionDiscountSnapshot
+    manual_form_submitted_at?: string
+    [key: string]: unknown
+}
+
+export interface OrderPreviewItem {
+    product_id: number
+    sku_id: number
+    title: Record<string, string>
+    sku_snapshot?: OrderItemSKUSnapshot
+    tags?: string[]
+    original_unit_price: string
+    unit_price: string
+    quantity: number
+    original_total_price: string
+    total_price: string
+    member_discount_amount: string
+    coupon_discount_amount: string
+    promotion_discount_amount: string
+    wholesale_discount_amount: string
+    region_code?: string
+    region_discount_amount: string
+    fulfillment_type: string
+}
+
+export interface OrderPreview {
+    currency: string
+    original_amount: string
+    member_discount_amount: string
+    discount_amount: string
+    promotion_discount_amount: string
+    wholesale_discount_amount: string
+    region_discount_amount: string
+    total_amount: string
+    items: OrderPreviewItem[]
+    [key: string]: unknown
+}
+
+export interface OrderItem {
+    id?: number
+    product_id?: number
+    sku_id?: number
+    title: Record<string, string>
+    sku_snapshot?: OrderItemSKUSnapshot
+    tags?: string[]
+    original_unit_price?: string
+    unit_price: string
+    quantity: number
+    original_total_price?: string
+    total_price: string
+    coupon_discount_amount?: string
+    promotion_discount_amount?: string
+    wholesale_discount_amount?: string
+    member_discount_amount?: string
+    region_code?: string
+    region_discount_amount?: string
+    fulfillment_type?: string
+    manual_form_key?: string
+    manual_form_schema_snapshot?: Record<string, unknown>
+    manual_form_submission?: Record<string, unknown>
+    [key: string]: unknown
+}
+
+export interface OrderDetail {
+    id?: number
+    order_no: string
+    status: string
+    currency: string
+    original_amount: string
+    discount_amount: string
+    member_discount_amount?: string
+    promotion_discount_amount?: string
+    wholesale_discount_amount?: string
+    region_discount_amount?: string
+    total_amount: string
+    wallet_paid_amount?: string
+    online_paid_amount?: string
+    refunded_amount?: string
+    items?: OrderItem[]
+    children?: OrderDetail[]
+    [key: string]: unknown
+}
+
 export interface CreateOrderAndPayOrderSummary {
     order_no?: string
     currency?: string
     total_amount?: string
+    region_discount_amount?: string
     [key: string]: any
 }
 

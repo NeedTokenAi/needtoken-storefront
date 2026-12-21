@@ -266,6 +266,10 @@
                   <span class="text-muted-foreground">{{ t('orderDetail.amountTotal') }}</span>
                   <span class="font-semibold text-foreground">{{ formatMoney(order.total_amount, order.currency) }}</span>
                 </div>
+                <div v-if="hasDiscountAmount(order.region_discount_amount)" class="flex items-center justify-between gap-4" data-payment-region-discount>
+                  <span class="text-muted-foreground">{{ t('orderDetail.amountRegionDiscount') }}</span>
+                  <span class="font-medium text-emerald-600 dark:text-emerald-400 tabular-nums">{{ formatDiscountMoney(order.region_discount_amount, order.currency) }}</span>
+                </div>
                 <div v-if="showBalanceOption && useBalance" class="flex items-center justify-between gap-4">
                   <span class="text-muted-foreground">{{ t('payment.walletDeductLabel') }}</span>
                   <span class="font-medium text-foreground">{{ expectedWalletPaidDisplay }}</span>
@@ -313,6 +317,12 @@
                   {{ formatDiscountMoney(order.wholesale_discount_amount, order.currency) }}
                 </div>
               </div>
+              <div v-if="hasDiscountAmount(order.region_discount_amount)" class="border border-emerald-200 bg-emerald-50/50 dark:border-emerald-800 dark:bg-emerald-950/30 rounded-xl p-3" data-payment-region-discount-card>
+                <div class="text-xs text-emerald-700 dark:text-emerald-400">{{ t('orderDetail.amountRegionDiscount') }}</div>
+                <div class="text-emerald-700 dark:text-emerald-400 font-medium tabular-nums mt-1">
+                  {{ formatDiscountMoney(order.region_discount_amount, order.currency) }}
+                </div>
+              </div>
             </div>
             <div class="mt-3 text-sm text-muted-foreground">
               <span v-if="order.expires_at">{{ t('payment.expiresAt') }}：{{ formatDate(order.expires_at) }}</span>
@@ -342,6 +352,14 @@
                   </div>
                   <div v-if="orderItemSkuText(item)" class="text-xs text-muted-foreground mt-1">
                     {{ t('orderDetail.itemSkuLabel') }}：{{ orderItemSkuText(item) }}
+                  </div>
+                  <div v-if="orderItemRegionTag(item, order.currency)" class="mt-1.5">
+                    <span
+                      class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300 tabular-nums"
+                      data-payment-item-region-tag
+                    >
+                      {{ orderItemRegionTag(item, order.currency)?.text }}
+                    </span>
                   </div>
                 </div>
                 <div class="text-[15px] font-bold tabular-nums text-foreground">
@@ -564,7 +582,7 @@ const {
   customerFeeApplied, customerFeeAmountDisplay, payableAmountDisplay, walletBalanceDisplay,
   expectedWalletPaidDisplay, expectedOnlinePayDisplay, expectedOnlinePayCents, requiresOnlineChannel,
   paymentWalletPaidDisplay, paymentOnlinePayDisplay, isChannelDisabledForAmount, channelAmountLimitHint, canSubmitPayment,
-  formatDate, statusLabel, formatMoney, hasDiscountAmount, formatDiscountMoney, getLocalizedText, orderItemSkuText, fulfillmentTypeLabelText,
+  formatDate, statusLabel, formatMoney, hasDiscountAmount, formatDiscountMoney, getLocalizedText, orderItemSkuText, orderItemRegionTag, fulfillmentTypeLabelText,
   handleCopyPayLink, handleCopyWalletAddress, handleOpenPayLink, handleMoinCashEmbeddedPaid, handleMoinCashSessionInvalidated, handleMoinCashExternalRedirect, restoreCachedPayment, handleChangePaymentMethod,
   handlePayment, handleGuestAuthSubmit, handleRefresh,
 } = usePayment()

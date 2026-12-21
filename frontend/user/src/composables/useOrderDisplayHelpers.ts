@@ -8,6 +8,7 @@ import { amountToCents, centsToAmount } from '../utils/money'
 import { buildSkuDisplayTextFromSnapshot } from '../utils/sku'
 import { getImageUrl } from '../utils/image'
 import { copyText } from '../utils/clipboard'
+import { resolveOrderItemRegionTag } from '../templates/needtoken/lib/regionDiscounts'
 
 interface ManualFormSnapshotField {
   key: string
@@ -154,6 +155,7 @@ export function useOrderDisplayHelpers(order: Ref<any>) {
     return positiveAmountCents(item?.promotion_discount_amount)
       + positiveAmountCents(item?.wholesale_discount_amount)
       + positiveAmountCents(item?.member_discount_amount)
+      + positiveAmountCents(item?.region_discount_amount)
       + positiveAmountCents(item?.coupon_discount_amount)
   }
 
@@ -256,6 +258,10 @@ export function useOrderDisplayHelpers(order: Ref<any>) {
     })
   }
 
+  const orderItemRegionTag = (item: any, currency?: string) => {
+    return resolveOrderItemRegionTag(item, appStore.locale, currency || order.value?.currency)
+  }
+
   const fulfillmentDeliveryLines = (fulfillment: any) => {
     const deliveryData = fulfillment?.delivery_data || fulfillment?.logistics
     const lines: string[] = []
@@ -314,6 +320,7 @@ export function useOrderDisplayHelpers(order: Ref<any>) {
     refundReasonText,
     orderItemImage,
     orderItemSkuText,
+    orderItemRegionTag,
     formatMoney,
     formatDiscountMoney,
     hasDiscountAmount,

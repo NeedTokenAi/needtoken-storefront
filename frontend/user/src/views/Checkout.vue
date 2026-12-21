@@ -175,6 +175,10 @@
                 <dt>{{ t('checkout.previewWholesale') }}</dt>
                 <dd class="tabular-nums text-emerald-600 dark:text-emerald-300">{{ formatDiscountPrice(previewWholesale, previewCurrency) }}</dd>
               </div>
+              <div v-if="hasPositiveAmount(previewRegionDiscount)" class="flex items-center justify-between">
+                <dt>{{ t('checkout.previewRegionDiscount') }}</dt>
+                <dd class="tabular-nums text-emerald-600 dark:text-emerald-300">{{ formatDiscountPrice(previewRegionDiscount, previewCurrency) }}</dd>
+              </div>
             </template>
             <div v-if="Number(previewMemberDiscount) > 0" class="flex items-center justify-between">
               <dt>{{ t('checkout.previewMemberDiscount') }}</dt>
@@ -313,7 +317,7 @@ const {
   checkoutMode, guestEmail, guestPassword, guestEmailValid,
   guestCaptchaEnabled, captchaProvider, guestCaptchaPayload, guestTurnstileToken, guestTurnstileSiteKey,
   guestImageCaptchaRef, guestTurnstileRef, handleGuestCaptchaConfigStale,
-  previewCurrency, previewOriginal, previewCoupon, previewPromotion, previewWholesale, previewMemberDiscount, previewTotal,
+  previewCurrency, previewOriginal, previewCoupon, previewPromotion, previewWholesale, previewMemberDiscount, previewRegionDiscount, previewTotal,
   previewLoading, couponRefreshing, previewStatusText, hasPositiveAmount, formatDiscountPrice, checkoutAlert,
   showBalanceOption, walletLoading, walletBalance, useBalance, walletOnlyPayment,
   expectedWalletPaidDisplay, expectedOnlinePayDisplay, expectedOnlinePayCents,

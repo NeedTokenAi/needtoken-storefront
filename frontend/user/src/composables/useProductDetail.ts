@@ -12,6 +12,12 @@ import { useUserProfileStore } from '../stores/userProfile'
 import { debounceAsync } from '../utils/debounce'
 import { buildSkuDisplayText, normalizeSkuId } from '../utils/sku'
 import { resolveSkuAvailableStock, resolveSkuStockDisplay, normalizeUnlimitedStockNumber, type PublicStockDisplay } from '../utils/publicStock'
+import {
+  findEnabledRegionDiscountOption,
+  parseRegionDiscountsConfig,
+  resolveDefaultRegionCode,
+  toggleRegionSelection,
+} from '../templates/needtoken/lib/regionDiscounts'
 import { useLocalized, useProductLabels } from './useProduct'
 import { toast } from './useToast'
 import { useAffiliateProductLink } from './useAffiliateProductLink'
@@ -73,8 +79,30 @@ export function useProductDetail(options: { onLoaded?: () => void } = {}) {
   }
   const currentImage = ref<string>('')
   const selectedSkuId = ref(0)
+  const selectedRegionCode = ref('')
   const quantity = ref(1)
   const purchaseWarning = ref('')
+
+  const regionDiscountsConfig = computed(() => (
+    appStore.isResellerTenant ? null : parseRegionDiscountsConfig(product.value?.region_discounts)
+  ))
+
+  const selectedRegionOption = computed(() => (
+    findEnabledRegionDiscountOption(regionDiscountsConfig.value, selectedRegionCode.value)
+  ))
+
+  const selectRegion = (regionCode: string) => {
+    selectedRegionCode.value = toggleRegionSelection(
+      regionDiscountsConfig.value,
+      selectedRegionCode.value,
+      regionCode,
+    )
+  }
+
+  const clearRegionSelection = () => {
+    if (regionDiscountsConfig.value?.mode === 'required') return
+    selectedRegionCode.value = ''
+  }
 
   const activeSkus = computed(() => {
     const rows = Array.isArray(product.value?.skus) ? product.value.skus : []
@@ -444,6 +472,8 @@ export function useProductDetail(options: { onLoaded?: () => void } = {}) {
     fulfillmentType: product.value.fulfillment_type,
     manualFormSchema: product.value.manual_form_schema || {},
     paymentChannelIds: Array.isArray(product.value.payment_channel_ids) && product.value.payment_channel_ids.length > 0 ? product.value.payment_channel_ids : undefined,
+    regionCode: selectedRegionCode.value || undefined,
+    regionDiscounts: regionDiscountsConfig.value || undefined,
     quantity: quantity.value,
   })
 
@@ -575,6 +605,7 @@ export function useProductDetail(options: { onLoaded?: () => void } = {}) {
         currentImage.value = images.value[0] || ''
       }
       syncSelectedSku()
+      selectedRegionCode.value = resolveDefaultRegionCode(regionDiscountsConfig.value)
       loading.value = false
       await nextTick()
       options.onLoaded?.()
@@ -582,6 +613,7 @@ export function useProductDetail(options: { onLoaded?: () => void } = {}) {
       console.error('Failed to load product:', error)
       product.value = null
       selectedSkuId.value = 0
+      selectedRegionCode.value = ''
     } finally {
       loading.value = false
     }
@@ -721,8 +753,8 @@ export function useProductDetail(options: { onLoaded?: () => void } = {}) {
     formatPromotionRule, formatWholesaleTier, formatRelatedPostDate,
     normalizeSkuId,
     // 状态
-    loading, product, relatedPosts, currentImage, selectedSkuId, quantity, purchaseWarning,
-    activeSkus, selectedSku,
+    loading, product, relatedPosts, currentImage, selectedSkuId, selectedRegionCode, quantity, purchaseWarning,
+    activeSkus, selectedSku, regionDiscountsConfig, selectedRegionOption, selectRegion, clearRegionSelection,
     // 价格计算
     selectedSkuMemberPrice, hasMemberPrice,
     hasSelectedSkuWholesalePrice, selectedSkuWholesaleFinalIsMember, selectedSkuWholesaleFinalPrice,

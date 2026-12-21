@@ -11,6 +11,7 @@ import { debounceAsync } from '../utils/debounce'
 import { copyText } from '../utils/clipboard'
 import { amountToCents, centsToAmount } from '../utils/money'
 import { buildSkuDisplayTextFromSnapshot } from '../utils/sku'
+import { resolveOrderItemRegionTag } from '../templates/needtoken/lib/regionDiscounts'
 import {
   getCachedPaymentRestorePolicy,
   getPaymentResetPolicy,
@@ -1390,6 +1391,10 @@ export function usePayment() {
     })
   }
 
+  const orderItemRegionTag = (item: any, currency?: string) => {
+    return resolveOrderItemRegionTag(item, appStore.locale, currency || order.value?.currency)
+  }
+
   const fulfillmentTypeLabelText = (type: string) => fulfillmentTypeLabel(t, type, 'orderDetail')
 
   const channelTypeLabel = (value?: string) => {
@@ -1707,6 +1712,7 @@ export function usePayment() {
     formatDiscountMoney,
     getLocalizedText,
     orderItemSkuText,
+    orderItemRegionTag,
     fulfillmentTypeLabelText,
     // actions
     handleCopyPayLink,

@@ -219,7 +219,11 @@
     "accountOrEmailInvalid": "請輸入有效信箱或 3~32 位字母開頭的登入帳號名"
   },
   "error": {
-    "email_invalid": "郵箱格式不正確"
+    "email_invalid": "郵箱格式不正確",
+    "region_discounts_invalid": "地區優惠配置不合法",
+    "region_discount_invalid": "所選地區優惠不存在或未啟用",
+    "region_discount_required": "請先選擇可用的商品地區",
+    "region_discount_coupon_not_stackable": "目前地區優惠不可與優惠碼疊加，取消地區優惠後可使用"
   },
   "nav": {
     "home": "首頁",
@@ -1457,6 +1461,7 @@
     "previewPromotion": "活動價",
     "previewWholesale": "批發價",
     "previewMemberDiscount": "會員優惠",
+    "previewRegionDiscount": "地區優惠",
     "previewTotal": "應付金額（預估）",
     "previewLoading": "正在計算優惠...",
     "totalPriceLabel": "小計",
@@ -1974,6 +1979,7 @@
     "amountRefunded": "已退款金額",
     "amountMemberDiscount": "會員優惠",
     "amountWholesaleDiscount": "批發價優惠",
+    "amountRegionDiscount": "地區優惠",
     "refundRecordsTitle": "退款記錄",
     "refundRecordsEmpty": "暫無退款記錄",
     "refundRecordTime": "退款時間",
@@ -1989,6 +1995,8 @@
     "promotionDiscountLabel": "活動價分攤",
     "wholesaleDiscountLabel": "批發價分攤",
     "memberDiscountLabel": "會員優惠分攤",
+    "regionDiscountLabel": "地區優惠",
+    "itemRegionLabel": "地區",
     "itemDiscountTotalLabel": "共減",
     "itemPaidAmountLabel": "實付金額",
     "quantityLabel": "數量",
@@ -5112,6 +5120,11 @@
       "secureHint": "下單後直達安全收銀台 · 付款與交付狀態全程可查",
       "submitOrder": "提交訂單",
       "networkLabel": "網路",
+      "regionLabel": "地區",
+      "regionCouponNotStackable": "已享地區直減優惠，不可與優惠碼同時使用",
+      "regionCouponNotStackableOptional": "目前地區優惠不可與優惠碼疊加，取消地區優惠後可使用",
+      "regionClearAction": "取消地區優惠",
+      "regionTagLabel": "{label} {amount}",
       "sandboxBadge": "沙盒測試",
       "paymentModePrefix": "方式",
       "paymentFeeSuffix": "含通路手續費 {fee}",

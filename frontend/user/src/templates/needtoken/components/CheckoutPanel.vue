@@ -59,6 +59,7 @@
             <div v-if="Number(previewCoupon) > 0" class="is-discount"><dt>{{ t('checkout.previewCoupon') }}</dt><dd>{{ formatDiscountPrice(previewCoupon, previewCurrency) }}</dd></div>
             <div v-if="Number(previewPromotion) > 0" class="is-discount"><dt>{{ t('checkout.previewPromotion') }}</dt><dd>{{ formatDiscountPrice(previewPromotion, previewCurrency) }}</dd></div>
             <div v-if="Number(previewWholesale) > 0" class="is-discount"><dt>{{ t('checkout.previewWholesale') }}</dt><dd>{{ formatDiscountPrice(previewWholesale, previewCurrency) }}</dd></div>
+            <div v-if="Number(previewRegionDiscount) > 0" class="is-discount"><dt>{{ t('checkout.previewRegionDiscount') }}</dt><dd>{{ formatDiscountPrice(previewRegionDiscount, previewCurrency) }}</dd></div>
           </template>
           <div v-if="Number(previewMemberDiscount) > 0" class="is-discount"><dt>{{ t('checkout.previewMemberDiscount') }}</dt><dd>-{{ formatPrice(previewMemberDiscount, previewCurrency) }}</dd></div>
         </dl>
@@ -325,7 +326,7 @@ const {
   checkoutMode, guestEmail, guestPassword, guestEmailValid,
   guestCaptchaEnabled, captchaProvider, guestCaptchaPayload, guestTurnstileToken, guestTurnstileSiteKey,
   guestImageCaptchaRef, guestTurnstileRef, handleGuestCaptchaConfigStale,
-  previewCurrency, previewOriginal, previewCoupon, previewPromotion, previewWholesale, previewMemberDiscount, previewTotal,
+  previewCurrency, previewOriginal, previewCoupon, previewPromotion, previewWholesale, previewMemberDiscount, previewRegionDiscount, previewTotal,
   previewLoading, couponRefreshing, previewStatusText, formatDiscountPrice, checkoutAlert,
   showBalanceOption, walletLoading, walletBalance, useBalance, walletOnlyPayment, loadWalletBalance,
   expectedWalletPaidDisplay, expectedOnlinePayDisplay, expectedOnlinePayCents,

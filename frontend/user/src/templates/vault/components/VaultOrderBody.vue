@@ -94,6 +94,10 @@
           <div class="text-xs">{{ t('orderDetail.amountWholesaleDiscount') }}</div>
           <div class="mt-1.5 font-bold tabular-nums">{{ formatDiscountMoney(order.wholesale_discount_amount, order.currency) }}</div>
         </div>
+        <div v-if="hasDiscountAmount(order.region_discount_amount)" class="rounded-md border border-[color:var(--teal-strong)] bg-secondary px-3.5 py-3 text-[color:var(--teal-strong)]" data-order-amount-region-discount>
+          <div class="text-xs">{{ t('orderDetail.amountRegionDiscount') }}</div>
+          <div class="mt-1.5 font-bold tabular-nums">{{ formatDiscountMoney(order.region_discount_amount, order.currency) }}</div>
+        </div>
       </div>
     </section>
 
