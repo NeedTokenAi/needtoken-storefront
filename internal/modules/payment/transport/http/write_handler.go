@@ -9,6 +9,7 @@ import (
 
 	paymentpresenter "github.com/dujiao-next/internal/modules/payment/transport/presenter"
 
+	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 
 	ginutil "github.com/dujiao-next/internal/platform/http/ginutil"
@@ -49,6 +50,7 @@ var (
 type CreatePaymentInput struct {
 	OrderID       uint
 	ChannelID     uint
+	PaymentMethod string
 	UseBalance    bool
 	ClientIP      string
 	Locale        string
@@ -80,15 +82,17 @@ type PaymentWriter interface {
 
 // CreatePaymentRequest 用户创建支付请求。
 type CreatePaymentRequest struct {
-	OrderNo    string `json:"order_no" binding:"required"`
-	ChannelID  uint   `json:"channel_id"`
-	UseBalance bool   `json:"use_balance"`
+	OrderNo       string `json:"order_no" binding:"required"`
+	ChannelID     uint   `json:"channel_id"`
+	PaymentMethod string `json:"payment_method"`
+	UseBalance    bool   `json:"use_balance"`
 }
 
 // CreateGuestPaymentRequest 游客发起支付请求。
 type CreateGuestPaymentRequest struct {
-	OrderNo   string `json:"order_no" binding:"required"`
-	ChannelID uint   `json:"channel_id" binding:"required"`
+	OrderNo       string `json:"order_no" binding:"required"`
+	ChannelID     uint   `json:"channel_id" binding:"required"`
+	PaymentMethod string `json:"payment_method"`
 }
 
 // WriteHandler 处理前台支付创建与捕获 HTTP。
@@ -117,6 +121,11 @@ func (h *WriteHandler) CreatePayment(c *gin.Context) {
 		ginutil.RespondBindError(c, err)
 		return
 	}
+	paymentMethod, ok := paymentcontract.NormalizePaymentMethod(req.PaymentMethod)
+	if !ok {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.payment_method_invalid", nil)
+		return
+	}
 
 	order, err := h.userOrders.GetOrderByUserOrderNoForTenant(tenantFromRequest(c), req.OrderNo, uid)
 	if err != nil {
@@ -131,6 +140,7 @@ func (h *WriteHandler) CreatePayment(c *gin.Context) {
 	result, err := h.payments.CreatePayment(CreatePaymentInput{
 		OrderID:       order.ID,
 		ChannelID:     req.ChannelID,
+		PaymentMethod: paymentMethod,
 		UseBalance:    req.UseBalance,
 		ClientIP:      c.ClientIP(),
 		Locale:        i18n.ResolveLocale(c),
@@ -200,6 +210,11 @@ func (h *WriteHandler) CreateGuestPayment(c *gin.Context) {
 		ginutil.RespondBindError(c, err)
 		return
 	}
+	paymentMethod, validMethod := paymentcontract.NormalizePaymentMethod(req.PaymentMethod)
+	if !validMethod {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.payment_method_invalid", nil)
+		return
+	}
 	email, password, ok := ginutil.GetGuestCredentials(c)
 	if !ok || email == "" {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.guest_email_required", nil)
@@ -221,6 +236,7 @@ func (h *WriteHandler) CreateGuestPayment(c *gin.Context) {
 	result, err := h.payments.CreatePayment(CreatePaymentInput{
 		OrderID:       guestOrder.ID,
 		ChannelID:     req.ChannelID,
+		PaymentMethod: paymentMethod,
 		UseBalance:    false,
 		ClientIP:      c.ClientIP(),
 		Locale:        i18n.ResolveLocale(c),

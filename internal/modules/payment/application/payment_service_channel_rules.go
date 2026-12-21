@@ -1,6 +1,9 @@
 package application
 
 import (
+	"context"
+	"strings"
+
 	"github.com/dujiao-next/internal/constants"
 	productcontract "github.com/dujiao-next/internal/modules/catalog/product/contract"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
@@ -214,6 +217,12 @@ func (s *PaymentService) GetAvailableChannels(filter AvailablePaymentChannelFilt
 		return nil, err
 	}
 	customerFeeEnabled := s.settingService != nil && s.settingService.GetPaymentFeeConfig().CustomerFeeEnabled
+	pricingCurrency := constants.SiteCurrencyDefault
+	if s.settingService != nil {
+		if configured, curErr := s.settingService.GetSiteCurrency(constants.SiteCurrencyDefault); curErr == nil && strings.TrimSpace(configured) != "" {
+			pricingCurrency = strings.ToUpper(strings.TrimSpace(configured))
+		}
+	}
 	available := make([]map[string]interface{}, 0, len(channels))
 	for _, channel := range channels {
 		if !matchesChannelAmount(channel, filter.TargetAmount) ||
@@ -236,6 +245,7 @@ func (s *PaymentService) GetAvailableChannels(filter AvailablePaymentChannelFilt
 		if channel.Icon != "" {
 			item["icon"] = channel.Icon
 		}
+		s.EnrichAvailableChannel(context.Background(), s.paymentProviderRegistry, channel, item, pricingCurrency)
 		available = append(available, item)
 	}
 	return available, nil

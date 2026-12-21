@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	paymentcapabilities "github.com/dujiao-next/internal/modules/payment/application/capabilities"
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
@@ -28,6 +29,7 @@ import (
 type CreatePaymentInput struct {
 	OrderID          uint
 	ChannelID        uint
+	PaymentMethod    string
 	UseBalance       bool
 	ClientIP         string
 	Locale           string
@@ -60,6 +62,11 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 	if input.OrderID == 0 {
 		return nil, ErrPaymentInvalid
 	}
+	normalizedMethod, validMethod := paymentcontract.NormalizePaymentMethod(input.PaymentMethod)
+	if !validMethod {
+		return nil, ErrPaymentInvalid
+	}
+	input.PaymentMethod = normalizedMethod
 	// Account linking and frozen API-plan entitlements must still be valid for
 	// every payment attempt, including an existing link or a full wallet payment.
 	// This read-only upstream check runs before any reservation or DB transaction.
@@ -275,7 +282,7 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 				if err != nil {
 					return ErrPaymentCreateFailed
 				}
-				if existing != nil && hasProviderResult(existing) {
+				if existing != nil && hasProviderResult(existing) && paymentcapabilities.MatchesReusablePaymentMethod(channel, existing, input.PaymentMethod) {
 					legacyFeePayment := existing.FeeAmount.Decimal.IsPositive() &&
 						(existing.FeePolicy == "" || existing.FeePolicy == constants.PaymentFeePolicyLegacyCustomerSurcharge)
 					if !legacyFeePayment || feeConfig.ReuseLegacyOrderFeePayment {

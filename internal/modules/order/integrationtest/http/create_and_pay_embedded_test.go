@@ -390,3 +390,115 @@ func TestCreateAndPayPropagatesResolvedLocaleToPaymentCreator(t *testing.T) {
 		})
 	}
 }
+
+type countingOrderCreateService struct {
+	calls int
+}
+
+func (s *countingOrderCreateService) CreateOrder(orderhttp.CreateOrderInput) (*orderdomain.Order, error) {
+	s.calls++
+	return &orderdomain.Order{ID: 41, OrderNo: "NT20261221PM01", Currency: "USD"}, nil
+}
+
+func (s *countingOrderCreateService) CreateGuestOrder(orderhttp.CreateGuestOrderInput) (*orderdomain.Order, error) {
+	s.calls++
+	return &orderdomain.Order{ID: 42, OrderNo: "NT20261221PM02", Currency: "USD"}, nil
+}
+
+type methodRecordingPaymentCreator struct {
+	calls          int
+	capturedMethod string
+}
+
+func (s *methodRecordingPaymentCreator) CreatePayment(input orderhttp.CreatePaymentInput) (*orderhttp.CreatePaymentResult, error) {
+	s.calls++
+	s.capturedMethod = input.PaymentMethod
+	payload := jsonmap.JSON{
+		"moincash_public_token": "0123456789abcdef0123456789abcdef",
+		"moincash_ui_mode":      "embedded",
+	}
+	if input.PaymentMethod != "" {
+		payload["moincash_selected_method"] = input.PaymentMethod
+	}
+	return &orderhttp.CreatePaymentResult{
+		Payment: &paymentdomain.Payment{
+			ID:              120,
+			OrderID:         input.OrderID,
+			ChannelID:       input.ChannelID,
+			ProviderType:    constants.PaymentProviderMoinCash,
+			ChannelType:     "unified",
+			InteractionMode: constants.PaymentInteractionRedirect,
+			PayURL:          "https://moin.cash/checkout/l/0123456789abcdef0123456789abcdef",
+			ProviderPayload: payload,
+		},
+		OnlinePayAmount:  money.FromDecimal(decimal.RequireFromString("19.99")),
+		WalletPaidAmount: money.FromDecimal(decimal.Zero),
+	}, nil
+}
+
+func TestCreateAndPayValidatesAndPropagatesPaymentMethod(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, tc := range []struct {
+		name           string
+		guest          bool
+		rawMethod      string
+		wantCode       int
+		wantNormalized string
+	}{
+		{name: "member forwards normalized payment_method and exposes selected_method", rawMethod: " USDT-BEP20 ", wantCode: 0, wantNormalized: "usdt-bep20"},
+		{name: "guest forwards normalized payment_method and exposes selected_method", guest: true, rawMethod: "card", wantCode: 0, wantNormalized: "card"},
+		{name: "member omits selected_method when payment_method empty", rawMethod: "", wantCode: 0, wantNormalized: ""},
+		{name: "member rejects invalid payment_method before creating order", rawMethod: "usdt/trc20", wantCode: 400},
+		{name: "guest rejects invalid payment_method before creating order", guest: true, rawMethod: "_bad", wantCode: 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orderSvc := &countingOrderCreateService{}
+			paySvc := &methodRecordingPaymentCreator{}
+			handler := orderhttp.NewCreateHandler(orderSvc, nil, nil, paySvc)
+
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set("user_id", uint(7)); c.Next() })
+			var body string
+			if tc.guest {
+				router.POST("/create-and-pay", handler.CreateGuestOrderAndPay)
+				body = `{"items":[{"product_id":1,"sku_id":2,"quantity":1}],"email":"buyer@example.com","order_password":"secret-password","channel_id":5,"payment_method":"` + tc.rawMethod + `"}`
+			} else {
+				router.POST("/create-and-pay", handler.CreateOrderAndPay)
+				body = `{"items":[{"product_id":1,"sku_id":2,"quantity":1}],"channel_id":5,"payment_method":"` + tc.rawMethod + `"}`
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/create-and-pay", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			var envelope struct {
+				StatusCode int            `json:"status_code"`
+				Data       map[string]any `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+				t.Fatalf("decode response: %v body=%s", err, rec.Body.String())
+			}
+			if envelope.StatusCode != tc.wantCode {
+				t.Fatalf("status_code = %d, want %d; body=%s", envelope.StatusCode, tc.wantCode, rec.Body.String())
+			}
+			if tc.wantCode != 0 {
+				if orderSvc.calls != 0 || paySvc.calls != 0 {
+					t.Fatalf("invalid payment_method must fail before order/payment creation, orderCalls=%d payCalls=%d", orderSvc.calls, paySvc.calls)
+				}
+				return
+			}
+			if paySvc.calls != 1 || paySvc.capturedMethod != tc.wantNormalized {
+				t.Fatalf("captured payment_method = %q (calls=%d), want %q", paySvc.capturedMethod, paySvc.calls, tc.wantNormalized)
+			}
+			if tc.wantNormalized == "" {
+				if _, exists := envelope.Data["selected_method"]; exists {
+					t.Fatalf("expected selected_method omitted when empty, got %v", envelope.Data["selected_method"])
+				}
+			} else if envelope.Data["selected_method"] != tc.wantNormalized {
+				t.Fatalf("response selected_method = %v, want %q", envelope.Data["selected_method"], tc.wantNormalized)
+			}
+		})
+	}
+}

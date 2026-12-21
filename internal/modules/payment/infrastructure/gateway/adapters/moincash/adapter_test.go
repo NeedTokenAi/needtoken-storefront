@@ -465,14 +465,47 @@ func TestMoinCashParseWebhookSecurityAndReconciliation(t *testing.T) {
 	}, liveBody, fixedNow)
 	require.ErrorIs(t, err, paymentcontract.ErrGatewayEnvMismatch)
 
-	// 7. Non-credit events (merchant.test, refund_updated, dispute_updated, payment_request.expired) ignored with Status == ""
-	for _, evType := range []string{"merchant.test", "acquiring.order.refund_updated", "acquiring.order.dispute_updated", "payment_request.expired"} {
+	// 7. Non-state-changing events (merchant.test, refund_updated, dispute_updated) ignored with Status == ""
+	for _, evType := range []string{"merchant.test", "acquiring.order.refund_updated", "acquiring.order.dispute_updated"} {
 		body := []byte(`{"id":"evt-ign","type":"` + evType + `","createdAt":"2026-12-14T12:00:00Z","dataVersion":1,"data":{"orderId":"ord-x"}}`)
 		ignRes, ignErr := adapter.ParseWebhook(context.Background(), liveCfg, map[string]string{
 			"X-Cash-Signature": SignWebhookHeader(secretNew, ts, body),
 		}, body, fixedNow)
 		require.NoError(t, ignErr, "event %s", evType)
 		assert.Equal(t, "", ignRes.Status, "event %s should be ignored", evType)
+	}
+
+	// 7b. payment_request.expired / payment_request.voided map to PaymentStatusExpired with strict env isolation
+	for _, evType := range []string{"payment_request.expired", "payment_request.voided"} {
+		body := []byte(`{"id":"evt-exp","type":"` + evType + `","createdAt":"2026-12-14T12:00:00Z","dataVersion":1,"data":{"environment":"live","paymentRequestId":"sess-exp-1","metadata":{"gateway_order_no":"DJPEXP1"}}}`)
+		expRes, expErr := adapter.ParseWebhook(context.Background(), liveCfg, map[string]string{
+			"X-Cash-Signature": SignWebhookHeader(secretNew, ts, body),
+		}, body, fixedNow)
+		require.NoError(t, expErr, "live event %s", evType)
+		assert.Equal(t, constants.PaymentStatusExpired, expRes.Status, "event %s must map to expired", evType)
+		assert.Equal(t, "sess-exp-1", expRes.ProviderRef)
+		assert.Equal(t, "DJPEXP1", expRes.OrderNo)
+
+		// Live expired event hitting sandbox channel must be rejected
+		_, envErr := adapter.ParseWebhook(context.Background(), sandboxCfg, map[string]string{
+			"X-Cash-Signature": SignWebhookHeader(secretNew, ts, body),
+		}, body, fixedNow)
+		require.ErrorIs(t, envErr, paymentcontract.ErrGatewayEnvMismatch)
+	}
+	for _, evType := range []string{"payment_request.expired", "payment_request.voided", "sandbox.payment_request.expired", "sandbox.payment_request.voided"} {
+		body := []byte(`{"id":"evt-sbx-exp","type":"` + evType + `","createdAt":"2026-12-14T12:00:00Z","dataVersion":1,"data":{"environment":"sandbox","paymentRequestId":"sess-sbx-exp-1","metadata":{"gateway_order_no":"DJPSBXEXP1"}}}`)
+		expRes, expErr := adapter.ParseWebhook(context.Background(), sandboxCfg, map[string]string{
+			"X-Cash-Signature": SignWebhookHeader(secretNew, ts, body),
+		}, body, fixedNow)
+		require.NoError(t, expErr, "sandbox event %s", evType)
+		assert.Equal(t, constants.PaymentStatusExpired, expRes.Status)
+		assert.Equal(t, "sess-sbx-exp-1", expRes.ProviderRef)
+
+		// Sandbox expired event hitting live channel must be rejected
+		_, envErr := adapter.ParseWebhook(context.Background(), liveCfg, map[string]string{
+			"X-Cash-Signature": SignWebhookHeader(secretNew, ts, body),
+		}, body, fixedNow)
+		require.ErrorIs(t, envErr, paymentcontract.ErrGatewayEnvMismatch)
 	}
 
 	// 8. Verify MaskCashSignatureHeader hides signature bytes while preserving timestamp and last 4
@@ -1212,4 +1245,104 @@ func TestMoinCashCreatePaymentLocalePropagationAndNormalization(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMoinCashCreatePaymentSingleMethodFilterAndExpiresAt(t *testing.T) {
+	var requestCount int
+	var capturedBody map[string]any
+	wantExpiresAt := time.Date(2026, 12, 21, 15, 30, 45, 123456000, time.UTC)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		raw, _ := io.ReadAll(r.Body)
+		capturedBody = map[string]any{}
+		_ = json.Unmarshal(raw, &capturedBody)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":           true,
+			"mode":         "unified",
+			"sessionId":    "990e8400-e29b-41d4-a716-446655440999",
+			"publicToken":  "0123456789abcdef0123456789abcdef",
+			"uiMode":       "embedded",
+			"checkoutPath": "/checkout/l/0123456789abcdef0123456789abcdef",
+			"session": map[string]any{
+				"id":          "990e8400-e29b-41d4-a716-446655440999",
+				"environment": "sandbox",
+				"status":      "active",
+				"currency":    "USD",
+				"amount":      "19.99",
+				"expiresAt":   wantExpiresAt.Format(time.RFC3339Nano),
+			},
+		})
+	}))
+	defer server.Close()
+
+	adapter := &moinCashAdapter{client: server.Client(), now: time.Now}
+	cfg := jsonmap.JSON{
+		"api_url":             server.URL,
+		"checkout_base_url":   "https://moin.cash",
+		"api_key":             "ck_test_preselect_123456",
+		"webhook_secret":      "whsec_preselect_secret_123456",
+		"payment_environment": "sandbox",
+		"allowed_currencies":  "USD",
+		"ui_mode":             "embedded",
+		"payment_method_filter": map[string]any{
+			"include":           []string{"usdt-trc20", "usdt-bep20", "card"},
+			"exclude":           []string{"usdt-bep20"},
+			"includeCategories": []string{"crypto"},
+		},
+	}
+
+	// 1. 允许的单方式预选：覆盖为精确单方式过滤，写入 moincash_selected_method，并解析 session.expiresAt
+	res, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   501,
+		OrderNo:     "DJP_PRESEL_1",
+		Amount:      money.FromDecimal(decimal.RequireFromString("19.99")),
+		Currency:    "USD",
+		ChannelType: "unified",
+		Extra: jsonmap.JSON{
+			"payment_method": " USDT-TRC20 ",
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, requestCount)
+	filterSent, ok := capturedBody["paymentMethodFilter"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, []any{"usdt-trc20"}, filterSent["include"])
+	assert.Equal(t, "usdt-trc20", filterSent["defaultMethod"])
+	assert.Equal(t, "usdt-trc20", res.Payload[paymentcontract.GatewayPayloadSelectedMethod])
+	require.NotNil(t, res.ExpiresAt)
+	assert.True(t, res.ExpiresAt.Equal(wantExpiresAt))
+
+	// 2. 被 exclude、include 或 includeCategories 拦截的方式：Fail-Fast 返回 ErrGatewayNoMatchingMethods，不发 HTTP
+	for _, disallowed := range []string{"usdt-bep20", "usdt-erc20", "card"} {
+		_, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+			PaymentID:   502,
+			OrderNo:     "DJP_PRESEL_DISALLOWED_" + disallowed,
+			Amount:      money.FromDecimal(decimal.RequireFromString("19.99")),
+			Currency:    "USD",
+			ChannelType: "unified",
+			Extra:       jsonmap.JSON{"payment_method": disallowed},
+		})
+		require.ErrorIs(t, err, paymentcontract.ErrGatewayNoMatchingMethods, "method=%s", disallowed)
+	}
+	assert.Equal(t, 1, requestCount, "disallowed methods must fail fast before HTTP")
+
+	// 3. 未传 payment_method 时 100% 沿用渠道原 payment_method_filter 且不写 moincash_selected_method
+	resDefault, err := adapter.CreatePayment(context.Background(), cfg, paymentcontract.GatewayCreateInput{
+		PaymentID:   503,
+		OrderNo:     "DJP_PRESEL_DEFAULT",
+		Amount:      money.FromDecimal(decimal.RequireFromString("19.99")),
+		Currency:    "USD",
+		ChannelType: "unified",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, requestCount)
+	_, hasSelected := resDefault.Payload[paymentcontract.GatewayPayloadSelectedMethod]
+	assert.False(t, hasSelected)
+	defaultFilter, ok := capturedBody["paymentMethodFilter"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, []any{"crypto"}, defaultFilter["includeCategories"])
 }

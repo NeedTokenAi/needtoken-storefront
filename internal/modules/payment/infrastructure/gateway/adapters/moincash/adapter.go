@@ -111,6 +111,23 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 		return nil, fmt.Errorf("%w: moincash currency %s is not allowed", paymentcontract.ErrGatewayNoMatchingMethods, payCurrency)
 	}
 
+	selectedMethod := ""
+	if input.Extra != nil {
+		if rawMethod, ok := input.Extra["payment_method"].(string); ok {
+			normalized, valid := paymentcontract.NormalizePaymentMethod(rawMethod)
+			if !valid {
+				return nil, fmt.Errorf("%w: moincash payment_method invalid", paymentcontract.ErrGatewayConfigInvalid)
+			}
+			selectedMethod = normalized
+		}
+	}
+	if selectedMethod != "" {
+		filterRule := parseMethodFilterRule(cfg.PaymentMethodFilter)
+		if !filterRule.Allows(selectedMethod, inferMethodCategory(selectedMethod)) {
+			return nil, fmt.Errorf("%w: moincash selected method %q is not allowed by payment_method_filter", paymentcontract.ErrGatewayNoMatchingMethods, selectedMethod)
+		}
+	}
+
 	gatewayOrderNo := strings.TrimSpace(input.OrderNo)
 	if gatewayOrderNo == "" {
 		return nil, fmt.Errorf("%w: moincash gateway_order_no is required", paymentcontract.ErrGatewayConfigInvalid)
@@ -200,7 +217,12 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 	if expiresSec, ok := extractExpiresInSeconds(input.Extra); ok {
 		reqBodyMap["expiresInSeconds"] = clampExpiresInSeconds(expiresSec)
 	}
-	if len(cfg.PaymentMethodFilter) > 0 {
+	if selectedMethod != "" {
+		reqBodyMap["paymentMethodFilter"] = map[string]any{
+			"include":       []string{selectedMethod},
+			"defaultMethod": selectedMethod,
+		}
+	} else if len(cfg.PaymentMethodFilter) > 0 {
 		reqBodyMap["paymentMethodFilter"] = cfg.PaymentMethodFilter
 	}
 
@@ -297,10 +319,21 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 	if ip := strings.TrimSpace(parsed.HeadlessIntentsPath); ip != "" {
 		payload["moincash_headless_intents_path"] = ip
 	}
+	if selectedMethod != "" {
+		payload[paymentcontract.GatewayPayloadSelectedMethod] = selectedMethod
+	}
 	if converted {
 		payload["exchange_rate"] = strings.TrimSpace(cfg.ExchangeRate)
 		payload["original_amount"] = originalAmount
 		payload["original_currency"] = originalCurrency
+	}
+
+	var expiresAt *time.Time
+	if rawExpires := strings.TrimSpace(gatewaycommon.PickFirstNonEmpty(parsed.Session.ExpiresAt, parsed.ExpiresAt)); rawExpires != "" {
+		if t, parseErr := parseMoinCashTimestamp(rawExpires); parseErr == nil {
+			utc := t.UTC()
+			expiresAt = &utc
+		}
 	}
 
 	return &paymentcontract.GatewayCreateResult{
@@ -309,6 +342,7 @@ func (a *moinCashAdapter) CreatePayment(ctx context.Context, raw jsonmap.JSON, i
 		QRCodeURL:    qrCode,
 		AmountSent:   amountStr,
 		CurrencySent: payCurrency,
+		ExpiresAt:    expiresAt,
 		Payload:      payload,
 	}, nil
 }
@@ -557,10 +591,18 @@ type moinCashSessionPayload struct {
 	CheckoutURL           string                `json:"checkoutUrl"`
 	HeadlessBootstrapPath string                `json:"headlessBootstrapPath"`
 	HeadlessIntentsPath   string                `json:"headlessIntentsPath"`
+	ExpiresAt             string                `json:"expiresAt"`
 	LatestOrderID         string                `json:"latestOrderId"`
 	PaidOrderID           string                `json:"paidOrderId"`
 	Session               moinCashSessionObject `json:"session"`
 	Data                  json.RawMessage       `json:"data"`
+}
+
+func parseMoinCashTimestamp(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, nil
+	}
+	return time.Parse(time.RFC3339, raw)
 }
 
 func decodeSessionResponse(body []byte) (*moinCashSessionPayload, error) {
@@ -588,6 +630,9 @@ func decodeSessionResponse(body []byte) (*moinCashSessionPayload, error) {
 		}
 		if nested.PaidOrderID == "" {
 			nested.PaidOrderID = top.PaidOrderID
+		}
+		if nested.ExpiresAt == "" {
+			nested.ExpiresAt = top.ExpiresAt
 		}
 		return &nested, nil
 	}

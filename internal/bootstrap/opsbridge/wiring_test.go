@@ -2109,3 +2109,112 @@ func TestDisplaySettingsStoreAdapterInvalidatesPublicConfigCacheOnWrite(t *testi
 		t.Fatalf("cache invalidation count = %d after successful write, want 1", invalidations)
 	}
 }
+
+func TestAcquiringStoreAdapterInvalidatesCapabilityCacheOnUpsert(t *testing.T) {
+	dsn := fmt.Sprintf("file:opsbridge_cap_cache_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&paymentdomain.PaymentChannel{}, &settingsgormstore.SettingRecord{}); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"environment": "sandbox",
+			"methods": []map[string]any{
+				{"method": "usdt-trc20", "category": "crypto", "symbol": "USDT", "network": "tron"},
+				{"method": "card", "category": "fiat"},
+			},
+		})
+	}))
+	defer server.Close()
+
+	channelStore := paymentgormstore.NewChannelStore(db)
+	reg := provider.NewRegistry()
+	reg.Register(constants.PaymentProviderMoinCash, "", moincashadapter.NewMoinCashAdapter())
+	paymentSvc := paymentapp.NewPaymentService(paymentapp.PaymentServiceOptions{
+		ChannelStore:            channelStore,
+		SettingService:          settingsapp.NewService(settingsgormstore.New(db)),
+		PaymentProviderRegistry: reg,
+	})
+	adapter := &acquiringStoreAdapter{
+		channels: channelStore,
+		payments: paymentSvc,
+	}
+
+	active := true
+	created, err := adapter.UpsertChannel(opscontract.UpsertAcquiringChannelInput{
+		OpsChannelRef:      "ops_moin_sbx",
+		Name:               "MoinCash Sandbox",
+		ProviderType:       constants.PaymentProviderMoinCash,
+		ChannelType:        "unified",
+		InteractionMode:    constants.PaymentInteractionRedirect,
+		PaymentEnvironment: "sandbox",
+		IsActive:           &active,
+		ConfigJSON: map[string]any{
+			"api_url":        server.URL,
+			"api_key":        "ck_test_ops_cache_key_1234",
+			"webhook_secret": "whsec_ops_cache_secret_123456",
+			"ui_mode":        "embedded",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertChannel(create) failed: %v", err)
+	}
+
+	// 首次拉取填充能力缓存
+	if _, err := paymentSvc.GetAvailableChannels(paymentapp.AvailablePaymentChannelFilter{}); err != nil {
+		t.Fatalf("GetAvailableChannels(1) failed: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("hits = %d, want 1", hits)
+	}
+	// 再次拉取命中缓存
+	if _, err := paymentSvc.GetAvailableChannels(paymentapp.AvailablePaymentChannelFilter{}); err != nil {
+		t.Fatalf("GetAvailableChannels(2) failed: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("hits = %d after cached call, want 1", hits)
+	}
+
+	// OPS 更新渠道配置必须触发 InvalidateChannelCapabilityCache，下一次请求立即重新拉取
+	if _, err := adapter.UpsertChannel(opscontract.UpsertAcquiringChannelInput{
+		ID:                 created.ID,
+		OpsChannelRef:      "ops_moin_sbx",
+		Name:               "MoinCash Sandbox",
+		ProviderType:       constants.PaymentProviderMoinCash,
+		ChannelType:        "unified",
+		InteractionMode:    constants.PaymentInteractionRedirect,
+		PaymentEnvironment: "sandbox",
+		IsActive:           &active,
+		ConfigJSON: map[string]any{
+			"api_url":               server.URL,
+			"api_key":               "ck_test_ops_cache_key_1234",
+			"webhook_secret":        "whsec_ops_cache_secret_123456",
+			"ui_mode":               "embedded",
+			"payment_method_filter": map[string]any{"include": []string{"usdt-trc20"}},
+		},
+	}); err != nil {
+		t.Fatalf("UpsertChannel(update) failed: %v", err)
+	}
+
+	channels, err := paymentSvc.GetAvailableChannels(paymentapp.AvailablePaymentChannelFilter{})
+	if err != nil {
+		t.Fatalf("GetAvailableChannels(3) failed: %v", err)
+	}
+	if hits != 2 {
+		t.Fatalf("hits = %d after ops upsert invalidation, want 2", hits)
+	}
+	if len(channels) != 1 {
+		t.Fatalf("channels len = %d, want 1", len(channels))
+	}
+	methods, _ := channels[0]["supported_methods"].([]paymentcontract.GatewayCapabilityMethod)
+	if len(methods) != 1 || methods[0].Method != "usdt-trc20" {
+		t.Fatalf("supported_methods after ops filter update = %#v, want [usdt-trc20]", methods)
+	}
+}

@@ -799,6 +799,10 @@ func (a *acquiringStoreAdapter) UpsertChannel(input opscontract.UpsertAcquiringC
 			return nil, err
 		}
 	}
+	if a.payments != nil {
+		a.payments.InvalidateChannelCapabilityCache(ch.ID)
+	}
+	_ = cache.DelAllPublicConfig(context.Background())
 	out := mapAcquiringChannel(ch)
 	return &out, nil
 }
@@ -819,6 +823,10 @@ func (a *acquiringStoreAdapter) UpdateChannelStatus(id uint, active bool) (*opsc
 	if err := a.channels.Update(ch); err != nil {
 		return nil, err
 	}
+	if a.payments != nil {
+		a.payments.InvalidateChannelCapabilityCache(ch.ID)
+	}
+	_ = cache.DelAllPublicConfig(context.Background())
 	out := mapAcquiringChannel(*ch)
 	return &out, nil
 }

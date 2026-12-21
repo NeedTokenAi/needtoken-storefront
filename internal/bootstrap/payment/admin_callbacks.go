@@ -114,15 +114,33 @@ func (a adminChannelCatalogAdapter) ListChannels(filter paymenttransport.AdminCh
 }
 
 func (a adminChannelCatalogAdapter) Create(channel *paymentdomain.PaymentChannel) error {
-	return a.channels.Create(channel)
+	if err := a.channels.Create(channel); err != nil {
+		return err
+	}
+	if a.payments != nil && channel != nil {
+		a.payments.InvalidateChannelCapabilityCache(channel.ID)
+	}
+	return nil
 }
 
 func (a adminChannelCatalogAdapter) Update(channel *paymentdomain.PaymentChannel) error {
-	return a.channels.Update(channel)
+	if err := a.channels.Update(channel); err != nil {
+		return err
+	}
+	if a.payments != nil && channel != nil {
+		a.payments.InvalidateChannelCapabilityCache(channel.ID)
+	}
+	return nil
 }
 
 func (a adminChannelCatalogAdapter) Delete(id uint) error {
-	return a.channels.Delete(id)
+	if err := a.channels.Delete(id); err != nil {
+		return err
+	}
+	if a.payments != nil {
+		a.payments.InvalidateChannelCapabilityCache(id)
+	}
+	return nil
 }
 
 func (a adminChannelCatalogAdapter) TestChannelSecurity(ctx context.Context, id uint) (*paymentcontract.GatewaySecurityTestResult, error) {

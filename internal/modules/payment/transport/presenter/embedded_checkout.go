@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/dujiao-next/internal/constants"
+	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 )
 
@@ -50,6 +51,18 @@ func ExtractEmbeddedCheckoutInfo(providerType, payURL string, payload jsonmap.JS
 		CheckoutUIMode: uiMode,
 		EmbedOrigin:    deriveSafeEmbedOrigin(payURL),
 	}
+}
+
+// ExtractSelectedPaymentMethod 从 ProviderPayload 读取建单时锁定的具体支付方式码（空则省略）。
+func ExtractSelectedPaymentMethod(payload jsonmap.JSON) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	normalized, ok := paymentcontract.NormalizePaymentMethod(readPayloadString(payload, paymentcontract.GatewayPayloadSelectedMethod))
+	if !ok {
+		return ""
+	}
+	return normalized
 }
 
 func isValidPublicCheckoutToken(token string) bool {

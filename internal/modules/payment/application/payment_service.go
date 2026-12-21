@@ -13,6 +13,7 @@ import (
 	notificationcontract "github.com/dujiao-next/internal/modules/notification/contract"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
+	paymentcapabilities "github.com/dujiao-next/internal/modules/payment/application/capabilities"
 	"github.com/dujiao-next/internal/modules/payment/application/plancheckout"
 	reservationguard "github.com/dujiao-next/internal/modules/payment/application/reservation"
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
@@ -60,6 +61,7 @@ var (
 // PaymentService 支付服务
 type PaymentService struct {
 	*reservationguard.Guard
+	*paymentcapabilities.Cache
 	planCheckouts           *plancheckout.Guard
 	orderRepo               ordercontract.Store
 	productRepo             productcontract.Repository
@@ -154,6 +156,7 @@ type PaymentServiceOptions struct {
 func NewPaymentService(opts PaymentServiceOptions) *PaymentService {
 	svc := &PaymentService{
 		Guard:                   reservationguard.New(opts.OrderStore, opts.ProductSKURepo, opts.CheckoutReservations),
+		Cache:                   paymentcapabilities.New(),
 		planCheckouts:           plancheckout.New(opts.OrderStore, opts.ProductRepo, opts.ProductSKURepo, opts.PlanEligibility),
 		orderRepo:               opts.OrderStore,
 		productRepo:             opts.ProductRepo,

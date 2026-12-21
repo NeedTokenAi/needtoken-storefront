@@ -37,6 +37,7 @@ type CreatePaymentResp struct {
 	ClientSecret    string       `json:"client_secret,omitempty"`
 	CheckoutUIMode  string       `json:"checkout_ui_mode,omitempty"`
 	EmbedOrigin     string       `json:"embed_origin,omitempty"`
+	SelectedMethod  string       `json:"selected_method,omitempty"`
 }
 
 // CreatePaymentResultView 创建支付结果视图（供 HTTP 层构造响应，避免依赖 service）。
@@ -85,6 +86,7 @@ func NewCreatePaymentResp(result *CreatePaymentResultView) CreatePaymentResp {
 		resp.ClientSecret = embedInfo.ClientSecret
 		resp.CheckoutUIMode = embedInfo.CheckoutUIMode
 		resp.EmbedOrigin = embedInfo.EmbedOrigin
+		resp.SelectedMethod = ExtractSelectedPaymentMethod(result.Payment.ProviderPayload)
 	}
 	if result.Channel != nil {
 		resp.ChannelName = result.Channel.Name
@@ -116,6 +118,7 @@ type LatestPaymentResp struct {
 	ClientSecret   string       `json:"client_secret,omitempty"`
 	CheckoutUIMode string       `json:"checkout_ui_mode,omitempty"`
 	EmbedOrigin    string       `json:"embed_origin,omitempty"`
+	SelectedMethod string       `json:"selected_method,omitempty"`
 }
 
 // NewLatestPaymentResp 从 Payment + Order 构造响应
@@ -144,6 +147,7 @@ func NewLatestPaymentResp(payment *paymentdomain.Payment, orderNo string) Latest
 		ClientSecret:    embedInfo.ClientSecret,
 		CheckoutUIMode:  embedInfo.CheckoutUIMode,
 		EmbedOrigin:     embedInfo.EmbedOrigin,
+		SelectedMethod:  ExtractSelectedPaymentMethod(payment.ProviderPayload),
 	}
 	// 排除：OrderID、FeeRate、FixedFee、Currency、Status、
 	// ProviderRef、GatewayOrderNo、ProviderPayload、CreatedAt、UpdatedAt、PaidAt、CallbackAt

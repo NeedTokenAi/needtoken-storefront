@@ -2,6 +2,7 @@ package contract
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/dujiao-next/internal/shared/jsonmap"
@@ -15,6 +16,36 @@ const GatewayPayloadFiatCurrencySent = "_dujiao_next_fiat_currency_sent"
 // GatewayPayloadPaymentEnvironment 标记创建在线支付时冻结的渠道运行环境（live / sandbox）。
 // 缺失该字段的历史记录一律视为 unknown，不可凭后续渠道配置反推升级。
 const GatewayPayloadPaymentEnvironment = "_needtoken_payment_environment"
+
+// GatewayPayloadSelectedMethod 标记创建支付时买家预选的具体支付方式码（如 usdt-trc20、card）。
+const GatewayPayloadSelectedMethod = "moincash_selected_method"
+
+// NormalizePaymentMethod 规范化并校验可选支付方式码。
+// 空串表示未预选具体方式（向后兼容旧客户端），非空时去除首尾空白并转小写，
+// 必须匹配 ^[a-z0-9][a-z0-9_-]{0,63}$。
+func NormalizePaymentMethod(raw string) (string, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(raw))
+	if normalized == "" {
+		return "", true
+	}
+	if len(normalized) > 64 {
+		return "", false
+	}
+	for i := 0; i < len(normalized); i++ {
+		ch := normalized[i]
+		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+		if i == 0 {
+			if !isAlphaNum {
+				return "", false
+			}
+			continue
+		}
+		if !isAlphaNum && ch != '_' && ch != '-' {
+			return "", false
+		}
+	}
+	return normalized, true
+}
 
 // GatewayCreateInput 是统一支付网关创建输入。
 type GatewayCreateInput struct {
@@ -43,6 +74,26 @@ type GatewayCreateResult struct {
 	DisplayChannelType string
 	AmountSent         string
 	CurrencySent       string
+	ExpiresAt          *time.Time
+}
+
+// GatewayCapabilityMethod 描述支付网关动态发现的单个可用支付方式（仅公开元数据，不含敏感信息）。
+type GatewayCapabilityMethod struct {
+	Method      string   `json:"method"`
+	Category    string   `json:"category"`
+	DisplayName string   `json:"display_name,omitempty"`
+	Symbol      string   `json:"symbol,omitempty"`
+	Network     string   `json:"network,omitempty"`
+	MinAmount   string   `json:"min_amount,omitempty"`
+	MaxAmount   string   `json:"max_amount,omitempty"`
+	Currencies  []string `json:"currencies,omitempty"`
+	RequiresKYC bool     `json:"requires_kyc,omitempty"`
+}
+
+// GatewayCapabilityDiscoverer 是支持向支付网关动态拉取可用支付方式能力的可选接口。
+type GatewayCapabilityDiscoverer interface {
+	GatewayProvider
+	DiscoverCapabilities(ctx context.Context, cfg jsonmap.JSON, pricingCurrency string) ([]GatewayCapabilityMethod, error)
 }
 
 // GatewayQueryResult 是主动查询网关支付状态的结果。
