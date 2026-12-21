@@ -149,6 +149,13 @@ func (s *WriteService) Update(id string, input CreateProductInput) (*productdoma
 	} else {
 		product.CostPriceAmount = money.FromDecimal(input.CostPriceAmount.Round(2))
 	}
+	if input.RegionDiscountsSet {
+		normalizedRegions, regionErr := productdomain.NormalizeRegionDiscounts(input.RegionDiscounts, priceAmount)
+		if regionErr != nil {
+			return nil, regionErr
+		}
+		product.RegionDiscountsJSON = normalizedRegions
+	}
 	product.ManualStockTotal = manualStockTotal
 	// 单规格且未提交库存时不改 SKU 库存，避免旧表单值覆盖下单预占后的实时库存
 	var singleSKUStock *int

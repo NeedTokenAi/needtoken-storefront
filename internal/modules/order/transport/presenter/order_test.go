@@ -238,3 +238,44 @@ func TestNewOrderDetailNilSafety(t *testing.T) {
 		t.Error("expected nil items")
 	}
 }
+
+func TestOrderPresenterRegionDiscountFields(t *testing.T) {
+	order := &orderdomain.Order{
+		ID:                   10,
+		OrderNo:              "ORD-REG-001",
+		Status:               "pending_payment",
+		Currency:             "CNY",
+		OriginalAmount:       newMoney("150.00"),
+		RegionDiscountAmount: newMoney("50.00"),
+		TotalAmount:          newMoney("100.00"),
+		Items: []orderdomain.OrderItem{
+			{
+				ID:             1,
+				OrderID:        10,
+				ProductID:      5,
+				SKUID:          9,
+				Quantity:       1,
+				UnitPrice:      newMoney("100.00"),
+				TotalPrice:     newMoney("100.00"),
+				RegionCode:     "CL",
+				RegionDiscount: newMoney("50.00"),
+			},
+		},
+	}
+
+	summary := NewOrderSummary(order)
+	if summary.RegionDiscountAmount.String() != "50.00" {
+		t.Fatalf("summary region_discount_amount want 50.00 got %s", summary.RegionDiscountAmount.String())
+	}
+	if len(summary.Items) != 1 || summary.Items[0].RegionCode != "CL" || summary.Items[0].RegionDiscountAmount.String() != "50.00" {
+		t.Fatalf("summary item region fields mismatch: %+v", summary.Items)
+	}
+
+	detail := NewOrderDetail(order)
+	if detail.RegionDiscountAmount.String() != "50.00" {
+		t.Fatalf("detail region_discount_amount want 50.00 got %s", detail.RegionDiscountAmount.String())
+	}
+	if len(detail.Items) != 1 || detail.Items[0].RegionCode != "CL" || detail.Items[0].RegionDiscountAmount.String() != "50.00" {
+		t.Fatalf("detail item region fields mismatch: %+v", detail.Items)
+	}
+}

@@ -512,6 +512,7 @@ func mapServiceOrderItems(items []ordertransport.CreateOrderItem) []orderapp.Cre
 			SKUID:           item.SKUID,
 			Quantity:        item.Quantity,
 			FulfillmentType: item.FulfillmentType,
+			RegionCode:      item.RegionCode,
 		})
 	}
 	return out
@@ -538,6 +539,8 @@ func mapOrderPreview(preview *orderapp.OrderPreview) *ordertransport.OrderPrevie
 			CouponDiscount:     item.CouponDiscount,
 			PromotionDiscount:  item.PromotionDiscount,
 			WholesaleDiscount:  item.WholesaleDiscount,
+			RegionCode:         item.RegionCode,
+			RegionDiscount:     item.RegionDiscount,
 			FulfillmentType:    item.FulfillmentType,
 		})
 	}
@@ -549,6 +552,7 @@ func mapOrderPreview(preview *orderapp.OrderPreview) *ordertransport.OrderPrevie
 		DiscountAmount:          preview.DiscountAmount,
 		PromotionDiscountAmount: preview.PromotionDiscountAmount,
 		WholesaleDiscountAmount: preview.WholesaleDiscountAmount,
+		RegionDiscountAmount:    preview.RegionDiscountAmount,
 		TotalAmount:             preview.TotalAmount,
 		Items:                   items,
 	}
@@ -593,6 +597,9 @@ func mapOrderTransportError(err error) error {
 		{orderapp.ErrOrderCurrencyMismatch, ordertransport.ErrOrderCurrencyMismatch},
 		{orderapp.ErrProductNotAvailable, ordertransport.ErrProductNotAvailable},
 		{orderapp.ErrResellerCouponNotAllowed, ordertransport.ErrResellerCouponNotAllowed},
+		{orderapp.ErrRegionDiscountInvalid, ordertransport.ErrRegionDiscountInvalid},
+		{orderapp.ErrRegionDiscountRequired, ordertransport.ErrRegionDiscountRequired},
+		{orderapp.ErrRegionDiscountCouponNotStackable, ordertransport.ErrRegionDiscountCouponNotStackable},
 		{orderapp.ErrQueueUnavailable, ordertransport.ErrQueueUnavailable},
 		{orderriskcontract.ErrIPBlacklisted, ordertransport.ErrRiskIPBlacklisted},
 		{orderriskcontract.ErrClientIPUnavailable, ordertransport.ErrRiskClientIPUnavailable},

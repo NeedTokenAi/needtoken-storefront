@@ -97,6 +97,7 @@ func (r *ResellerPricingResolver) ApplyToOrderBuildResult(tenant resellercontrac
 		plan.MemberDiscount = decimal.Zero
 		plan.PromotionDiscount = decimal.Zero
 		plan.WholesaleDiscount = decimal.Zero
+		plan.RegionDiscount = decimal.Zero
 		plan.Item.OriginalUnitPrice = money.FromDecimal(resellerUnit)
 		plan.Item.UnitPrice = money.FromDecimal(resellerUnit)
 		plan.Item.OriginalTotalPrice = money.FromDecimal(resellerTotal)
@@ -105,6 +106,9 @@ func (r *ResellerPricingResolver) ApplyToOrderBuildResult(tenant resellercontrac
 		plan.Item.CouponDiscount = zeroMoney
 		plan.Item.PromotionDiscount = zeroMoney
 		plan.Item.WholesaleDiscount = zeroMoney
+		plan.Item.RegionCode = ""
+		plan.Item.RegionDiscount = zeroMoney
+		delete(plan.Item.SKUSnapshotJSON, "region_discount")
 		plan.Item.PromotionID = nil
 
 		ctx.BaseAmount = ctx.BaseAmount.Add(baseTotal).Round(2)
@@ -135,6 +139,7 @@ func (r *ResellerPricingResolver) ApplyToOrderBuildResult(tenant resellercontrac
 	result.MemberDiscountAmount = decimal.Zero
 	result.PromotionDiscountAmount = decimal.Zero
 	result.WholesaleDiscountAmount = decimal.Zero
+	result.RegionDiscountAmount = decimal.Zero
 	result.AppliedCoupon = nil
 	result.OrderPromotionID = nil
 	result.MemberLevelID = nil

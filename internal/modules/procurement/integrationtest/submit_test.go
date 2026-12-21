@@ -898,3 +898,107 @@ func TestProcurementQueueAdapterTypedNilAndAsyncFallbackSubmit(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestSubmitToUpstream_ForwardsFrozenRegionDiscountFields(t *testing.T) {
+	cases := []struct {
+		name           string
+		snapshot       jsonmap.JSON
+		regionCode     string
+		regionDiscount string
+		wantRegion     string
+		wantApplied    bool
+	}{
+		{
+			name: "CL with active discount ignores buyer manual form spoofing",
+			snapshot: jsonmap.JSON{
+				"region_discount": jsonmap.JSON{
+					"region_code":     "CL",
+					"label":           jsonmap.JSON{"zh-CN": "智利区", "en-US": "Chile"},
+					"discount_amount": "50.00",
+				},
+			},
+			regionCode:     "CL",
+			regionDiscount: "50.00",
+			wantRegion:     "CL",
+			wantApplied:    true,
+		},
+		{
+			name: "GLOBAL clears preferred_billing_region and region_discount_applied",
+			snapshot: jsonmap.JSON{
+				"region_discount": jsonmap.JSON{
+					"region_code":     "GLOBAL",
+					"label":           jsonmap.JSON{"zh-CN": "标准不限区"},
+					"discount_amount": "0.00",
+				},
+			},
+			regionCode:     "GLOBAL",
+			regionDiscount: "0.00",
+			wantRegion:     "",
+			wantApplied:    false,
+		},
+		{
+			name: "PH with zero discount forwards region but applied is false",
+			snapshot: jsonmap.JSON{
+				"region_discount": jsonmap.JSON{
+					"region_code":     "PH",
+					"label":           jsonmap.JSON{"zh-CN": "菲区"},
+					"discount_amount": "0.00",
+				},
+			},
+			regionCode:     "PH",
+			regionDiscount: "0.00",
+			wantRegion:     "PH",
+			wantApplied:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupProcurementTestDB(t)
+			order := createProcTestOrder(t, db, "PROC-REGION-"+strings.ReplaceAll(tc.regionCode, " ", ""), constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+			if err := db.Model(&orderdomain.OrderItem{}).Where("order_id = ?", order.ID).Updates(map[string]interface{}{
+				"region_code":                 tc.regionCode,
+				"region_discount":             money.FromDecimal(decimal.RequireFromString(tc.regionDiscount)),
+				"sku_snapshot_json":           tc.snapshot,
+				"manual_form_submission_json": jsonmap.JSON{"preferred_billing_region": "US", "region_discount_applied": false},
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			var captured map[string]interface{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+					t.Error(err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok": true, "order_id": 8801, "order_no": "UP-REG-8801", "status": "accepted", "amount": "50.00", "currency": "CNY",
+				})
+			}))
+			defer server.Close()
+
+			connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+			conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+				Name: "glue-region", BaseURL: server.URL, ApiKey: "k", ApiSecret: "s", Protocol: constants.ConnectionProtocolDujiaoNext,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pm := &mappingdomain.Mapping{ConnectionID: conn.ID, LocalProductID: 1, UpstreamProductID: 101, IsActive: true}
+			db.Create(pm)
+			db.Create(&mappingdomain.SKUMapping{ProductMappingID: pm.ID, LocalSKUID: 1, UpstreamSKUID: 201, UpstreamIsActive: true})
+
+			proc := createTestProcurementOrder(t, db, conn.ID, order.ID, order.OrderNo, "pending")
+			if err := newTestProcurementService(db, connSvc).SubmitToUpstream(proc.ID); err != nil {
+				t.Fatalf("SubmitToUpstream failed: %v", err)
+			}
+
+			gotRegion, _ := captured["preferred_billing_region"].(string)
+			gotApplied, _ := captured["region_discount_applied"].(bool)
+			if gotRegion != tc.wantRegion || gotApplied != tc.wantApplied {
+				t.Fatalf("upstream payload mismatch: want region=%q applied=%v, got region=%q applied=%v (full=%#v)",
+					tc.wantRegion, tc.wantApplied, gotRegion, gotApplied, captured)
+			}
+		})
+	}
+}

@@ -226,6 +226,7 @@ type CreateOrderItem struct {
 	SKUID           uint
 	Quantity        int
 	FulfillmentType string
+	RegionCode      string
 }
 
 // childOrderPlan 子订单计划数据
@@ -237,6 +238,7 @@ type childOrderPlan struct {
 	MemberDiscount    decimal.Decimal
 	PromotionDiscount decimal.Decimal
 	WholesaleDiscount decimal.Decimal
+	RegionDiscount    decimal.Decimal
 	CouponDiscount    decimal.Decimal
 	Currency          string
 }
@@ -364,6 +366,7 @@ type OrderPreview struct {
 	DiscountAmount          money.Amount                `json:"discount_amount"`
 	PromotionDiscountAmount money.Amount                `json:"promotion_discount_amount"`
 	WholesaleDiscountAmount money.Amount                `json:"wholesale_discount_amount"`
+	RegionDiscountAmount    money.Amount                `json:"region_discount_amount"`
 	TotalAmount             money.Amount                `json:"total_amount"`
 	Items                   []OrderPreviewItem          `json:"items"`
 }
@@ -384,6 +387,8 @@ type OrderPreviewItem struct {
 	CouponDiscount     money.Amount      `json:"coupon_discount_amount"`
 	PromotionDiscount  money.Amount      `json:"promotion_discount_amount"`
 	WholesaleDiscount  money.Amount      `json:"wholesale_discount_amount"`
+	RegionCode         string            `json:"region_code,omitempty"`
+	RegionDiscount     money.Amount      `json:"region_discount_amount"`
 	FulfillmentType    string            `json:"fulfillment_type"`
 }
 
@@ -394,6 +399,7 @@ type orderBuildResult struct {
 	MemberDiscountAmount    decimal.Decimal
 	PromotionDiscountAmount decimal.Decimal
 	WholesaleDiscountAmount decimal.Decimal
+	RegionDiscountAmount    decimal.Decimal
 	DiscountAmount          decimal.Decimal
 	TotalAmount             decimal.Decimal
 	Currency                string
@@ -482,6 +488,8 @@ func (s *OrderService) previewOrder(input orderCreateParams) (*OrderPreview, err
 			CouponDiscount:     item.CouponDiscount,
 			PromotionDiscount:  item.PromotionDiscount,
 			WholesaleDiscount:  item.WholesaleDiscount,
+			RegionCode:         item.RegionCode,
+			RegionDiscount:     item.RegionDiscount,
 			FulfillmentType:    item.FulfillmentType,
 		})
 	}
@@ -493,6 +501,7 @@ func (s *OrderService) previewOrder(input orderCreateParams) (*OrderPreview, err
 		DiscountAmount:          money.FromDecimal(result.DiscountAmount),
 		PromotionDiscountAmount: money.FromDecimal(result.PromotionDiscountAmount),
 		WholesaleDiscountAmount: money.FromDecimal(result.WholesaleDiscountAmount),
+		RegionDiscountAmount:    money.FromDecimal(result.RegionDiscountAmount),
 		TotalAmount:             money.FromDecimal(result.TotalAmount),
 		Items:                   items,
 	}, nil
@@ -590,6 +599,7 @@ func (s *OrderService) createOrder(input orderCreateParams) (*orderdomain.Order,
 		DiscountAmount:          money.FromDecimal(result.DiscountAmount),
 		PromotionDiscountAmount: money.FromDecimal(result.PromotionDiscountAmount),
 		WholesaleDiscountAmount: money.FromDecimal(result.WholesaleDiscountAmount),
+		RegionDiscountAmount:    money.FromDecimal(result.RegionDiscountAmount),
 		TotalAmount:             money.FromDecimal(result.TotalAmount),
 		WalletPaidAmount:        money.FromDecimal(decimal.Zero),
 		OnlinePaidAmount:        money.FromDecimal(result.TotalAmount),
@@ -651,6 +661,7 @@ func (s *OrderService) createOrder(input orderCreateParams) (*orderdomain.Order,
 				DiscountAmount:          money.FromDecimal(plan.CouponDiscount),
 				PromotionDiscountAmount: money.FromDecimal(plan.PromotionDiscount),
 				WholesaleDiscountAmount: money.FromDecimal(plan.WholesaleDiscount),
+				RegionDiscountAmount:    money.FromDecimal(plan.RegionDiscount),
 				TotalAmount:             money.FromDecimal(normalizeOrderAmount(plan.TotalAmount.Sub(plan.CouponDiscount))),
 				WalletPaidAmount:        money.FromDecimal(decimal.Zero),
 				OnlinePaidAmount:        money.FromDecimal(normalizeOrderAmount(plan.TotalAmount.Sub(plan.CouponDiscount))),

@@ -231,6 +231,8 @@ type CreateUpstreamOrderReq struct {
 	SKUID                   uint               `json:"sku_id"`
 	Quantity                int                `json:"quantity"`
 	ManualFormData          jsonmap.JSON       `json:"manual_form_data,omitempty"`
+	PreferredBillingRegion  string             `json:"preferred_billing_region,omitempty"`
+	RegionDiscountApplied   bool               `json:"region_discount_applied,omitempty"`
 	DownstreamOrderNo       string             `json:"downstream_order_no"`
 	TraceID                 string             `json:"trace_id"`
 	CallbackURL             string             `json:"callback_url"`

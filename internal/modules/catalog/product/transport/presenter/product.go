@@ -23,6 +23,7 @@ type Product struct {
 	Content              jsonmap.JSON      `json:"content"`
 	PriceAmount          money.Amount      `json:"price_amount"`
 	WholesalePrices      []WholesalePrice  `json:"wholesale_prices,omitempty"`
+	RegionDiscounts      jsonmap.JSON      `json:"region_discounts"`
 	Images               jsonslice.Strings `json:"images"`
 	Tags                 jsonslice.Strings `json:"tags"`
 	PurchaseType         string            `json:"purchase_type"`

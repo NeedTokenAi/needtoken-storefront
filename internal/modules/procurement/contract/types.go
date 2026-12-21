@@ -43,6 +43,8 @@ type CreateOrderRequest struct {
 	SKUID                   uint
 	Quantity                int
 	ManualFormData          jsonmap.JSON
+	PreferredBillingRegion  string
+	RegionDiscountApplied   bool
 	DownstreamOrderNo       string
 	TraceID                 string
 	CallbackURL             string

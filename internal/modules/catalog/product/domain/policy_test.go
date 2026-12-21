@@ -8,6 +8,7 @@ import (
 
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/shopspring/decimal"
 )
 
 func TestValidatePurchaseQuantityKeepsLimitSemantics(t *testing.T) {
@@ -216,5 +217,239 @@ func TestSKUDisplayMetadataRejectsInvalidOfficialPricesAndCopy(t *testing.T) {
 		if _, err := NormalizeSKUDisplayMeta(meta); !errors.Is(err, ErrSKUDisplayMetaInvalid) {
 			t.Fatalf("accepted invalid metadata %#v: %v", meta, err)
 		}
+	}
+}
+
+func TestNormalizeRegionDiscountsDefaultsAndSorting(t *testing.T) {
+	if got, err := NormalizeRegionDiscounts(nil, decimal.NewFromInt(100)); err != nil || got != nil {
+		t.Fatalf("nil raw should return nil, got=%#v err=%v", got, err)
+	}
+	if got, err := NormalizeRegionDiscounts(jsonmap.JSON{"options": []interface{}{}}, decimal.NewFromInt(100)); err != nil || got != nil {
+		t.Fatalf("empty options should clear config, got=%#v err=%v", got, err)
+	}
+
+	raw := jsonmap.JSON{
+		"default_region": " cl ",
+		"options": []interface{}{
+			map[string]interface{}{
+				"region_code":     "ph",
+				"label":           map[string]interface{}{"zh-CN": " 菲区 ", "zh-TW": "菲區", "en-US": "Philippines"},
+				"discount_amount": "20",
+				"sort_order":      2,
+			},
+			map[string]interface{}{
+				"region_code":     "global",
+				"label":           map[string]interface{}{"zh-CN": "标准不限区", "en-US": "Global"},
+				"discount_amount": "15.00",
+				"sort_order":      3,
+			},
+			map[string]interface{}{
+				"region_code":     " cl ",
+				"label":           map[string]interface{}{"zh-CN": "智利区", "zh-TW": "智利區", "en-US": "Chile"},
+				"discount_type":   "FIXED",
+				"discount_amount": "50.00",
+				"enabled":         true,
+				"sort_order":      1,
+			},
+			map[string]interface{}{
+				"region_code":     "TR",
+				"label":           map[string]interface{}{"zh-CN": "土区"},
+				"discount_amount": "99.99",
+				"enabled":         false,
+				"sort_order":      1,
+			},
+		},
+	}
+
+	normalized, err := NormalizeRegionDiscounts(raw, decimal.RequireFromString("100.00"))
+	if err != nil {
+		t.Fatalf("NormalizeRegionDiscounts unexpected err: %v", err)
+	}
+	if normalized["mode"] != RegionDiscountModeOptional {
+		t.Fatalf("default mode want optional, got %#v", normalized["mode"])
+	}
+	if normalized["allow_coupon_stack"] != false {
+		t.Fatalf("default allow_coupon_stack must be false, got %#v", normalized["allow_coupon_stack"])
+	}
+	if normalized["default_region"] != "CL" {
+		t.Fatalf("default_region want CL, got %#v", normalized["default_region"])
+	}
+	opts := normalized["options"].([]interface{})
+	if len(opts) != 4 {
+		t.Fatalf("want 4 sorted options, got %d", len(opts))
+	}
+	// Stable sort by sort_order ascending: CL(1), TR(1), PH(2), GLOBAL(3)
+	wantOrder := []string{"CL", "TR", "PH", "GLOBAL"}
+	for i, wantCode := range wantOrder {
+		opt := opts[i].(map[string]interface{})
+		if opt["region_code"] != wantCode {
+			t.Fatalf("option[%d] region_code want %s got %v", i, wantCode, opt["region_code"])
+		}
+	}
+	// GLOBAL forced to 0.00
+	if opts[3].(map[string]interface{})["discount_amount"] != "0.00" {
+		t.Fatalf("GLOBAL discount_amount must be forced to 0.00, got %v", opts[3].(map[string]interface{})["discount_amount"])
+	}
+	// PH formatted to 20.00 and label trimmed
+	if opts[2].(map[string]interface{})["discount_amount"] != "20.00" {
+		t.Fatalf("PH discount_amount want 20.00 got %v", opts[2].(map[string]interface{})["discount_amount"])
+	}
+	if opts[2].(map[string]interface{})["label"].(map[string]interface{})["zh-CN"] != "菲区" {
+		t.Fatalf("PH label should be trimmed")
+	}
+
+	// Public projection filters out disabled option TR
+	publicView := PublicRegionDiscounts(normalized)
+	pubOpts := publicView["options"].([]interface{})
+	if len(pubOpts) != 3 {
+		t.Fatalf("public view want 3 enabled options, got %d", len(pubOpts))
+	}
+	for _, rawOpt := range pubOpts {
+		if rawOpt.(map[string]interface{})["region_code"] == "TR" {
+			t.Fatal("disabled option TR must not appear in public view")
+		}
+	}
+
+	// All disabled options -> PublicRegionDiscounts returns nil
+	allDisabled := jsonmap.JSON{
+		"mode": "optional",
+		"options": []interface{}{
+			map[string]interface{}{
+				"region_code":     "CL",
+				"label":           map[string]interface{}{"zh-CN": "智利区"},
+				"discount_type":   "fixed",
+				"discount_amount": "50.00",
+				"enabled":         false,
+				"sort_order":      1,
+			},
+		},
+	}
+	if PublicRegionDiscounts(allDisabled) != nil {
+		t.Fatal("all disabled options must project to nil in public view")
+	}
+}
+
+func TestNormalizeRegionDiscountsRejectsInvalidInputs(t *testing.T) {
+	minPrice := decimal.RequireFromString("100.00")
+	tooMany := make([]interface{}, 0, MaxRegionDiscountOptions+1)
+	for i := 0; i < MaxRegionDiscountOptions+1; i++ {
+		code := string([]byte{'A' + byte(i/26), 'A' + byte(i%26)})
+		tooMany = append(tooMany, map[string]interface{}{
+			"region_code":     code,
+			"label":           map[string]interface{}{"zh-CN": code},
+			"discount_type":   "fixed",
+			"discount_amount": "1.00",
+		})
+	}
+
+	cases := []struct {
+		name string
+		raw  jsonmap.JSON
+	}{
+		{
+			name: "invalid mode",
+			raw: jsonmap.JSON{
+				"mode": "forced",
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "智利"}, "discount_amount": "10.00"},
+				},
+			},
+		},
+		{
+			name: "invalid allow_coupon_stack type",
+			raw: jsonmap.JSON{
+				"allow_coupon_stack": "yes",
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "智利"}, "discount_amount": "10.00"},
+				},
+			},
+		},
+		{
+			name: "invalid region_code format",
+			raw: jsonmap.JSON{
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "USA", "label": map[string]interface{}{"zh-CN": "美国"}, "discount_amount": "10.00"},
+				},
+			},
+		},
+		{
+			name: "duplicate region_code",
+			raw: jsonmap.JSON{
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "cl", "label": map[string]interface{}{"zh-CN": "智利1"}, "discount_amount": "10.00"},
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "智利2"}, "discount_amount": "20.00"},
+				},
+			},
+		},
+		{
+			name: "exceeds max options",
+			raw:  jsonmap.JSON{"options": tooMany},
+		},
+		{
+			name: "unsupported discount_type percent",
+			raw: jsonmap.JSON{
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "智利"}, "discount_type": "percent", "discount_amount": "10.00"},
+				},
+			},
+		},
+		{
+			name: "negative discount_amount",
+			raw: jsonmap.JSON{
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "智利"}, "discount_amount": "-5.00"},
+				},
+			},
+		},
+		{
+			name: "discount equals minActiveSKUPrice violates 0.01 floor",
+			raw: jsonmap.JSON{
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "智利"}, "discount_amount": "100.00"},
+				},
+			},
+		},
+		{
+			name: "discount exceeds minActiveSKUPrice",
+			raw: jsonmap.JSON{
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "智利"}, "discount_amount": "100.01"},
+				},
+			},
+		},
+		{
+			name: "default_region points to disabled option",
+			raw: jsonmap.JSON{
+				"default_region": "CL",
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "智利"}, "discount_amount": "10.00", "enabled": false},
+				},
+			},
+		},
+		{
+			name: "required mode with zero enabled options",
+			raw: jsonmap.JSON{
+				"mode": "required",
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "智利"}, "discount_amount": "10.00", "enabled": false},
+				},
+			},
+		},
+		{
+			name: "empty label",
+			raw: jsonmap.JSON{
+				"options": []interface{}{
+					map[string]interface{}{"region_code": "CL", "label": map[string]interface{}{"zh-CN": "   "}, "discount_amount": "10.00"},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NormalizeRegionDiscounts(tc.raw, minPrice); !errors.Is(err, ErrRegionDiscountsInvalid) {
+				t.Fatalf("case %q expected ErrRegionDiscountsInvalid, got %v", tc.name, err)
+			}
+		})
 	}
 }

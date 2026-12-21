@@ -954,3 +954,307 @@ func TestRedemptionTablesMigrationPostgres(t *testing.T) {
 		return db
 	})
 }
+
+type legacyPreRegionDiscountProduct struct {
+	ID              uint         `gorm:"primarykey"`
+	CategoryID      uint         `gorm:"not null;index"`
+	Slug            string       `gorm:"uniqueIndex;not null"`
+	TitleJSON       jsonmap.JSON `gorm:"type:json;not null"`
+	PriceAmount     money.Amount `gorm:"type:decimal(20,2);not null;default:0"`
+	PurchaseType    string       `gorm:"type:varchar(20);not null;default:'member'"`
+	FulfillmentType string       `gorm:"type:varchar(20);not null;default:'manual'"`
+	IsActive        bool         `gorm:"default:false;index"`
+	CreatedAt       time.Time    `gorm:"index"`
+	UpdatedAt       time.Time
+	DeletedAt       *time.Time `gorm:"index"`
+}
+
+func (legacyPreRegionDiscountProduct) TableName() string { return "products" }
+
+type legacyPreRegionDiscountOrder struct {
+	ID             uint         `gorm:"primarykey"`
+	OrderNo        string       `gorm:"uniqueIndex;not null"`
+	UserID         uint         `gorm:"index;not null"`
+	Status         string       `gorm:"index;not null"`
+	Currency       string       `gorm:"not null"`
+	OriginalAmount money.Amount `gorm:"type:decimal(20,2);not null;default:0"`
+	TotalAmount    money.Amount `gorm:"type:decimal(20,2);not null;default:0"`
+	CreatedAt      time.Time    `gorm:"index"`
+	UpdatedAt      time.Time
+	DeletedAt      *time.Time `gorm:"index"`
+}
+
+func (legacyPreRegionDiscountOrder) TableName() string { return "orders" }
+
+type legacyPreRegionDiscountOrderItem struct {
+	ID              uint         `gorm:"primarykey"`
+	OrderID         uint         `gorm:"index;not null"`
+	ProductID       uint         `gorm:"index;not null"`
+	SKUID           uint         `gorm:"column:sku_id;index;not null;default:0"`
+	TitleJSON       jsonmap.JSON `gorm:"type:json;not null"`
+	UnitPrice       money.Amount `gorm:"type:decimal(20,2);not null;default:0"`
+	Quantity        int          `gorm:"not null"`
+	TotalPrice      money.Amount `gorm:"type:decimal(20,2);not null;default:0"`
+	FulfillmentType string       `gorm:"not null"`
+	CreatedAt       time.Time    `gorm:"index"`
+	UpdatedAt       time.Time    `gorm:"index"`
+	DeletedAt       *time.Time   `gorm:"index"`
+}
+
+func (legacyPreRegionDiscountOrderItem) TableName() string { return "order_items" }
+
+func verifyRegionDiscountsAdditiveMigration(t *testing.T, driver string, openDB func(label string) *gorm.DB) {
+	t.Helper()
+
+	verifyColumnsAndRoundTrip := func(t *testing.T, db *gorm.DB, prefix string) {
+		t.Helper()
+		if !db.Migrator().HasColumn(&productdomain.Product{}, "region_discounts_json") {
+			t.Fatalf("%s: products.region_discounts_json column missing", driver)
+		}
+		if !db.Migrator().HasColumn(&orderdomain.Order{}, "region_discount_amount") {
+			t.Fatalf("%s: orders.region_discount_amount column missing", driver)
+		}
+		if !db.Migrator().HasColumn(&orderdomain.OrderItem{}, "region_code") {
+			t.Fatalf("%s: order_items.region_code column missing", driver)
+		}
+		if !db.Migrator().HasColumn(&orderdomain.OrderItem{}, "region_discount") {
+			t.Fatalf("%s: order_items.region_discount column missing", driver)
+		}
+
+		now := time.Now().UTC().Truncate(time.Second)
+		normalizedCfg, err := productdomain.NormalizeRegionDiscounts(jsonmap.JSON{
+			"mode":               "optional",
+			"default_region":     "CL",
+			"allow_coupon_stack": false,
+			"options": []interface{}{
+				map[string]interface{}{
+					"region_code":     "CL",
+					"label":           map[string]interface{}{"zh-CN": "智利区", "zh-TW": "智利區", "en-US": "Chile"},
+					"discount_type":   "fixed",
+					"discount_amount": "50.00",
+					"enabled":         true,
+					"sort_order":      1,
+				},
+			},
+		}, decimal.RequireFromString("150.00"))
+		if err != nil {
+			t.Fatalf("%s: NormalizeRegionDiscounts failed: %v", driver, err)
+		}
+
+		prod := &productdomain.Product{
+			CategoryID:          1,
+			Slug:                strings.ToLower(prefix) + "-region-prod",
+			TitleJSON:           jsonmap.JSON{"zh-CN": "Gemini 代充"},
+			PriceAmount:         money.FromDecimal(decimal.RequireFromString("150.00")),
+			RegionDiscountsJSON: normalizedCfg,
+			PurchaseType:        constants.ProductPurchaseMember,
+			FulfillmentType:     constants.FulfillmentTypeManual,
+			IsActive:            true,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		}
+		if err := db.Create(prod).Error; err != nil {
+			t.Fatalf("%s: create product with region_discounts_json failed: %v", driver, err)
+		}
+
+		var reloadedProd productdomain.Product
+		if err := db.First(&reloadedProd, prod.ID).Error; err != nil {
+			t.Fatalf("%s: reload product failed: %v", driver, err)
+		}
+		parsedCfg, err := productdomain.ParseRegionDiscounts(reloadedProd.RegionDiscountsJSON)
+		if err != nil || parsedCfg == nil || len(parsedCfg.Options) != 1 || parsedCfg.Options[0].RegionCode != "CL" || !parsedCfg.Options[0].DiscountAmount.Equal(decimal.RequireFromString("50.00")) {
+			t.Fatalf("%s: reloaded region_discounts mismatch: cfg=%+v err=%v", driver, parsedCfg, err)
+		}
+
+		order := &orderdomain.Order{
+			OrderNo:              prefix + "-REGION-ORD-001",
+			UserID:               1,
+			Status:               constants.OrderStatusPendingPayment,
+			Currency:             "CNY",
+			OriginalAmount:       money.FromDecimal(decimal.RequireFromString("150.00")),
+			RegionDiscountAmount: money.FromDecimal(decimal.RequireFromString("50.00")),
+			TotalAmount:          money.FromDecimal(decimal.RequireFromString("100.00")),
+			CreatedAt:            now,
+			UpdatedAt:            now,
+		}
+		if err := db.Create(order).Error; err != nil {
+			t.Fatalf("%s: create order with region_discount_amount failed: %v", driver, err)
+		}
+		item := &orderdomain.OrderItem{
+			OrderID:            order.ID,
+			ProductID:          prod.ID,
+			SKUID:              1,
+			TitleJSON:          prod.TitleJSON,
+			OriginalUnitPrice:  money.FromDecimal(decimal.RequireFromString("150.00")),
+			UnitPrice:          money.FromDecimal(decimal.RequireFromString("100.00")),
+			Quantity:           1,
+			OriginalTotalPrice: money.FromDecimal(decimal.RequireFromString("150.00")),
+			TotalPrice:         money.FromDecimal(decimal.RequireFromString("100.00")),
+			RegionCode:         "CL",
+			RegionDiscount:     money.FromDecimal(decimal.RequireFromString("50.00")),
+			FulfillmentType:    constants.FulfillmentTypeManual,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		if err := db.Create(item).Error; err != nil {
+			t.Fatalf("%s: create order item with region columns failed: %v", driver, err)
+		}
+
+		var reloadedOrder orderdomain.Order
+		if err := db.Preload("Items").First(&reloadedOrder, order.ID).Error; err != nil {
+			t.Fatalf("%s: reload order failed: %v", driver, err)
+		}
+		if reloadedOrder.RegionDiscountAmount.String() != "50.00" || len(reloadedOrder.Items) != 1 || reloadedOrder.Items[0].RegionCode != "CL" || reloadedOrder.Items[0].RegionDiscount.String() != "50.00" {
+			t.Fatalf("%s: reloaded order region columns mismatch: order=%+v", driver, reloadedOrder)
+		}
+	}
+
+	t.Run(driver+"_fresh_install", func(t *testing.T) {
+		db := openDB("fresh")
+		gormdb.DB = db
+		if err := AutoMigrate(); err != nil {
+			t.Fatalf("fresh AutoMigrate #1 failed: %v", err)
+		}
+		if err := AutoMigrate(); err != nil {
+			t.Fatalf("fresh AutoMigrate #2 failed: %v", err)
+		}
+		verifyColumnsAndRoundTrip(t, db, "FRESH")
+	})
+
+	t.Run(driver+"_upgrade_from_pre_region_discount_schema", func(t *testing.T) {
+		db := openDB("upgrade")
+		gormdb.DB = db
+		if err := db.AutoMigrate(
+			&legacyPreRegionDiscountProduct{},
+			&legacyPreRegionDiscountOrder{},
+			&legacyPreRegionDiscountOrderItem{},
+		); err != nil {
+			t.Fatalf("seed legacy pre-region schema failed: %v", err)
+		}
+		if db.Migrator().HasColumn(&productdomain.Product{}, "region_discounts_json") ||
+			db.Migrator().HasColumn(&orderdomain.Order{}, "region_discount_amount") ||
+			db.Migrator().HasColumn(&orderdomain.OrderItem{}, "region_code") ||
+			db.Migrator().HasColumn(&orderdomain.OrderItem{}, "region_discount") {
+			t.Fatalf("legacy schema unexpectedly contains new region discount columns")
+		}
+
+		now := time.Now().UTC().Truncate(time.Second)
+		legacyProd := &legacyPreRegionDiscountProduct{
+			CategoryID:      1,
+			Slug:            "legacy-before-region-discount",
+			TitleJSON:       jsonmap.JSON{"zh-CN": "旧商品"},
+			PriceAmount:     money.FromDecimal(decimal.RequireFromString("99.00")),
+			PurchaseType:    constants.ProductPurchaseMember,
+			FulfillmentType: constants.FulfillmentTypeManual,
+			IsActive:        true,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		if err := db.Create(legacyProd).Error; err != nil {
+			t.Fatalf("seed legacy product failed: %v", err)
+		}
+		legacyOrd := &legacyPreRegionDiscountOrder{
+			OrderNo:        "DJ-LEGACY-REGION-001",
+			UserID:         1,
+			Status:         constants.OrderStatusPaid,
+			Currency:       "CNY",
+			OriginalAmount: money.FromDecimal(decimal.RequireFromString("99.00")),
+			TotalAmount:    money.FromDecimal(decimal.RequireFromString("99.00")),
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		if err := db.Create(legacyOrd).Error; err != nil {
+			t.Fatalf("seed legacy order failed: %v", err)
+		}
+		legacyItem := &legacyPreRegionDiscountOrderItem{
+			OrderID:         legacyOrd.ID,
+			ProductID:       legacyProd.ID,
+			SKUID:           1,
+			TitleJSON:       legacyProd.TitleJSON,
+			UnitPrice:       money.FromDecimal(decimal.RequireFromString("99.00")),
+			Quantity:        1,
+			TotalPrice:      money.FromDecimal(decimal.RequireFromString("99.00")),
+			FulfillmentType: constants.FulfillmentTypeManual,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		if err := db.Create(legacyItem).Error; err != nil {
+			t.Fatalf("seed legacy order item failed: %v", err)
+		}
+
+		if err := AutoMigrate(); err != nil {
+			t.Fatalf("upgrade AutoMigrate #1 failed: %v", err)
+		}
+		if err := AutoMigrate(); err != nil {
+			t.Fatalf("upgrade AutoMigrate #2 failed: %v", err)
+		}
+
+		var gotProd productdomain.Product
+		if err := db.First(&gotProd, legacyProd.ID).Error; err != nil {
+			t.Fatalf("reload legacy product after upgrade: %v", err)
+		}
+		if len(gotProd.RegionDiscountsJSON) != 0 {
+			t.Fatalf("legacy product region_discounts_json should be empty, got %#v", gotProd.RegionDiscountsJSON)
+		}
+		var gotOrder orderdomain.Order
+		if err := db.Preload("Items").First(&gotOrder, legacyOrd.ID).Error; err != nil {
+			t.Fatalf("reload legacy order after upgrade: %v", err)
+		}
+		if !gotOrder.RegionDiscountAmount.Decimal.IsZero() {
+			t.Fatalf("legacy order region_discount_amount should default to 0, got %s", gotOrder.RegionDiscountAmount.String())
+		}
+		if len(gotOrder.Items) != 1 || gotOrder.Items[0].RegionCode != "" || !gotOrder.Items[0].RegionDiscount.Decimal.IsZero() {
+			t.Fatalf("legacy order item region columns should default to empty/0, got %+v", gotOrder.Items)
+		}
+
+		verifyColumnsAndRoundTrip(t, db, "UPG")
+	})
+}
+
+func TestRegionDiscountsAdditiveMigrationSQLite(t *testing.T) {
+	prev := gormdb.DB
+	t.Cleanup(func() { gormdb.DB = prev })
+	verifyRegionDiscountsAdditiveMigration(t, "sqlite", func(label string) *gorm.DB {
+		dsn := fmt.Sprintf("file:region_discounts_mig_%s_%d?mode=memory&cache=shared", label, time.Now().UnixNano())
+		db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open sqlite %s: %v", label, err)
+		}
+		return db
+	})
+}
+
+func TestRegionDiscountsAdditiveMigrationPostgres(t *testing.T) {
+	baseDSN := strings.TrimSpace(os.Getenv("NEEDTOKEN_STOREFRONT_TEST_POSTGRES_DSN"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+	}
+	if baseDSN == "" {
+		t.Skip("NEEDTOKEN_STOREFRONT_TEST_POSTGRES_DSN / TEST_POSTGRES_DSN not set")
+	}
+	prev := gormdb.DB
+	t.Cleanup(func() { gormdb.DB = prev })
+	verifyRegionDiscountsAdditiveMigration(t, "postgres", func(label string) *gorm.DB {
+		schema := fmt.Sprintf("nt_region_disc_%s_%d", label, time.Now().UnixNano())
+		adminDB, err := gorm.Open(postgres.Open(baseDSN), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open postgres admin: %v", err)
+		}
+		if err := adminDB.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+			t.Fatalf("create schema %s: %v", schema, err)
+		}
+		t.Cleanup(func() {
+			_ = adminDB.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
+		})
+		sep := "?"
+		if strings.Contains(baseDSN, "?") {
+			sep = "&"
+		}
+		scopedDSN := baseDSN + sep + "search_path=" + schema
+		db, err := gorm.Open(postgres.Open(scopedDSN), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open postgres schema %s: %v", schema, err)
+		}
+		return db
+	})
+}
