@@ -27,26 +27,29 @@ import (
 )
 
 var (
-	ErrInvoiceRequestInvalid     = errors.New("invalid invoice request")
-	ErrProductSKURequired        = errors.New("product sku required")
-	ErrInvalidOrderAmount        = errors.New("invalid order amount")
-	ErrGuestEmailRequired        = errors.New("guest email required")
-	ErrGuestPasswordRequired     = errors.New("guest password required")
-	ErrGuestPasswordTooShort     = errors.New("guest password too short")
-	ErrInvalidEmail              = errors.New("invalid email")
-	ErrProductPurchaseNotAllowed = errors.New("product purchase not allowed")
-	ErrGuestCouponNotAllowed     = errors.New("guest coupon not allowed")
-	ErrManualStockInsufficient   = errors.New("manual stock insufficient")
-	ErrOrderCurrencyMismatch     = errors.New("order currency mismatch")
-	ErrProductNotAvailable       = errors.New("product not available")
-	ErrResellerCouponNotAllowed  = errors.New("reseller coupon not allowed")
-	ErrQueueUnavailable          = errors.New("queue unavailable")
-	ErrRiskIPBlacklisted         = errors.New("risk: ip blacklisted")
-	ErrRiskClientIPUnavailable   = errors.New("risk: client ip unavailable")
-	ErrRiskTooManyPendingOrders  = errors.New("risk: too many pending orders")
-	ErrRiskProductQuantityLimit  = errors.New("risk: product quantity limit")
-	ErrRiskPendingProductLimit   = errors.New("risk: pending product quantity limit")
-	ErrRiskOrderRateLimited      = errors.New("risk: order rate limited")
+	ErrInvoiceRequestInvalid            = errors.New("invalid invoice request")
+	ErrProductSKURequired               = errors.New("product sku required")
+	ErrInvalidOrderAmount               = errors.New("invalid order amount")
+	ErrGuestEmailRequired               = errors.New("guest email required")
+	ErrGuestPasswordRequired            = errors.New("guest password required")
+	ErrGuestPasswordTooShort            = errors.New("guest password too short")
+	ErrInvalidEmail                     = errors.New("invalid email")
+	ErrProductPurchaseNotAllowed        = errors.New("product purchase not allowed")
+	ErrGuestCouponNotAllowed            = errors.New("guest coupon not allowed")
+	ErrManualStockInsufficient          = errors.New("manual stock insufficient")
+	ErrOrderCurrencyMismatch            = errors.New("order currency mismatch")
+	ErrProductNotAvailable              = errors.New("product not available")
+	ErrResellerCouponNotAllowed         = errors.New("reseller coupon not allowed")
+	ErrRegionDiscountInvalid            = errors.New("region discount invalid")
+	ErrRegionDiscountRequired           = errors.New("region discount required")
+	ErrRegionDiscountCouponNotStackable = errors.New("region discount coupon not stackable")
+	ErrQueueUnavailable                 = errors.New("queue unavailable")
+	ErrRiskIPBlacklisted                = errors.New("risk: ip blacklisted")
+	ErrRiskClientIPUnavailable          = errors.New("risk: client ip unavailable")
+	ErrRiskTooManyPendingOrders         = errors.New("risk: too many pending orders")
+	ErrRiskProductQuantityLimit         = errors.New("risk: product quantity limit")
+	ErrRiskPendingProductLimit          = errors.New("risk: pending product quantity limit")
+	ErrRiskOrderRateLimited             = errors.New("risk: order rate limited")
 )
 
 type riskRateLimitedError struct {
@@ -85,6 +88,7 @@ type OrderItemRequest struct {
 	SKUID           uint   `json:"sku_id"`
 	Quantity        int    `json:"quantity" binding:"required"`
 	FulfillmentType string `json:"fulfillment_type"`
+	RegionCode      string `json:"region_code,omitempty"`
 }
 
 // CreateOrderRequest 用户订单预览/创建请求体（preview 使用）。
@@ -116,6 +120,7 @@ type CreateOrderItem struct {
 	SKUID           uint
 	Quantity        int
 	FulfillmentType string
+	RegionCode      string
 }
 
 // CreateOrderInput 用户订单预览输入。
@@ -159,6 +164,7 @@ type OrderPreview struct {
 	DiscountAmount          money.Amount                `json:"discount_amount"`
 	PromotionDiscountAmount money.Amount                `json:"promotion_discount_amount"`
 	WholesaleDiscountAmount money.Amount                `json:"wholesale_discount_amount"`
+	RegionDiscountAmount    money.Amount                `json:"region_discount_amount"`
 	TotalAmount             money.Amount                `json:"total_amount"`
 	Items                   []OrderPreviewItem          `json:"items"`
 }
@@ -179,6 +185,8 @@ type OrderPreviewItem struct {
 	CouponDiscount     money.Amount      `json:"coupon_discount_amount"`
 	PromotionDiscount  money.Amount      `json:"promotion_discount_amount"`
 	WholesaleDiscount  money.Amount      `json:"wholesale_discount_amount"`
+	RegionCode         string            `json:"region_code,omitempty"`
+	RegionDiscount     money.Amount      `json:"region_discount_amount"`
 	FulfillmentType    string            `json:"fulfillment_type"`
 }
 
@@ -377,6 +385,9 @@ var userOrderCommonErrorRules = []mappedError{
 	{target: resellermodule.ErrPriceBelowBase, code: response.CodeBadRequest, key: "error.reseller_price_invalid"},
 	{target: resellermodule.ErrMarkupExceeded, code: response.CodeBadRequest, key: "error.reseller_markup_exceeded"},
 	{target: ErrResellerCouponNotAllowed, code: response.CodeBadRequest, key: "error.reseller_coupon_not_allowed"},
+	{target: ErrRegionDiscountInvalid, code: response.CodeBadRequest, key: "error.region_discount_invalid"},
+	{target: ErrRegionDiscountRequired, code: response.CodeBadRequest, key: "error.region_discount_required"},
+	{target: ErrRegionDiscountCouponNotStackable, code: response.CodeBadRequest, key: "error.region_discount_coupon_not_stackable"},
 	{target: resellermodule.ErrPricingModeInvalid, code: response.CodeBadRequest, key: "error.reseller_price_invalid"},
 	{target: couponcontract.ErrInvalid, code: response.CodeBadRequest, key: "error.coupon_invalid"},
 	{target: couponcontract.ErrNotFound, code: response.CodeBadRequest, key: "error.coupon_not_found"},
@@ -424,6 +435,9 @@ var guestOrderCommonErrorRules = []mappedError{
 	{target: resellermodule.ErrPriceBelowBase, code: response.CodeBadRequest, key: "error.reseller_price_invalid"},
 	{target: resellermodule.ErrMarkupExceeded, code: response.CodeBadRequest, key: "error.reseller_markup_exceeded"},
 	{target: ErrResellerCouponNotAllowed, code: response.CodeBadRequest, key: "error.reseller_coupon_not_allowed"},
+	{target: ErrRegionDiscountInvalid, code: response.CodeBadRequest, key: "error.region_discount_invalid"},
+	{target: ErrRegionDiscountRequired, code: response.CodeBadRequest, key: "error.region_discount_required"},
+	{target: ErrRegionDiscountCouponNotStackable, code: response.CodeBadRequest, key: "error.region_discount_coupon_not_stackable"},
 	{target: resellermodule.ErrPricingModeInvalid, code: response.CodeBadRequest, key: "error.reseller_price_invalid"},
 	{target: couponcontract.ErrWholesaleDisabled, code: response.CodeBadRequest, key: "error.coupon_wholesale_disabled"},
 	{target: manualform.ErrSchemaInvalid, code: response.CodeBadRequest, key: "error.manual_form_schema_invalid"},

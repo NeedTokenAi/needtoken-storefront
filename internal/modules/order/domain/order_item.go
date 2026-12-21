@@ -27,6 +27,8 @@ type OrderItem struct {
 	MemberDiscount               money.Amount      `gorm:"type:decimal(20,2);not null;default:0" json:"member_discount_amount"`    // 会员优惠分摊金额
 	PromotionDiscount            money.Amount      `gorm:"type:decimal(20,2);not null;default:0" json:"promotion_discount_amount"` // 活动价分摊金额
 	WholesaleDiscount            money.Amount      `gorm:"type:decimal(20,2);not null;default:0" json:"wholesale_discount_amount"` // 批发价分摊金额
+	RegionCode                   string            `gorm:"type:varchar(16);not null;default:''" json:"region_code,omitempty"`      // 选区编码快照（如 CL/PH/GLOBAL）
+	RegionDiscount               money.Amount      `gorm:"type:decimal(20,2);not null;default:0" json:"region_discount_amount"`    // 地区优惠分摊金额
 	PromotionID                  *uint             `gorm:"index" json:"promotion_id,omitempty"`                                    // 活动价ID
 	PromotionName                string            `gorm:"-" json:"promotion_name,omitempty"`                                      // 活动价名称
 	FulfillmentType              string            `gorm:"not null" json:"fulfillment_type"`                                       // 交付类型

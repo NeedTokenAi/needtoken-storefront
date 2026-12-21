@@ -23,6 +23,7 @@ type OrderSummary struct {
 	MemberDiscountAmount    money.Amount    `json:"member_discount_amount"`
 	PromotionDiscountAmount money.Amount    `json:"promotion_discount_amount"`
 	WholesaleDiscountAmount money.Amount    `json:"wholesale_discount_amount"`
+	RegionDiscountAmount    money.Amount    `json:"region_discount_amount"`
 	TotalAmount             money.Amount    `json:"total_amount"`
 	CreatedAt               time.Time       `json:"created_at"`
 	Items                   []OrderItemResp `json:"items,omitempty"`
@@ -39,6 +40,7 @@ func NewOrderSummary(o *orderdomain.Order) OrderSummary {
 		MemberDiscountAmount:    o.MemberDiscountAmount,
 		PromotionDiscountAmount: o.PromotionDiscountAmount,
 		WholesaleDiscountAmount: o.WholesaleDiscountAmount,
+		RegionDiscountAmount:    o.RegionDiscountAmount,
 		TotalAmount:             o.TotalAmount,
 		CreatedAt:               o.CreatedAt,
 	}
@@ -77,6 +79,7 @@ type OrderDetail struct {
 	MemberDiscountAmount     money.Amount                `json:"member_discount_amount"`
 	PromotionDiscountAmount  money.Amount                `json:"promotion_discount_amount"`
 	WholesaleDiscountAmount  money.Amount                `json:"wholesale_discount_amount"`
+	RegionDiscountAmount     money.Amount                `json:"region_discount_amount"`
 	TotalAmount              money.Amount                `json:"total_amount"`
 	WalletPaidAmount         money.Amount                `json:"wallet_paid_amount"`
 	OnlinePaidAmount         money.Amount                `json:"online_paid_amount"`
@@ -116,6 +119,7 @@ func NewOrderDetail(o *orderdomain.Order) OrderDetail {
 		MemberDiscountAmount:    o.MemberDiscountAmount,
 		PromotionDiscountAmount: o.PromotionDiscountAmount,
 		WholesaleDiscountAmount: o.WholesaleDiscountAmount,
+		RegionDiscountAmount:    o.RegionDiscountAmount,
 		TotalAmount:             o.TotalAmount,
 		WalletPaidAmount:        o.WalletPaidAmount,
 		OnlinePaidAmount:        o.OnlinePaidAmount,
@@ -173,6 +177,8 @@ type OrderItemResp struct {
 	MemberDiscountAmount     money.Amount      `json:"member_discount_amount"`
 	PromotionDiscountAmount  money.Amount      `json:"promotion_discount_amount"`
 	WholesaleDiscountAmount  money.Amount      `json:"wholesale_discount_amount"`
+	RegionCode               string            `json:"region_code,omitempty"`
+	RegionDiscountAmount     money.Amount      `json:"region_discount_amount"`
 	FulfillmentType          string            `json:"fulfillment_type"`
 	ManualFormKey            string            `json:"manual_form_key,omitempty"`
 	ManualFormSchemaSnapshot jsonmap.JSON      `json:"manual_form_schema_snapshot"`
@@ -209,6 +215,8 @@ func newOrderItemResp(item *orderdomain.OrderItem) OrderItemResp {
 		MemberDiscountAmount:     item.MemberDiscount,
 		PromotionDiscountAmount:  item.PromotionDiscount,
 		WholesaleDiscountAmount:  item.WholesaleDiscount,
+		RegionCode:               item.RegionCode,
+		RegionDiscountAmount:     item.RegionDiscount,
 		FulfillmentType:          ft,
 		ManualFormKey:            manualFormKey,
 		ManualFormSchemaSnapshot: item.ManualFormSchemaSnapshotJSON,

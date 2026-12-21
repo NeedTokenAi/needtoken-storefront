@@ -64,6 +64,7 @@ func MapOrder(order orderdomain.Order) procurementdomain.LocalOrder {
 			ProductID: item.ProductID, SKUID: item.SKUID,
 			Title: item.TitleJSON, SKUSnapshot: item.SKUSnapshotJSON,
 			CostPrice: item.CostPrice, Quantity: item.Quantity, TotalPrice: item.TotalPrice,
+			RegionCode: item.RegionCode, RegionDiscount: item.RegionDiscount,
 			FulfillmentType:              item.FulfillmentType,
 			ManualFormSchemaSnapshotJSON: item.ManualFormSchemaSnapshotJSON,
 			ManualFormSubmissionJSON:     item.ManualFormSubmissionJSON,

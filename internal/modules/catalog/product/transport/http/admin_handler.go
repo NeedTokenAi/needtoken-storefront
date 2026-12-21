@@ -17,6 +17,7 @@ import (
 	"github.com/dujiao-next/internal/modules/catalog/product/manualform"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 
 	"github.com/gin-gonic/gin"
@@ -228,6 +229,7 @@ type CreateProductRequest struct {
 	PriceAmount           float64                  `json:"price_amount" binding:"required"`
 	CostPriceAmount       float64                  `json:"cost_price_amount"`
 	WholesalePrices       *[]WholesalePriceRequest `json:"wholesale_prices"`
+	RegionDiscounts       json.RawMessage          `json:"region_discounts"`
 	Images                []string                 `json:"images"`
 	Tags                  []string                 `json:"tags"`
 	PurchaseType          string                   `json:"purchase_type"`
@@ -270,6 +272,21 @@ func parseOptionalRate(raw json.RawMessage) (optionalRate, error) {
 		return optionalRate{}, err
 	}
 	return optionalRate{amount: &amount, set: true}, nil
+}
+
+func parseOptionalRegionDiscounts(raw json.RawMessage) (jsonmap.JSON, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, true, nil
+	}
+	var parsed jsonmap.JSON
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, false, productdomain.ErrRegionDiscountsInvalid
+	}
+	return parsed, true, nil
 }
 
 // toWholesalePriceInputs 透传「是否提供」语义：请求未携带 wholesale_prices 时返回 nil
@@ -335,6 +352,10 @@ func toCreateProductInput(req *CreateProductRequest) (productwrite.CreateProduct
 	if err != nil {
 		return productwrite.CreateProductInput{}, err
 	}
+	regionDiscounts, regionDiscountsSet, err := parseOptionalRegionDiscounts(req.RegionDiscounts)
+	if err != nil {
+		return productwrite.CreateProductInput{}, err
+	}
 	return productwrite.CreateProductInput{
 		CategoryID:              req.CategoryID,
 		Slug:                    req.Slug,
@@ -347,6 +368,8 @@ func toCreateProductInput(req *CreateProductRequest) (productwrite.CreateProduct
 		PriceAmount:             decimal.NewFromFloat(req.PriceAmount),
 		CostPriceAmount:         decimal.NewFromFloat(req.CostPriceAmount),
 		WholesalePrices:         toWholesalePriceInputs(req.WholesalePrices),
+		RegionDiscounts:         regionDiscounts,
+		RegionDiscountsSet:      regionDiscountsSet,
 		Images:                  req.Images,
 		Tags:                    req.Tags,
 		PurchaseType:            req.PurchaseType,
@@ -375,6 +398,10 @@ func (h *AdminProductHandler) CreateProduct(c *gin.Context) {
 
 	input, err := toCreateProductInput(&req)
 	if err != nil {
+		if errors.Is(err, productdomain.ErrRegionDiscountsInvalid) {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.region_discounts_invalid", nil)
+			return
+		}
 		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
 		return
 	}
@@ -421,6 +448,10 @@ func (h *AdminProductHandler) CreateProduct(c *gin.Context) {
 			ginutil.RespondError(c, response.CodeBadRequest, "error.wholesale_price_invalid", nil)
 			return
 		}
+		if errors.Is(err, productdomain.ErrRegionDiscountsInvalid) {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.region_discounts_invalid", nil)
+			return
+		}
 		if errors.Is(err, productcontract.ErrProductSKUInvalid) || errors.Is(err, productdomain.ErrSKUDisplayMetaInvalid) {
 			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
 			return
@@ -452,6 +483,10 @@ func (h *AdminProductHandler) UpdateProduct(c *gin.Context) {
 
 	input, err := toCreateProductInput(&req)
 	if err != nil {
+		if errors.Is(err, productdomain.ErrRegionDiscountsInvalid) {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.region_discounts_invalid", nil)
+			return
+		}
 		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
 		return
 	}
@@ -500,6 +535,10 @@ func (h *AdminProductHandler) UpdateProduct(c *gin.Context) {
 		}
 		if errors.Is(err, productdomain.ErrWholesalePriceInvalid) {
 			ginutil.RespondError(c, response.CodeBadRequest, "error.wholesale_price_invalid", nil)
+			return
+		}
+		if errors.Is(err, productdomain.ErrRegionDiscountsInvalid) {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.region_discounts_invalid", nil)
 			return
 		}
 		if errors.Is(err, productcontract.ErrProductSKUInvalid) || errors.Is(err, productdomain.ErrSKUDisplayMetaInvalid) {
@@ -555,6 +594,10 @@ func (h *AdminProductHandler) UpdateProductWholesalePrices(c *gin.Context) {
 		}
 		if errors.Is(err, productdomain.ErrWholesalePriceInvalid) {
 			ginutil.RespondError(c, response.CodeBadRequest, "error.wholesale_price_invalid", nil)
+			return
+		}
+		if errors.Is(err, productdomain.ErrRegionDiscountsInvalid) {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.region_discounts_invalid", nil)
 			return
 		}
 		ginutil.RespondError(c, response.CodeInternal, "error.product_update_failed", err)

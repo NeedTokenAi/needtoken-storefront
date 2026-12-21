@@ -89,6 +89,7 @@ func (v *publicProductView) toProductResp() productpresenter.Product {
 		Content:              v.Product.ContentJSON,
 		PriceAmount:          v.Product.PriceAmount,
 		WholesalePrices:      productpresenter.WholesalePrices(v.Product.WholesalePrices),
+		RegionDiscounts:      productdomain.PublicRegionDiscounts(v.Product.RegionDiscountsJSON),
 		Images:               v.Product.Images,
 		Tags:                 v.Product.Tags,
 		PurchaseType:         productdomain.EffectivePurchaseType(&v.Product),
@@ -271,6 +272,7 @@ func (h *PublicHandler) decoratePublicProductForTenant(
 	productCopy := *product
 	productCopy.PriceAmount = display.DisplayPrice
 	productCopy.WholesalePrices = nil
+	productCopy.RegionDiscountsJSON = nil
 	filteredSKUs := make([]productdomain.ProductSKU, 0, len(product.SKUs))
 	for _, sku := range product.SKUs {
 		if !sku.IsActive || display.HiddenSKUIDs[sku.ID] {

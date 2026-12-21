@@ -63,6 +63,7 @@ func (s *session) CreateOrder(ctx context.Context, request procurementcontract.C
 		CustomerReference:   customer,
 		EntitlementContract: request.EntitlementContract, EntitlementContractHash: request.EntitlementContractHash,
 		SKUID: request.SKUID, Quantity: request.Quantity, ManualFormData: request.ManualFormData,
+		PreferredBillingRegion: request.PreferredBillingRegion, RegionDiscountApplied: request.RegionDiscountApplied,
 		DownstreamOrderNo: request.DownstreamOrderNo, TraceID: request.TraceID, CallbackURL: request.CallbackURL,
 	})
 	if err != nil {

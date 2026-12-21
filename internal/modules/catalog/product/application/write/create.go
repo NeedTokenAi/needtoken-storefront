@@ -100,6 +100,14 @@ func (s *WriteService) Create(input CreateProductInput) (*productdomain.Product,
 		return nil, err
 	}
 
+	var regionDiscountsJSON jsonmap.JSON
+	if input.RegionDiscountsSet || len(input.RegionDiscounts) > 0 {
+		regionDiscountsJSON, err = productdomain.NormalizeRegionDiscounts(input.RegionDiscounts, priceAmount)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	product := productdomain.Product{
 		CategoryID:           input.CategoryID,
 		Slug:                 input.Slug,
@@ -112,6 +120,7 @@ func (s *WriteService) Create(input CreateProductInput) (*productdomain.Product,
 		PriceAmount:          money.FromDecimal(priceAmount),
 		CostPriceAmount:      money.FromDecimal(costPriceAmount),
 		WholesalePrices:      productdomain.WholesalePriceTiers{},
+		RegionDiscountsJSON:  regionDiscountsJSON,
 		Images:               jsonslice.Strings(input.Images),
 		Tags:                 jsonslice.Strings(input.Tags),
 		PurchaseType:         purchaseType,

@@ -27,6 +27,7 @@ type Order struct {
 	MemberDiscountAmount    money.Amount    `gorm:"type:decimal(20,2);not null;default:0" json:"member_discount_amount"`              // 会员优惠金额
 	PromotionDiscountAmount money.Amount    `gorm:"type:decimal(20,2);not null;default:0" json:"promotion_discount_amount"`           // 活动价优惠金额
 	WholesaleDiscountAmount money.Amount    `gorm:"type:decimal(20,2);not null;default:0" json:"wholesale_discount_amount"`           // 批发价优惠金额
+	RegionDiscountAmount    money.Amount    `gorm:"type:decimal(20,2);not null;default:0" json:"region_discount_amount"`              // 地区优惠金额
 	TotalAmount             money.Amount    `gorm:"type:decimal(20,2);not null;default:0" json:"total_amount"`                        // 实付金额
 	WalletPaidAmount        money.Amount    `gorm:"type:decimal(20,2);not null;default:0" json:"wallet_paid_amount"`                  // 钱包支付金额
 	OnlinePaidAmount        money.Amount    `gorm:"type:decimal(20,2);not null;default:0" json:"online_paid_amount"`                  // 在线支付金额

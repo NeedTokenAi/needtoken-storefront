@@ -300,35 +300,36 @@ func (s *Service) OrdersFiltered(filter opscontract.OrdersFilter) (*opscontract.
 			buyerEmail = strings.TrimSpace(row.GuestEmail)
 		}
 		out := opscontract.Order{
-			ID:                row.ID,
-			OrderNo:           row.OrderNo,
-			ParentID:          row.ParentID,
-			UserID:            row.UserID,
-			BuyerType:         buyerType,
-			BuyerEmail:        buyerEmail,
-			BuyerName:         buyerName,
-			SourceDomain:      strings.TrimSpace(row.ResellerDomain),
-			ClientIP:          strings.TrimSpace(row.ClientIP),
-			UserAgent:         strings.TrimSpace(row.UserAgent),
-			ClientFingerprint: strings.TrimSpace(row.ClientFingerprint),
-			Status:            row.Status,
-			Currency:          row.Currency,
-			OriginalAmount:    row.OriginalAmount.String(),
-			DiscountAmount:    row.DiscountAmount.String(),
-			CouponID:          row.CouponID,
-			TotalAmount:       row.TotalAmount.String(),
-			WalletPaidAmount:  row.WalletPaidAmount.String(),
-			OnlinePaidAmount:  row.OnlinePaidAmount.String(),
-			RefundedAmount:    row.RefundedAmount.String(),
-			PaymentStatus:     "unpaid",
-			FulfillmentStatus: row.Status,
-			EntitlementStatus: "unknown",
-			PaidAt:            row.PaidAt,
-			CreatedAt:         row.CreatedAt,
-			UpdatedAt:         row.UpdatedAt,
-			Items:             []opscontract.OrderItemSummary{},
-			Payments:          []opscontract.Payment{},
-			Refunds:           []opscontract.Refund{},
+			ID:                   row.ID,
+			OrderNo:              row.OrderNo,
+			ParentID:             row.ParentID,
+			UserID:               row.UserID,
+			BuyerType:            buyerType,
+			BuyerEmail:           buyerEmail,
+			BuyerName:            buyerName,
+			SourceDomain:         strings.TrimSpace(row.ResellerDomain),
+			ClientIP:             strings.TrimSpace(row.ClientIP),
+			UserAgent:            strings.TrimSpace(row.UserAgent),
+			ClientFingerprint:    strings.TrimSpace(row.ClientFingerprint),
+			Status:               row.Status,
+			Currency:             row.Currency,
+			OriginalAmount:       row.OriginalAmount.String(),
+			DiscountAmount:       row.DiscountAmount.String(),
+			RegionDiscountAmount: row.RegionDiscountAmount.String(),
+			CouponID:             row.CouponID,
+			TotalAmount:          row.TotalAmount.String(),
+			WalletPaidAmount:     row.WalletPaidAmount.String(),
+			OnlinePaidAmount:     row.OnlinePaidAmount.String(),
+			RefundedAmount:       row.RefundedAmount.String(),
+			PaymentStatus:        "unpaid",
+			FulfillmentStatus:    row.Status,
+			EntitlementStatus:    "unknown",
+			PaidAt:               row.PaidAt,
+			CreatedAt:            row.CreatedAt,
+			UpdatedAt:            row.UpdatedAt,
+			Items:                []opscontract.OrderItemSummary{},
+			Payments:             []opscontract.Payment{},
+			Refunds:              []opscontract.Refund{},
 		}
 		if row.PaidAt != nil {
 			out.PaymentStatus = "paid"
@@ -362,6 +363,7 @@ func (s *Service) OrdersFiltered(filter opscontract.OrdersFilter) (*opscontract.
 				schemaOut = item.ManualFormSchemaSnapshotJSON
 			}
 			submissionOut := sanitizeManualFormSubmissionForOps(item.ManualFormSchemaSnapshotJSON, item.ManualFormSubmissionJSON)
+			itemRegionCode, itemRegionLabel := extractOrderItemRegionInfo(item.RegionCode, item.SKUSnapshotJSON)
 			out.Items = append(out.Items, opscontract.OrderItemSummary{
 				ID:                   item.ID,
 				OrderID:              item.OrderID,
@@ -374,6 +376,9 @@ func (s *Service) OrdersFiltered(filter opscontract.OrdersFilter) (*opscontract.
 				Quantity:             item.Quantity,
 				UnitPrice:            item.UnitPrice.String(),
 				TotalPrice:           item.TotalPrice.String(),
+				RegionCode:           itemRegionCode,
+				RegionDiscountAmount: item.RegionDiscount.String(),
+				RegionLabel:          itemRegionLabel,
 				Tags:                 append([]string(nil), item.Tags...),
 				ManualFormStatus:     itemFormStatus,
 				ManualFormSchema:     schemaOut,
@@ -780,6 +785,86 @@ func stringMap(raw jsonmap.JSON) map[string]string {
 	return out
 }
 
+func extractOrderItemRegionInfo(storedCode string, skuSnapshot jsonmap.JSON) (string, map[string]string) {
+	code := productdomain.NormalizeRegionCode(storedCode)
+	var label map[string]string
+	if len(skuSnapshot) > 0 {
+		if rawRegion, ok := skuSnapshot["region_discount"]; ok && rawRegion != nil {
+			var regionMap map[string]interface{}
+			switch typed := rawRegion.(type) {
+			case map[string]interface{}:
+				regionMap = typed
+			case jsonmap.JSON:
+				regionMap = map[string]interface{}(typed)
+			}
+			if regionMap != nil {
+				if code == "" {
+					if rawCode, ok := regionMap["region_code"].(string); ok {
+						code = productdomain.NormalizeRegionCode(rawCode)
+					}
+				}
+				if rawLabel, ok := regionMap["label"]; ok && rawLabel != nil {
+					extracted := map[string]string{}
+					switch typedLabel := rawLabel.(type) {
+					case map[string]interface{}:
+						for k, v := range typedLabel {
+							if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+								extracted[strings.TrimSpace(k)] = strings.TrimSpace(s)
+							}
+						}
+					case jsonmap.JSON:
+						for k, v := range typedLabel {
+							if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+								extracted[strings.TrimSpace(k)] = strings.TrimSpace(s)
+							}
+						}
+					case map[string]string:
+						for k, v := range typedLabel {
+							if strings.TrimSpace(v) != "" {
+								extracted[strings.TrimSpace(k)] = strings.TrimSpace(v)
+							}
+						}
+					}
+					if len(extracted) > 0 {
+						label = extracted
+					}
+				}
+			}
+		}
+	}
+	return code, label
+}
+
+func parseAndNormalizeOpsRegionDiscounts(raw json.RawMessage, minActiveSKUPrice decimal.Decimal) (jsonmap.JSON, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, true, nil
+	}
+	var parsed jsonmap.JSON
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, false, &opscontract.InvalidInputError{
+			Code:    "region_discounts_invalid",
+			Message: "商品地区优惠配置格式不合法",
+		}
+	}
+	normalized, err := productdomain.NormalizeRegionDiscounts(parsed, minActiveSKUPrice)
+	if err != nil {
+		return nil, false, &opscontract.InvalidInputError{
+			Code:    "region_discounts_invalid",
+			Message: "商品地区优惠配置校验失败，请检查地区码、直减金额与最低售价底线",
+		}
+	}
+	return normalized, true, nil
+}
+
+func parseAndNormalizeOpsRegionDiscountsRequired(raw json.RawMessage, minActiveSKUPrice decimal.Decimal) (jsonmap.JSON, error) {
+	normalized, _, err := parseAndNormalizeOpsRegionDiscounts(raw, minActiveSKUPrice)
+	return normalized, err
+}
+
 func mapCategory(c categorydomain.Category) opscontract.Category {
 	return opscontract.Category{
 		ID:        c.ID,
@@ -845,6 +930,10 @@ func mapProduct(p productdomain.Product, skus []productdomain.ProductSKU) opscon
 	if skuLockedSum > manualStockLocked {
 		manualStockLocked = skuLockedSum
 	}
+	var regionDiscounts jsonmap.JSON
+	if len(p.RegionDiscountsJSON) > 0 {
+		regionDiscounts = p.RegionDiscountsJSON
+	}
 	return opscontract.Product{
 		ID:                      p.ID,
 		CategoryID:              p.CategoryID,
@@ -853,6 +942,7 @@ func mapProduct(p productdomain.Product, skus []productdomain.ProductSKU) opscon
 		Description:             stringMap(p.DescriptionJSON),
 		PriceAmount:             p.PriceAmount.String(),
 		CostPriceAmount:         p.CostPriceAmount.String(),
+		RegionDiscounts:         regionDiscounts,
 		PurchaseType:            p.PurchaseType,
 		FulfillmentType:         p.FulfillmentType,
 		ManualStockTotal:        p.ManualStockTotal,
@@ -1300,22 +1390,27 @@ func (s *Service) CreateProduct(input opscontract.CreateProductInput) (*opscontr
 	if input.IsActive != nil {
 		isActive = *input.IsActive
 	}
+	regionDiscounts, _, err := parseAndNormalizeOpsRegionDiscounts(input.RegionDiscounts, priceDec.Round(2))
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	prod := &productdomain.Product{
-		CategoryID:       input.CategoryID,
-		Slug:             slug,
-		TitleJSON:        title,
-		DescriptionJSON:  desc,
-		PriceAmount:      money.FromDecimal(priceDec.Round(2)),
-		CostPriceAmount:  money.FromDecimal(costDec.Round(2)),
-		PurchaseType:     purchaseType,
-		StockDisplayMode: constants.ProductStockDisplayExact,
-		FulfillmentType:  fulfillmentType,
-		ManualStockTotal: manualStock,
-		IsActive:         isActive,
-		SortOrder:        input.SortOrder,
-		CreatedAt:        now,
-		UpdatedAt:        now,
+		CategoryID:          input.CategoryID,
+		Slug:                slug,
+		TitleJSON:           title,
+		DescriptionJSON:     desc,
+		PriceAmount:         money.FromDecimal(priceDec.Round(2)),
+		CostPriceAmount:     money.FromDecimal(costDec.Round(2)),
+		RegionDiscountsJSON: regionDiscounts,
+		PurchaseType:        purchaseType,
+		StockDisplayMode:    constants.ProductStockDisplayExact,
+		FulfillmentType:     fulfillmentType,
+		ManualStockTotal:    manualStock,
+		IsActive:            isActive,
+		SortOrder:           input.SortOrder,
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 	if err := s.products.Create(prod); err != nil {
 		return nil, err
@@ -1356,7 +1451,7 @@ func (s *Service) UpdateProduct(id string, input opscontract.UpdateProductInput)
 	id = strings.TrimSpace(id)
 	hasFullFields := input.CategoryID != nil || input.Slug != nil || len(input.Title) > 0 || input.Description != nil ||
 		input.PriceAmount != nil || input.CostPriceAmount != nil || input.PurchaseType != nil ||
-		input.FulfillmentType != nil || input.ManualStockTotal != nil
+		input.FulfillmentType != nil || input.ManualStockTotal != nil || len(input.RegionDiscounts) > 0
 	if id == "" || (!hasFullFields && input.IsActive == nil && input.SortOrder == nil) {
 		return nil, opscontract.ErrInvalidInput
 	}
@@ -1477,6 +1572,31 @@ func (s *Service) UpdateProduct(id string, input opscontract.UpdateProductInput)
 		}
 		if input.SortOrder != nil {
 			prod.SortOrder = *input.SortOrder
+		}
+		if len(input.RegionDiscounts) > 0 {
+			skusForPricing := prod.SKUs
+			if len(skusForPricing) == 0 && s.skus != nil {
+				if listed, listErr := s.skus.ListByProduct(prod.ID, false); listErr == nil {
+					skusForPricing = listed
+				}
+			}
+			minPrice := prod.PriceAmount.Decimal
+			if activeMin, _, hasActive := minActiveSKUPrices(skusForPricing); hasActive {
+				activeCount := 0
+				for _, sku := range skusForPricing {
+					if sku.IsActive {
+						activeCount++
+					}
+				}
+				if input.PriceAmount == nil || activeCount > 1 {
+					minPrice = activeMin.Decimal
+				}
+			}
+			normalizedRegions, regionErr := parseAndNormalizeOpsRegionDiscountsRequired(input.RegionDiscounts, minPrice)
+			if regionErr != nil {
+				return nil, regionErr
+			}
+			prod.RegionDiscountsJSON = normalizedRegions
 		}
 		prod.UpdatedAt = time.Now().UTC()
 		if err := s.products.Update(prod); err != nil {

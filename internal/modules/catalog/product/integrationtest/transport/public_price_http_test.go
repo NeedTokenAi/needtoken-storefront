@@ -19,6 +19,7 @@ import (
 	promotionapp "github.com/dujiao-next/internal/modules/promotion/application"
 	promotiongormstore "github.com/dujiao-next/internal/modules/promotion/infrastructure/gormstore"
 	reseller "github.com/dujiao-next/internal/modules/reseller/contract"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 
 	"github.com/gin-gonic/gin"
@@ -122,5 +123,118 @@ func TestPublicProductHTTPPromotionUsesDisplayPrice(t *testing.T) {
 	}
 	if !envelope.Data.PromotionPriceAmount.Decimal.Equal(expectedPromotion) {
 		t.Fatalf("expected promotion display price %s, got %s", expectedPromotion, envelope.Data.PromotionPriceAmount.String())
+	}
+}
+
+type staticResellerPricer struct{}
+
+func (staticResellerPricer) LoadDisplayPricingBatch(reseller.TenantContext, []productdomain.Product) (*reseller.DisplayPricingBatch, error) {
+	return &reseller.DisplayPricingBatch{}, nil
+}
+
+func (staticResellerPricer) ResolveDisplayPrices(_ reseller.TenantContext, product *productdomain.Product, _ *reseller.DisplayPricingBatch) (*reseller.DisplayPriceResult, error) {
+	prices := map[uint]money.Amount{}
+	for _, sku := range product.SKUs {
+		prices[sku.ID] = money.FromDecimal(sku.PriceAmount.Decimal.Add(decimal.NewFromInt(10)))
+	}
+	return &reseller.DisplayPriceResult{
+		Visible:      true,
+		ProductID:    product.ID,
+		DisplayPrice: money.FromDecimal(product.PriceAmount.Decimal.Add(decimal.NewFromInt(10))),
+		SKUPrices:    prices,
+		HiddenSKUIDs: map[uint]bool{},
+	}, nil
+}
+
+func TestPublicProductHTTPRegionDiscountsMainAndResellerTenant(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	prod := productdomain.Product{
+		ID:          10,
+		Slug:        "gemini-region-public",
+		PriceAmount: money.FromDecimal(decimal.RequireFromString("150.00")),
+		RegionDiscountsJSON: jsonmap.JSON{
+			"mode":               "optional",
+			"default_region":     "CL",
+			"allow_coupon_stack": false,
+			"options": []interface{}{
+				map[string]interface{}{
+					"region_code":     "CL",
+					"label":           map[string]interface{}{"zh-CN": "智利区", "en-US": "Chile"},
+					"discount_type":   "fixed",
+					"discount_amount": "50.00",
+					"enabled":         true,
+					"sort_order":      1,
+				},
+				map[string]interface{}{
+					"region_code":     "PH",
+					"label":           map[string]interface{}{"zh-CN": "菲区", "en-US": "Philippines"},
+					"discount_type":   "fixed",
+					"discount_amount": "20.00",
+					"enabled":         false,
+					"sort_order":      2,
+				},
+			},
+		},
+		SKUs: []productdomain.ProductSKU{
+			{ID: 101, SKUCode: "DEFAULT", IsActive: true, PriceAmount: money.FromDecimal(decimal.RequireFromString("150.00"))},
+		},
+	}
+
+	handler := producthttp.NewPublicHandler(
+		staticPublicProductQueries{product: prod},
+		staticResellerPricer{},
+		nil,
+		nil,
+		nil,
+		nil,
+		emptyRelatedPostReader{},
+	)
+
+	// Main tenant: only enabled option CL exposed
+	mainRouter := gin.New()
+	producthttp.RegisterPublicRoutes(mainRouter, handler)
+	rec := httptest.NewRecorder()
+	mainRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/products/gemini-region-public", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("main tenant status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var mainEnv struct {
+		Data struct {
+			RegionDiscounts jsonmap.JSON `json:"region_discounts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &mainEnv); err != nil {
+		t.Fatalf("decode main response: %v", err)
+	}
+	if mainEnv.Data.RegionDiscounts == nil {
+		t.Fatalf("main tenant expected non-null region_discounts, body=%s", rec.Body.String())
+	}
+	pubOpts := mainEnv.Data.RegionDiscounts["options"].([]interface{})
+	if len(pubOpts) != 1 || pubOpts[0].(map[string]interface{})["region_code"] != "CL" {
+		t.Fatalf("main tenant expected only enabled CL option, got %#v", pubOpts)
+	}
+
+	// Reseller tenant: region_discounts must be hidden (JSON null)
+	resellerRouter := gin.New()
+	resellerRouter.Use(func(c *gin.Context) {
+		ctx := reseller.WithTenantContext(c.Request.Context(), reseller.ResellerTenantContext("partner.example.com", 88, 100, "partner.example.com"))
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	})
+	producthttp.RegisterPublicRoutes(resellerRouter, handler)
+	rec = httptest.NewRecorder()
+	resellerRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/products/gemini-region-public", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reseller tenant status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resellerRaw struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resellerRaw); err != nil {
+		t.Fatalf("decode reseller response: %v", err)
+	}
+	if string(resellerRaw.Data["region_discounts"]) != "null" {
+		t.Fatalf("reseller tenant must hide region_discounts as null, got %s", string(resellerRaw.Data["region_discounts"]))
 	}
 }

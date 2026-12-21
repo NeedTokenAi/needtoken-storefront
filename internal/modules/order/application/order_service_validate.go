@@ -60,6 +60,8 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 	memberDiscountAmount := decimal.Zero
 	promotionDiscountAmount := decimal.Zero
 	wholesaleDiscountAmount := decimal.Zero
+	regionDiscountAmount := decimal.Zero
+	hasNonStackableRegionDiscount := false
 	currency := resolveSiteCurrency(s.settingService)
 	now := time.Now()
 	var promotionIDValue uint
@@ -222,6 +224,56 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 			return nil, ErrProductPriceInvalid
 		}
 
+		// 6. 商品级地区优惠直减（仅主站生效；前端仅传 region_code，由服务端按商品配置权威重算）
+		itemRegionCode := ""
+		itemRegionDiscount := decimal.Zero
+		var matchedRegionOpt *productdomain.RegionDiscountOption
+		if !resellerOrder {
+			requestedRegion := productdomain.NormalizeRegionCode(item.RegionCode)
+			regionCfg, regionParseErr := productdomain.ParseRegionDiscounts(product.RegionDiscountsJSON)
+			hasEnabledRegions := regionParseErr == nil && regionCfg != nil && regionCfg.HasEnabledOptions()
+			if !hasEnabledRegions {
+				if requestedRegion != "" {
+					return nil, ErrRegionDiscountInvalid
+				}
+			} else if requestedRegion == "" {
+				if regionCfg.Mode == productdomain.RegionDiscountModeRequired {
+					return nil, ErrRegionDiscountRequired
+				}
+			} else {
+				opt, ok := regionCfg.FindEnabledOption(requestedRegion)
+				if !ok {
+					return nil, ErrRegionDiscountInvalid
+				}
+				itemRegionCode = opt.RegionCode
+				matchedRegionOpt = opt
+				if opt.RegionCode != productdomain.RegionCodeGlobal &&
+					opt.DiscountType == productdomain.RegionDiscountTypeFixed &&
+					opt.DiscountAmount.GreaterThan(decimal.Zero) {
+					maxUnitDiscount := unitPriceAmount.Sub(decimal.RequireFromString("0.01")).Round(2)
+					if maxUnitDiscount.LessThan(decimal.Zero) {
+						maxUnitDiscount = decimal.Zero
+					}
+					effectiveUnitDiscount := opt.DiscountAmount.Round(2)
+					if effectiveUnitDiscount.GreaterThan(maxUnitDiscount) {
+						effectiveUnitDiscount = maxUnitDiscount
+					}
+					if effectiveUnitDiscount.GreaterThan(decimal.Zero) {
+						unitPriceAmount = unitPriceAmount.Sub(effectiveUnitDiscount).Round(2)
+						itemRegionDiscount = effectiveUnitDiscount.Mul(decimal.NewFromInt(int64(item.Quantity))).Round(2)
+					}
+				}
+				if itemRegionDiscount.GreaterThan(decimal.Zero) && !regionCfg.AllowCouponStack {
+					hasNonStackableRegionDiscount = true
+				}
+			}
+		}
+		regionDiscountAmount = regionDiscountAmount.Add(itemRegionDiscount).Round(2)
+
+		if unitPriceAmount.LessThanOrEqual(decimal.Zero) || productCurrency == "" {
+			return nil, ErrProductPriceInvalid
+		}
+
 		baseTotal := basePrice.Mul(decimal.NewFromInt(int64(item.Quantity))).Round(2)
 		total := unitPriceAmount.Mul(decimal.NewFromInt(int64(item.Quantity))).Round(2)
 		originalAmount = originalAmount.Add(baseTotal).Round(2)
@@ -361,6 +413,8 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 			CouponDiscount:               money.FromDecimal(decimal.Zero),
 			PromotionDiscount:            money.FromDecimal(promotionDiscount),
 			WholesaleDiscount:            money.FromDecimal(wholesaleDiscount),
+			RegionCode:                   itemRegionCode,
+			RegionDiscount:               money.FromDecimal(itemRegionDiscount),
 			PromotionID:                  promotionID,
 			FulfillmentType:              fulfillmentType,
 			ManualFormSchemaSnapshotJSON: manualSchemaSnapshot,
@@ -371,6 +425,9 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 		}
 		if manualFormSubmittedAt != "" {
 			orderItem.SKUSnapshotJSON[manualform.SKUSnapshotSubmittedAtKey] = manualFormSubmittedAt
+		}
+		if matchedRegionOpt != nil {
+			orderItem.SKUSnapshotJSON["region_discount"] = productdomain.BuildRegionDiscountSnapshot(*matchedRegionOpt, itemRegionDiscount)
 		}
 		if requiresOnlinePayment {
 			orderItem.SKUSnapshotJSON["requires_online_payment"] = true
@@ -392,6 +449,7 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 			MemberDiscount:    itemMemberDiscount,
 			PromotionDiscount: promotionDiscount,
 			WholesaleDiscount: wholesaleDiscount,
+			RegionDiscount:    itemRegionDiscount,
 			Currency:          productCurrency,
 		})
 	}
@@ -408,6 +466,9 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 	var appliedCoupon *coupondomain.Coupon
 	couponCode := strings.TrimSpace(input.CouponCode)
 	if !resellerOrder && couponCode != "" {
+		if hasNonStackableRegionDiscount {
+			return nil, ErrRegionDiscountCouponNotStackable
+		}
 		couponService := couponapp.NewService(s.couponRepo, s.couponUsageRepo)
 		couponItems := make([]couponcontract.EligibilityItem, 0, len(orderItems))
 		for _, item := range orderItems {
@@ -451,6 +512,7 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 		plan.Item.CouponDiscount = money.FromDecimal(plan.CouponDiscount)
 		plan.Item.PromotionDiscount = money.FromDecimal(plan.PromotionDiscount)
 		plan.Item.WholesaleDiscount = money.FromDecimal(plan.WholesaleDiscount)
+		plan.Item.RegionDiscount = money.FromDecimal(plan.RegionDiscount)
 		plan.Item.TotalPrice = money.FromDecimal(plan.TotalAmount)
 		planTotal := plan.TotalAmount.Sub(plan.CouponDiscount).Round(2)
 		if planTotal.LessThan(decimal.Zero) {
@@ -469,6 +531,7 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 		MemberDiscountAmount:    memberDiscountAmount,
 		PromotionDiscountAmount: promotionDiscountAmount,
 		WholesaleDiscountAmount: wholesaleDiscountAmount,
+		RegionDiscountAmount:    regionDiscountAmount,
 		DiscountAmount:          discountAmount,
 		TotalAmount:             totalAmount,
 		Currency:                currency,
@@ -551,16 +614,18 @@ func mergeCreateOrderItems(items []CreateOrderItem) ([]CreateOrderItem, error) {
 		if item.ProductID == 0 || item.Quantity <= 0 {
 			return nil, ErrInvalidOrderItem
 		}
-		key := orderdomain.ItemKey(item.ProductID, item.SKUID)
+		regionCode := productdomain.NormalizeRegionCode(item.RegionCode)
+		key := fmt.Sprintf("%s:%s", orderdomain.ItemKey(item.ProductID, item.SKUID), regionCode)
 		if idx, ok := indexMap[key]; ok {
 			merged[idx].Quantity += item.Quantity
 			continue
 		}
 		indexMap[key] = len(merged)
 		merged = append(merged, CreateOrderItem{
-			ProductID: item.ProductID,
-			SKUID:     item.SKUID,
-			Quantity:  item.Quantity,
+			ProductID:  item.ProductID,
+			SKUID:      item.SKUID,
+			Quantity:   item.Quantity,
+			RegionCode: regionCode,
 		})
 	}
 	return merged, nil

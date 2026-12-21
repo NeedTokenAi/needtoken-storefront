@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -9,9 +10,12 @@ import (
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/shopspring/decimal"
 )
 
 const PayloadPreviewMaxLines = 100
+
+var procurementRegionCodePattern = regexp.MustCompile(`^[A-Z]{2}$`)
 
 // Order 是采购上下文的聚合根。
 type Order struct {
@@ -88,9 +92,39 @@ type LocalOrderItem struct {
 	CostPrice                    money.Amount `json:"cost_price"`
 	Quantity                     int          `json:"quantity"`
 	TotalPrice                   money.Amount `json:"total_price"`
+	RegionCode                   string       `json:"region_code,omitempty"`
+	RegionDiscount               money.Amount `json:"region_discount_amount"`
 	FulfillmentType              string       `json:"fulfillment_type"`
 	ManualFormSchemaSnapshotJSON jsonmap.JSON `json:"manual_form_schema_snapshot"`
 	ManualFormSubmissionJSON     jsonmap.JSON `json:"manual_form_submission"`
+}
+
+// FrozenRegionProcurement 从不可变的订单项快照读取目标结算地区与是否应用了地区优惠。
+// 严禁读取买家可控的 ManualFormSubmissionJSON；region_code 为 GLOBAL 或空时返回 ""。
+func FrozenRegionProcurement(snapshot jsonmap.JSON, itemRegionDiscount money.Amount) (preferredBillingRegion string, regionDiscountApplied bool) {
+	if len(snapshot) > 0 {
+		if rawRegion, ok := snapshot["region_discount"]; ok && rawRegion != nil {
+			var regionMap map[string]interface{}
+			switch typed := rawRegion.(type) {
+			case map[string]interface{}:
+				regionMap = typed
+			case jsonmap.JSON:
+				regionMap = map[string]interface{}(typed)
+			}
+			if regionMap != nil {
+				if rawCode, ok := regionMap["region_code"].(string); ok {
+					code := strings.ToUpper(strings.TrimSpace(rawCode))
+					if code != "" && code != "GLOBAL" && procurementRegionCodePattern.MatchString(code) {
+						preferredBillingRegion = code
+					}
+				}
+			}
+		}
+	}
+	if preferredBillingRegion != "" && itemRegionDiscount.Decimal.GreaterThan(decimal.Zero) {
+		regionDiscountApplied = true
+	}
+	return preferredBillingRegion, regionDiscountApplied
 }
 
 // Exact signed entitlement JSON is stored as a string because the historical

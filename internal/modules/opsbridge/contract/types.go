@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -126,49 +127,53 @@ type OrderItemSummary struct {
 	Quantity             int               `json:"quantity"`
 	UnitPrice            string            `json:"unit_price,omitempty"`
 	TotalPrice           string            `json:"total_price,omitempty"`
+	RegionCode           string            `json:"region_code,omitempty"`
+	RegionDiscountAmount string            `json:"region_discount_amount,omitempty"`
+	RegionLabel          map[string]string `json:"region_label,omitempty"`
 	Tags                 []string          `json:"tags,omitempty"`
 	ManualFormStatus     string            `json:"manual_form_status,omitempty"`
 	ManualFormSchema     jsonmap.JSON      `json:"manual_form_schema,omitempty"`
 	ManualFormSubmission jsonmap.JSON      `json:"manual_form_submission,omitempty"`
 }
 type Order struct {
-	Reservations       []Reservation      `json:"reservations"`
-	Children           []Order            `json:"children"`
-	Procurements       []Procurement      `json:"procurements"`
-	Items              []OrderItemSummary `json:"items"`
-	ID                 uint               `json:"id"`
-	OrderNo            string             `json:"order_no"`
-	ParentID           *uint              `json:"parent_id,omitempty"`
-	UserID             uint               `json:"user_id,omitempty"`
-	BuyerType          string             `json:"buyer_type,omitempty"`
-	BuyerEmail         string             `json:"buyer_email,omitempty"`
-	BuyerName          string             `json:"buyer_name,omitempty"`
-	MerchantCustomerID string             `json:"merchant_customer_id,omitempty"`
-	SourceDomain       string             `json:"source_domain,omitempty"`
-	ClientIP           string             `json:"client_ip,omitempty"`
-	UserAgent          string             `json:"user_agent,omitempty"`
-	ClientFingerprint  string             `json:"client_fingerprint,omitempty"`
-	Status             string             `json:"status"`
-	ManualFormStatus   string             `json:"manual_form_status,omitempty"`
-	Currency           string             `json:"currency"`
-	OriginalAmount     string             `json:"original_amount,omitempty"`
-	DiscountAmount     string             `json:"discount_amount,omitempty"`
-	CouponID           *uint              `json:"coupon_id,omitempty"`
-	TotalAmount        string             `json:"total_amount"`
-	WalletPaidAmount   string             `json:"wallet_paid_amount,omitempty"`
-	OnlinePaidAmount   string             `json:"online_paid_amount,omitempty"`
-	RefundedAmount     string             `json:"refunded_amount"`
-	PaymentStatus      string             `json:"payment_status"`
-	FulfillmentStatus  string             `json:"fulfillment_status"`
-	EntitlementStatus  string             `json:"entitlement_status"`
-	HasException       bool               `json:"has_exception"`
-	ExceptionReasons   []string           `json:"exception_reasons,omitempty"`
-	Payments           []Payment          `json:"payments"`
-	Refunds            []Refund           `json:"refunds"`
-	Procurement        *Procurement       `json:"procurement,omitempty"`
-	PaidAt             *time.Time         `json:"paid_at,omitempty"`
-	CreatedAt          time.Time          `json:"created_at"`
-	UpdatedAt          time.Time          `json:"updated_at"`
+	Reservations         []Reservation      `json:"reservations"`
+	Children             []Order            `json:"children"`
+	Procurements         []Procurement      `json:"procurements"`
+	Items                []OrderItemSummary `json:"items"`
+	ID                   uint               `json:"id"`
+	OrderNo              string             `json:"order_no"`
+	ParentID             *uint              `json:"parent_id,omitempty"`
+	UserID               uint               `json:"user_id,omitempty"`
+	BuyerType            string             `json:"buyer_type,omitempty"`
+	BuyerEmail           string             `json:"buyer_email,omitempty"`
+	BuyerName            string             `json:"buyer_name,omitempty"`
+	MerchantCustomerID   string             `json:"merchant_customer_id,omitempty"`
+	SourceDomain         string             `json:"source_domain,omitempty"`
+	ClientIP             string             `json:"client_ip,omitempty"`
+	UserAgent            string             `json:"user_agent,omitempty"`
+	ClientFingerprint    string             `json:"client_fingerprint,omitempty"`
+	Status               string             `json:"status"`
+	ManualFormStatus     string             `json:"manual_form_status,omitempty"`
+	Currency             string             `json:"currency"`
+	OriginalAmount       string             `json:"original_amount,omitempty"`
+	DiscountAmount       string             `json:"discount_amount,omitempty"`
+	RegionDiscountAmount string             `json:"region_discount_amount,omitempty"`
+	CouponID             *uint              `json:"coupon_id,omitempty"`
+	TotalAmount          string             `json:"total_amount"`
+	WalletPaidAmount     string             `json:"wallet_paid_amount,omitempty"`
+	OnlinePaidAmount     string             `json:"online_paid_amount,omitempty"`
+	RefundedAmount       string             `json:"refunded_amount"`
+	PaymentStatus        string             `json:"payment_status"`
+	FulfillmentStatus    string             `json:"fulfillment_status"`
+	EntitlementStatus    string             `json:"entitlement_status"`
+	HasException         bool               `json:"has_exception"`
+	ExceptionReasons     []string           `json:"exception_reasons,omitempty"`
+	Payments             []Payment          `json:"payments"`
+	Refunds              []Refund           `json:"refunds"`
+	Procurement          *Procurement       `json:"procurement,omitempty"`
+	PaidAt               *time.Time         `json:"paid_at,omitempty"`
+	CreatedAt            time.Time          `json:"created_at"`
+	UpdatedAt            time.Time          `json:"updated_at"`
 }
 type OrdersFilter struct {
 	Page             int
@@ -363,6 +368,7 @@ type Product struct {
 	Description             map[string]string `json:"description,omitempty"`
 	PriceAmount             string            `json:"price_amount"`
 	CostPriceAmount         string            `json:"cost_price_amount"`
+	RegionDiscounts         jsonmap.JSON      `json:"region_discounts"`
 	PurchaseType            string            `json:"purchase_type"`
 	FulfillmentType         string            `json:"fulfillment_type"`
 	ManualStockTotal        int               `json:"manual_stock_total"`
@@ -476,6 +482,7 @@ type CreateProductInput struct {
 	Description      map[string]string `json:"description,omitempty"`
 	PriceAmount      string            `json:"price_amount"`
 	CostPriceAmount  string            `json:"cost_price_amount,omitempty"`
+	RegionDiscounts  json.RawMessage   `json:"region_discounts,omitempty"`
 	PurchaseType     string            `json:"purchase_type,omitempty"`
 	FulfillmentType  string            `json:"fulfillment_type,omitempty"`
 	ManualStockTotal *int              `json:"manual_stock_total,omitempty"`
@@ -491,6 +498,7 @@ type UpdateProductInput struct {
 	Description      map[string]string `json:"description,omitempty"`
 	PriceAmount      *string           `json:"price_amount,omitempty"`
 	CostPriceAmount  *string           `json:"cost_price_amount,omitempty"`
+	RegionDiscounts  json.RawMessage   `json:"region_discounts,omitempty"`
 	PurchaseType     *string           `json:"purchase_type,omitempty"`
 	FulfillmentType  *string           `json:"fulfillment_type,omitempty"`
 	ManualStockTotal *int              `json:"manual_stock_total,omitempty"`

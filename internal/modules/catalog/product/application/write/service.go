@@ -5,6 +5,7 @@ import (
 
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 
 	"github.com/shopspring/decimal"
@@ -97,7 +98,10 @@ type CreateProductInput struct {
 	PriceAmount          decimal.Decimal
 	CostPriceAmount      decimal.Decimal
 	// WholesalePrices 为可选字段：nil 表示更新时保留，非 nil 表示整体覆盖。
-	WholesalePrices       *[]productdomain.WholesalePriceInput
+	WholesalePrices *[]productdomain.WholesalePriceInput
+	// RegionDiscounts 为商品级地区优惠配置：配合 RegionDiscountsSet 区分未携带保留与显式清空/覆盖。
+	RegionDiscounts       jsonmap.JSON
+	RegionDiscountsSet    bool
 	Images                []string
 	Tags                  []string
 	PurchaseType          string

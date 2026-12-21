@@ -31,7 +31,10 @@ is_high_risk_path() {
       internal/modules/procurement/application/* | internal/modules/procurement/contract/* | \
       internal/modules/procurement/domain/* | internal/modules/procurement/infrastructure/orderreader/reader.go | \
       internal/modules/procurement/infrastructure/paymentguard/* | internal/modules/procurement/infrastructure/queueadapter/enqueuer.go | \
+      internal/modules/procurement/infrastructure/upstreamgateway/gateway.go | \
       internal/modules/catalog/product/manualform/* | \
+      internal/modules/catalog/product/domain/pricing.go | \
+      internal/modules/catalog/product/domain/product.go | \
       internal/modules/notification/infrastructure/asyncqueue/dispatch.go | \
       frontend/user/src/composables/usePayment.ts | \
       frontend/user/src/i18n/locales/en-US.json | \

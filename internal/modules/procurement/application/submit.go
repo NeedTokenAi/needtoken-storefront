@@ -170,6 +170,8 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 	if len(item.ManualFormSubmissionJSON) > 0 {
 		req.ManualFormData = item.ManualFormSubmissionJSON
 	}
+	// 从不可变下单快照读取冻结的目标区与地区优惠标识，防止买家借人工表单篡改目标区。
+	req.PreferredBillingRegion, req.RegionDiscountApplied = procurementdomain.FrozenRegionProcurement(item.SKUSnapshot, item.RegionDiscount)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

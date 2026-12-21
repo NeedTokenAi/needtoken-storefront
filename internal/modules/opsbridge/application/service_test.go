@@ -137,6 +137,12 @@ type fakeProdRepo struct {
 func (f *fakeProdRepo) List(productcontract.ListFilter) ([]productdomain.Product, int64, error) {
 	return []productdomain.Product{*f.prod}, 1, nil
 }
+func (f *fakeProdRepo) ListByIDs([]uint) ([]productdomain.Product, error) {
+	if f.prod != nil {
+		return []productdomain.Product{*f.prod}, nil
+	}
+	return nil, nil
+}
 func (f *fakeProdRepo) GetAdminByID(string) (*productdomain.Product, error) { return f.prod, nil }
 func (f *fakeProdRepo) CountBySlug(slug string, _ *string) (int64, error) {
 	if f.prod != nil && f.prod.Slug == slug {
@@ -1130,5 +1136,137 @@ func TestOpsBridgeProductsExposeMappingsAndCardSecretStock(t *testing.T) {
 	secretBatch.err = errors.New("card secret db down")
 	if _, err := svc.Products(1, 20, "", ""); err == nil {
 		t.Fatal("Products must propagate card secret stock errors")
+	}
+}
+
+type regionOrdersStub struct{ ordercontract.Store }
+
+func (regionOrdersStub) ListAdmin(ordercontract.ListFilter) ([]orderdomain.Order, int64, error) {
+	return []orderdomain.Order{{
+		ID:                   501,
+		UserID:               7,
+		OrderNo:              "DJ-REGION-OPS-001",
+		Status:               constants.OrderStatusPaid,
+		Currency:             "CNY",
+		OriginalAmount:       money.FromDecimal(decimal.RequireFromString("150.00")),
+		RegionDiscountAmount: money.FromDecimal(decimal.RequireFromString("50.00")),
+		TotalAmount:          money.FromDecimal(decimal.RequireFromString("100.00")),
+		Items: []orderdomain.OrderItem{{
+			ID:              601,
+			OrderID:         501,
+			ProductID:       10,
+			SKUID:           100,
+			TitleJSON:       jsonmap.JSON{"zh-CN": "Gemini Pro 代充"},
+			Quantity:        1,
+			UnitPrice:       money.FromDecimal(decimal.RequireFromString("100.00")),
+			TotalPrice:      money.FromDecimal(decimal.RequireFromString("100.00")),
+			RegionCode:      "CL",
+			RegionDiscount:  money.FromDecimal(decimal.RequireFromString("50.00")),
+			FulfillmentType: constants.FulfillmentTypeUpstream,
+			SKUSnapshotJSON: jsonmap.JSON{
+				"sku_code": "GEMINI-PRO",
+				"region_discount": jsonmap.JSON{
+					"region_code":     "CL",
+					"label":           map[string]interface{}{"zh-CN": "智利区", "zh-TW": "智利區", "en-US": "Chile"},
+					"discount_amount": "50.00",
+				},
+			},
+		}},
+	}}, 1, nil
+}
+
+func (regionOrdersStub) ListRefundRecordsByOrderIDs([]uint) ([]orderdomain.OrderRefundRecord, error) {
+	return nil, nil
+}
+
+func TestOpsBridgeProductRegionDiscountsAndOrderExposure(t *testing.T) {
+	cats := &fakeCatRepo{items: map[string]*categorydomain.Category{
+		"1": {ID: 1, Slug: "recharge", NameJSON: jsonmap.JSON{"zh-CN": "代充"}, IsActive: true},
+	}}
+	prods := &fakeProdRepo{}
+	skus := &fakeSKURepo{}
+	svc := application.NewWithCatalog(regionOrdersStub{}, payments{}, procurements{}, cats, prods, skus, nil)
+
+	// 1. CreateProduct with region_discounts (allow_coupon_stack omitted -> false)
+	created, err := svc.CreateProduct(opscontract.CreateProductInput{
+		CategoryID:      1,
+		Slug:            "gemini-ops-region",
+		Title:           map[string]string{"zh-CN": "Gemini 代充"},
+		PriceAmount:     "150.00",
+		FulfillmentType: constants.FulfillmentTypeManual,
+		RegionDiscounts: json.RawMessage(`{
+			"mode": "optional",
+			"options": [
+				{"region_code": "cl", "label": {"zh-CN": "智利区", "en-US": "Chile"}, "discount_type": "fixed", "discount_amount": "50.00", "enabled": true, "sort_order": 1}
+			]
+		}`),
+	})
+	if err != nil {
+		t.Fatalf("CreateProduct with region_discounts failed: %v", err)
+	}
+	if created.RegionDiscounts == nil || created.RegionDiscounts["allow_coupon_stack"] != false {
+		t.Fatalf("expected normalized region_discounts with allow_coupon_stack=false, got %#v", created.RegionDiscounts)
+	}
+
+	// 2. Reject invalid region_discounts (>= price_amount)
+	_, err = svc.CreateProduct(opscontract.CreateProductInput{
+		CategoryID:      1,
+		Slug:            "gemini-ops-region-bad",
+		Title:           map[string]string{"zh-CN": "Gemini 代充"},
+		PriceAmount:     "50.00",
+		FulfillmentType: constants.FulfillmentTypeManual,
+		RegionDiscounts: json.RawMessage(`{
+			"options": [{"region_code": "CL", "label": {"zh-CN": "智利区"}, "discount_type": "fixed", "discount_amount": "50.00"}]
+		}`),
+	})
+	var invalidErr *opscontract.InvalidInputError
+	if !errors.As(err, &invalidErr) || invalidErr.Code != "region_discounts_invalid" {
+		t.Fatalf("expected InvalidInputError(region_discounts_invalid), got %v", err)
+	}
+
+	// 3. UpdateProduct: update region_discounts and clear with null
+	prods.prod = prods.created[0]
+	skus.sku = skus.created[0]
+	updated, err := svc.UpdateProduct(strconv.FormatUint(uint64(prods.prod.ID), 10), opscontract.UpdateProductInput{
+		RegionDiscounts: json.RawMessage(`{
+			"mode": "required",
+			"default_region": "PH",
+			"allow_coupon_stack": true,
+			"options": [
+				{"region_code": "PH", "label": {"zh-CN": "菲区", "en-US": "Philippines"}, "discount_type": "fixed", "discount_amount": "20.00", "enabled": true, "sort_order": 1}
+			]
+		}`),
+	})
+	if err != nil {
+		t.Fatalf("UpdateProduct region_discounts failed: %v", err)
+	}
+	if updated.RegionDiscounts["mode"] != "required" || updated.RegionDiscounts["allow_coupon_stack"] != true {
+		t.Fatalf("unexpected updated region_discounts: %#v", updated.RegionDiscounts)
+	}
+
+	cleared, err := svc.UpdateProduct(strconv.FormatUint(uint64(prods.prod.ID), 10), opscontract.UpdateProductInput{
+		RegionDiscounts: json.RawMessage(`null`),
+	})
+	if err != nil {
+		t.Fatalf("UpdateProduct clear region_discounts failed: %v", err)
+	}
+	if cleared.RegionDiscounts != nil {
+		t.Fatalf("expected nil region_discounts after clearing, got %#v", cleared.RegionDiscounts)
+	}
+
+	// 4. Orders exposure: region_discount_amount, region_code, region_label
+	ordersRes, err := svc.Orders(1, 20)
+	if err != nil {
+		t.Fatalf("Orders failed: %v", err)
+	}
+	if len(ordersRes.Orders) != 1 {
+		t.Fatalf("expected 1 order, got %d", len(ordersRes.Orders))
+	}
+	ord := ordersRes.Orders[0]
+	if ord.RegionDiscountAmount != "50.00" {
+		t.Fatalf("order region_discount_amount want 50.00 got %q", ord.RegionDiscountAmount)
+	}
+	if len(ord.Items) != 1 || ord.Items[0].RegionCode != "CL" || ord.Items[0].RegionDiscountAmount != "50.00" || ord.Items[0].RegionLabel["zh-CN"] != "智利区" || ord.Items[0].RegionLabel["en-US"] != "Chile" {
+		t.Fatalf("order item region fields mismatch: %+v", ord.Items)
 	}
 }

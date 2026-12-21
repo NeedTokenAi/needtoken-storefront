@@ -653,3 +653,129 @@ func TestUpdateProductAffiliateRateTriState(t *testing.T) {
 		t.Fatalf("expected affiliate rate error message, got %q", errResp.Msg)
 	}
 }
+
+func TestAdminProductHTTPRegionDiscountsCreateUpdateAndValidation(t *testing.T) {
+	h, db := setupAdminProductHandlerTest(t)
+
+	category := categorydomain.Category{
+		Slug:     "region-discounts-cat",
+		NameJSON: jsonmap.JSON{"zh-CN": "代充"},
+		IsActive: true,
+	}
+	if err := db.Create(&category).Error; err != nil {
+		t.Fatalf("create category failed: %v", err)
+	}
+
+	// 1. Create product with valid region_discounts (allow_coupon_stack omitted -> defaults to false)
+	createBody := fmt.Sprintf(`{
+		"category_id": %d,
+		"slug": "gemini-region-admin",
+		"title": {"zh-CN": "Gemini 代充"},
+		"price_amount": 150,
+		"purchase_type": "member",
+		"fulfillment_type": "manual",
+		"manual_stock_total": -1,
+		"region_discounts": {
+			"mode": "optional",
+			"options": [
+				{"region_code": "ph", "label": {"zh-CN": "菲区", "en-US": "Philippines"}, "discount_type": "fixed", "discount_amount": "20.00", "enabled": true, "sort_order": 2},
+				{"region_code": "cl", "label": {"zh-CN": "智利区", "en-US": "Chile"}, "discount_type": "fixed", "discount_amount": "50.00", "enabled": true, "sort_order": 1}
+			]
+		}
+	}`, category.ID)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/products", strings.NewReader(createBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = req
+	h.CreateProduct(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create product expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var createResp struct {
+		StatusCode int `json:"status_code"`
+		Data       struct {
+			ID              uint         `json:"id"`
+			RegionDiscounts jsonmap.JSON `json:"region_discounts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if createResp.StatusCode != 0 || createResp.Data.ID == 0 {
+		t.Fatalf("unexpected create response: %s", w.Body.String())
+	}
+	if createResp.Data.RegionDiscounts["allow_coupon_stack"] != false {
+		t.Fatalf("expected default allow_coupon_stack=false, got %#v", createResp.Data.RegionDiscounts)
+	}
+	opts := createResp.Data.RegionDiscounts["options"].([]interface{})
+	if len(opts) != 2 || opts[0].(map[string]interface{})["region_code"] != "CL" {
+		t.Fatalf("expected sorted CL first, got %#v", opts)
+	}
+
+	// 2. Update omitting region_discounts preserves existing config
+	omitBody := fmt.Sprintf(`{"category_id":%d,"slug":"gemini-region-admin","title":{"zh-CN":"Gemini 代充"},"price_amount":150,"purchase_type":"member","fulfillment_type":"manual","manual_stock_total":-1}`, category.ID)
+	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/admin/products/%d", createResp.Data.ID), strings.NewReader(omitBody))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = req
+	c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", createResp.Data.ID)}}
+	h.UpdateProduct(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update omitting region_discounts failed: %d %s", w.Code, w.Body.String())
+	}
+	reloaded, err := productgormstore.NewProductStore(db).GetByID(fmt.Sprintf("%d", createResp.Data.ID))
+	if err != nil || len(reloaded.RegionDiscountsJSON) == 0 {
+		t.Fatalf("expected region_discounts preserved when omitted, got %#v err=%v", reloaded, err)
+	}
+
+	// 3. Update with discount >= minActiveSKUPrice rejected with 400
+	invalidBody := fmt.Sprintf(`{
+		"category_id": %d,
+		"slug": "gemini-region-admin",
+		"title": {"zh-CN": "Gemini 代充"},
+		"price_amount": 150,
+		"purchase_type": "member",
+		"fulfillment_type": "manual",
+		"manual_stock_total": -1,
+		"region_discounts": {
+			"options": [
+				{"region_code": "CL", "label": {"zh-CN": "智利区"}, "discount_type": "fixed", "discount_amount": "150.00"}
+			]
+		}
+	}`, category.ID)
+	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/admin/products/%d", createResp.Data.ID), strings.NewReader(invalidBody))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = req
+	c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", createResp.Data.ID)}}
+	h.UpdateProduct(c)
+	var errResp struct {
+		StatusCode int `json:"status_code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("decode error resp: %v", err)
+	}
+	if errResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected status_code 400 for invalid discount, got %d body=%s", errResp.StatusCode, w.Body.String())
+	}
+
+	// 4. Update with explicit null clears region_discounts
+	clearBody := fmt.Sprintf(`{"category_id":%d,"slug":"gemini-region-admin","title":{"zh-CN":"Gemini 代充"},"price_amount":150,"purchase_type":"member","fulfillment_type":"manual","manual_stock_total":-1,"region_discounts":null}`, category.ID)
+	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/admin/products/%d", createResp.Data.ID), strings.NewReader(clearBody))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = req
+	c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", createResp.Data.ID)}}
+	h.UpdateProduct(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("clear region_discounts failed: %d %s", w.Code, w.Body.String())
+	}
+	reloaded, err = productgormstore.NewProductStore(db).GetByID(fmt.Sprintf("%d", createResp.Data.ID))
+	if err != nil || len(reloaded.RegionDiscountsJSON) != 0 {
+		t.Fatalf("expected region_discounts cleared, got %#v err=%v", reloaded.RegionDiscountsJSON, err)
+	}
+}
