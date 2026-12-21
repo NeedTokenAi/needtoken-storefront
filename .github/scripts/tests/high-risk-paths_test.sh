@@ -39,6 +39,8 @@ high_risk_cases=(
   "internal/app/container/bootstrap.go"
   "internal/app/container/bootstrap_test.go"
   "internal/modules/payment/infrastructure/gateway/adapters/moincash/adapter.go"
+  "internal/modules/payment/infrastructure/gateway/adapters/moincash/capabilities.go"
+  "internal/modules/payment/application/capabilities/cache.go"
   "internal/modules/opsbridge/application/service.go"
   "internal/modules/opsbridge/contract/types.go"
   "internal/modules/apipublic/transport/http/handler.go"

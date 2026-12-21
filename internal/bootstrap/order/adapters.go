@@ -411,6 +411,7 @@ func (a orderPaymentCreatorAdapter) CreatePayment(input ordertransport.CreatePay
 	result, err := a.payments.CreatePayment(paymentapp.CreatePaymentInput{
 		OrderID:       input.OrderID,
 		ChannelID:     input.ChannelID,
+		PaymentMethod: input.PaymentMethod,
 		UseBalance:    input.UseBalance,
 		ClientIP:      input.ClientIP,
 		Locale:        input.Locale,

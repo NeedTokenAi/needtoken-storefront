@@ -167,6 +167,7 @@ func TestPaymentPresentersExposeEmbeddedFieldsWithoutLeakingSecrets(t *testing.T
 		ProviderPayload: jsonmap.JSON{
 			"moincash_public_token":          publicToken,
 			"moincash_ui_mode":               "embedded",
+			"moincash_selected_method":       "usdt-trc20",
 			"moincash_session_id":            "550e8400-e29b-41d4-a716-446655440000",
 			"_needtoken_payment_environment": "live",
 			"api_key":                        secretAPIKey,
@@ -218,6 +219,9 @@ func TestPaymentPresentersExposeEmbeddedFieldsWithoutLeakingSecrets(t *testing.T
 		if decoded["embed_origin"] != "https://moin.cash" {
 			t.Fatalf("%s embed_origin = %v, want https://moin.cash", label, decoded["embed_origin"])
 		}
+		if decoded["selected_method"] != "usdt-trc20" {
+			t.Fatalf("%s selected_method = %v, want usdt-trc20", label, decoded["selected_method"])
+		}
 		if decoded["pay_url"] != payment.PayURL {
 			t.Fatalf("%s pay_url = %v, want %q", label, decoded["pay_url"], payment.PayURL)
 		}
@@ -242,9 +246,9 @@ func TestPaymentPresentersExposeEmbeddedFieldsWithoutLeakingSecrets(t *testing.T
 		if err := json.Unmarshal(raw, &decoded); err != nil {
 			t.Fatalf("unmarshal %s: %v", label, err)
 		}
-		for _, field := range []string{"client_secret", "checkout_ui_mode", "embed_origin"} {
+		for _, field := range []string{"client_secret", "checkout_ui_mode", "embed_origin", "selected_method"} {
 			if _, exists := decoded[field]; exists {
-				t.Fatalf("%s should omit %q in hosted mode, got %s", label, field, string(raw))
+				t.Fatalf("%s should omit %q in hosted mode without selected method, got %s", label, field, string(raw))
 			}
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	paymentcapabilities "github.com/dujiao-next/internal/modules/payment/application/capabilities"
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
@@ -151,6 +152,9 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *o
 	extra["order_user_key"] = resolveTokenPayOrderUserKey(order)
 	extra["business_order_no"] = strings.TrimSpace(order.OrderNo)
 	extra["channel_id"] = strconv.FormatUint(uint64(channel.ID), 10)
+	if input.PaymentMethod != "" {
+		extra["payment_method"] = input.PaymentMethod
+	}
 	resolvedLocale := strings.TrimSpace(input.Locale)
 	if resolvedLocale == "" && order != nil {
 		resolvedLocale = strings.TrimSpace(order.GuestLocale)
@@ -311,6 +315,7 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *o
 			payment.Amount = money.Amount{Decimal: d}
 		}
 	}
+	paymentcapabilities.ApplyProviderExpiresAt(payment, order, result.ExpiresAt)
 	payment.Status = constants.PaymentStatusPending
 	payment.UpdatedAt = time.Now()
 

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -459,4 +461,192 @@ func TestCancelGatewayPayment_AlreadyPaidAndEnvMismatchAndChannelSwitch(t *testi
 	default:
 		t.Fatal("expected S2S cancel call for superseded moincash session")
 	}
+}
+
+func TestCreatePayment_MoinCashMethodSwitchSupersedesCancelsAndPersistsExpiresAt(t *testing.T) {
+	var createSeq atomic.Int32
+	var lastFilter map[string]any
+	canceledPaths := make(chan string, 8)
+	sessionExpiresAt := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Second)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/cash/v1/merchant/checkout/sessions":
+			seq := createSeq.Add(1)
+			var reqBody map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			if f, ok := reqBody["paymentMethodFilter"].(map[string]any); ok {
+				lastFilter = f
+			} else {
+				lastFilter = nil
+			}
+			sessID := fmt.Sprintf("sess-method-switch-%d", seq)
+			token := fmt.Sprintf("0123456789abcdef0123456789abcd%02d", seq)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":           true,
+				"mode":         "unified",
+				"sessionId":    sessID,
+				"publicToken":  token,
+				"uiMode":       "embedded",
+				"checkoutPath": "/checkout/l/" + token,
+				"session": map[string]any{
+					"id":          sessID,
+					"environment": "sandbox",
+					"status":      "active",
+					"currency":    "USD",
+					"amount":      "22.00",
+					"expiresAt":   sessionExpiresAt.Format(time.RFC3339),
+				},
+			})
+		case r.Method == http.MethodPost && len(r.URL.Path) > len("/cancel") && r.URL.Path[len(r.URL.Path)-len("/cancel"):] == "/cancel":
+			canceledPaths <- r.URL.Path
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":   true,
+				"code": 200,
+				"data": map[string]any{"cancelled": true, "alreadyCancelled": false},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	svc, db := setupPaymentServiceWalletTest(t)
+	channel := &paymentdomain.PaymentChannel{
+		Name:            "MoinCash Unified",
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "unified",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		IsActive:        true,
+		ConfigJSON: jsonmap.JSON{
+			"api_url":             server.URL,
+			"checkout_base_url":   "https://moin.cash",
+			"api_key":             "ck_test_method_switch_key",
+			"webhook_secret":      "whsec_method_switch_secret_1234",
+			"payment_environment": "sandbox",
+			"ui_mode":             "embedded",
+		},
+	}
+	if err := db.Create(channel).Error; err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+
+	orderExpiresAt := time.Now().UTC().Add(30 * time.Minute)
+	order := &orderdomain.Order{
+		OrderNo:          "NT_METHOD_SWITCH_001",
+		Status:           constants.OrderStatusPendingPayment,
+		Currency:         "USD",
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("22.00")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("22.00")),
+		ExpiresAt:        &orderExpiresAt,
+	}
+	if err := db.Create(order).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+
+	// 0. 非法 payment_method 直接返回 ErrPaymentInvalid，不建单
+	if _, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:       order.ID,
+		ChannelID:     channel.ID,
+		PaymentMethod: "../evil",
+		Context:       context.Background(),
+	}); !errors.Is(err, ErrPaymentInvalid) {
+		t.Fatalf("invalid payment_method err = %v, want ErrPaymentInvalid", err)
+	}
+
+	// 1. 首次以 usdt-trc20 建单：落库 session.ExpiresAt（早于 order.ExpiresAt）和 moincash_selected_method
+	first, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:       order.ID,
+		ChannelID:     channel.ID,
+		PaymentMethod: " USDT-TRC20 ",
+		Context:       context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("first CreatePayment failed: %v", err)
+	}
+	if createSeq.Load() != 1 || first.Payment.ProviderRef != "sess-method-switch-1" {
+		t.Fatalf("unexpected first payment: seq=%d ref=%s", createSeq.Load(), first.Payment.ProviderRef)
+	}
+	if first.Payment.ExpiredAt == nil || !first.Payment.ExpiredAt.Equal(sessionExpiresAt) {
+		t.Fatalf("payment.ExpiredAt = %v, want %v (earlier of session and order)", first.Payment.ExpiredAt, sessionExpiresAt)
+	}
+	if got := first.Payment.ProviderPayload[paymentcontract.GatewayPayloadSelectedMethod]; got != "usdt-trc20" {
+		t.Fatalf("moincash_selected_method = %v, want usdt-trc20", got)
+	}
+	if lastFilter == nil || lastFilter["defaultMethod"] != "usdt-trc20" {
+		t.Fatalf("expected single-method filter usdt-trc20, got %+v", lastFilter)
+	}
+
+	// 2. 同单同渠道且相同 payment_method（未过期）：复用原支付单，不重建也不 cancel
+	reused, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:       order.ID,
+		ChannelID:     channel.ID,
+		PaymentMethod: "usdt-trc20",
+		Context:       context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("reuse CreatePayment failed: %v", err)
+	}
+	if createSeq.Load() != 1 || reused.Payment.ID != first.Payment.ID {
+		t.Fatalf("expected reuse of payment %d, got seq=%d id=%d", first.Payment.ID, createSeq.Load(), reused.Payment.ID)
+	}
+
+	// 3. 同单同渠道切换为 usdt-bep20：不复用，创建新会话并异步 S2S cancel 旧会话
+	switched, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:       order.ID,
+		ChannelID:     channel.ID,
+		PaymentMethod: "usdt-bep20",
+		Context:       context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("switched CreatePayment failed: %v", err)
+	}
+	if createSeq.Load() != 2 || switched.Payment.ID == first.Payment.ID || switched.Payment.ProviderRef != "sess-method-switch-2" {
+		t.Fatalf("expected new payment on method switch, got seq=%d id=%d ref=%s", createSeq.Load(), switched.Payment.ID, switched.Payment.ProviderRef)
+	}
+	if got := switched.Payment.ProviderPayload[paymentcontract.GatewayPayloadSelectedMethod]; got != "usdt-bep20" {
+		t.Fatalf("switched moincash_selected_method = %v, want usdt-bep20", got)
+	}
+	if lastFilter == nil || lastFilter["defaultMethod"] != "usdt-bep20" {
+		t.Fatalf("expected single-method filter usdt-bep20, got %+v", lastFilter)
+	}
+
+	svc.WaitGatewayCancelTasks()
+	select {
+	case canceledPath := <-canceledPaths:
+		if canceledPath != "/cash/v1/merchant/checkout/sessions/sess-method-switch-1/cancel" {
+			t.Fatalf("canceledPath = %q, want old trc20 session", canceledPath)
+		}
+	default:
+		t.Fatal("expected S2S cancel call for superseded usdt-trc20 session")
+	}
+
+	var reloadedFirst paymentdomain.Payment
+	if err := db.First(&reloadedFirst, first.Payment.ID).Error; err != nil {
+		t.Fatalf("reload first payment: %v", err)
+	}
+	if reloadedFirst.Status != constants.PaymentStatusExpired || reloadedFirst.SupersededAt == nil {
+		t.Fatalf("old payment should be expired & superseded, got status=%s superseded_at=%v", reloadedFirst.Status, reloadedFirst.SupersededAt)
+	}
+
+	// 4. P0-1 过期拦截：把当前支付单的 expired_at 置为过去时间后，再次用相同 usdt-bep20 发起支付必须新建会话而非复用死会话
+	past := time.Now().Add(-1 * time.Minute)
+	if err := db.Model(&paymentdomain.Payment{}).Where("id = ?", switched.Payment.ID).Update("expired_at", past).Error; err != nil {
+		t.Fatalf("expire switched payment in db: %v", err)
+	}
+	recreated, err := svc.CreatePayment(CreatePaymentInput{
+		OrderID:       order.ID,
+		ChannelID:     channel.ID,
+		PaymentMethod: "usdt-bep20",
+		Context:       context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("recreate after expiry failed: %v", err)
+	}
+	if createSeq.Load() != 3 || recreated.Payment.ID == switched.Payment.ID {
+		t.Fatalf("expired payment must not be reused, got seq=%d id=%d", createSeq.Load(), recreated.Payment.ID)
+	}
+	svc.WaitGatewayCancelTasks()
 }

@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 	moincashadapter "github.com/dujiao-next/internal/modules/payment/infrastructure/gateway/adapters/moincash"
+	walletdomain "github.com/dujiao-next/internal/modules/wallet/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
@@ -485,5 +487,216 @@ func TestMoinCashExchangeRateEndToEndWebhookAndCapture(t *testing.T) {
 	}
 	if reloaded2.Status != constants.OrderStatusPaid || reloaded2.PaidAt == nil {
 		t.Fatalf("order2 not paid after fx capture: status=%s paid_at=%v", reloaded2.Status, reloaded2.PaidAt)
+	}
+}
+
+func TestHandleMoinCashWebhook_ExpiredAndVoidedTransitionsWalletReleaseAndSuccessGuard(t *testing.T) {
+	const (
+		apiKey        = "ck_live_wh_expired_key_123456"
+		webhookSecret = "whsec_wh_expired_secret_123456"
+	)
+	svc, db := setupPaymentServiceWalletTest(t)
+
+	channel := &paymentdomain.PaymentChannel{
+		Name:            "MoinCash Live",
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "unified",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		IsActive:        true,
+		ConfigJSON: jsonmap.JSON{
+			"api_url":             "https://api.moin.cash",
+			"api_key":             apiKey,
+			"webhook_secret":      webhookSecret,
+			"payment_environment": "live",
+		},
+	}
+	if err := db.Create(channel).Error; err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+
+	user := &userdomain.User{Email: "expired-webhook@example.com", PasswordHash: "hash", Status: constants.UserStatusActive}
+	if err := db.Create(user).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	account := &walletdomain.Account{
+		UserID:  user.ID,
+		Balance: money.FromDecimal(decimal.RequireFromString("5.00")),
+	}
+	if err := db.Create(account).Error; err != nil {
+		t.Fatalf("create wallet account: %v", err)
+	}
+
+	// 场景 1：待支付混合订单（钱包已扣 10.00，在线应付 20.00），收到 payment_request.expired：
+	// 支付单置为 expired 并安全释放钱包占款（余额 5.00 -> 15.00，订单保持 pending_payment）。
+	order1 := &orderdomain.Order{
+		OrderNo:          "NT_WH_EXP_001",
+		UserID:           user.ID,
+		Status:           constants.OrderStatusPendingPayment,
+		Currency:         "USD",
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("30.00")),
+		WalletPaidAmount: money.FromDecimal(decimal.RequireFromString("10.00")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("20.00")),
+	}
+	if err := db.Create(order1).Error; err != nil {
+		t.Fatalf("create order1: %v", err)
+	}
+	pay1 := &paymentdomain.Payment{
+		OrderID:         order1.ID,
+		ChannelID:       channel.ID,
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "unified",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		Amount:          money.FromDecimal(decimal.RequireFromString("20.00")),
+		Currency:        "USD",
+		Status:          constants.PaymentStatusPending,
+		ProviderRef:     "sess-exp-wallet-1",
+		GatewayOrderNo:  "DJP_EXP_001",
+		ProviderPayload: jsonmap.JSON{
+			paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+		},
+	}
+	if err := db.Create(pay1).Error; err != nil {
+		t.Fatalf("create pay1: %v", err)
+	}
+
+	nowTS := time.Now().UTC().Unix()
+	expBody := []byte(`{"id":"evt-exp-1","type":"payment_request.expired","createdAt":"2026-12-21T10:00:00Z","dataVersion":1,"data":{"environment":"live","paymentRequestId":"sess-exp-wallet-1","metadata":{"gateway_order_no":"DJP_EXP_001"}}}`)
+	updated1, evType, err := svc.HandleMoinCashWebhook(WebhookCallbackInput{
+		ChannelID: channel.ID,
+		Headers:   map[string]string{"X-Cash-Signature": moincashadapter.SignWebhookHeader(webhookSecret, nowTS, expBody)},
+		Body:      expBody,
+		Context:   context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("HandleMoinCashWebhook(expired) failed: %v", err)
+	}
+	if evType != "payment_request.expired" || updated1 == nil || updated1.Status != constants.PaymentStatusExpired || updated1.ExpiredAt == nil {
+		t.Fatalf("unexpected expired payment: type=%q payment=%+v", evType, updated1)
+	}
+	var refreshedAcc walletdomain.Account
+	if err := db.Where("user_id = ?", user.ID).First(&refreshedAcc).Error; err != nil {
+		t.Fatalf("reload wallet account: %v", err)
+	}
+	if !refreshedAcc.Balance.Decimal.Equal(decimal.RequireFromString("15.00")) {
+		t.Fatalf("wallet balance = %s, want 15.00 after expired release", refreshedAcc.Balance.String())
+	}
+	var refreshedOrder1 orderdomain.Order
+	if err := db.First(&refreshedOrder1, order1.ID).Error; err != nil {
+		t.Fatalf("reload order1: %v", err)
+	}
+	if refreshedOrder1.Status != constants.OrderStatusPendingPayment || !refreshedOrder1.WalletPaidAmount.Decimal.IsZero() {
+		t.Fatalf("order1 after expired release: status=%s wallet_paid=%s", refreshedOrder1.Status, refreshedOrder1.WalletPaidAmount.String())
+	}
+
+	// 场景 2：已支付成功的支付单收到迟到的 payment_request.voided，绝不回退状态！
+	paidAt := time.Now().UTC().Add(-2 * time.Minute)
+	order2 := &orderdomain.Order{
+		OrderNo:          "NT_WH_VOID_SUCCESS_002",
+		UserID:           user.ID,
+		Status:           constants.OrderStatusPaid,
+		Currency:         "USD",
+		TotalAmount:      money.FromDecimal(decimal.RequireFromString("25.00")),
+		OnlinePaidAmount: money.FromDecimal(decimal.RequireFromString("25.00")),
+		PaidAt:           &paidAt,
+	}
+	if err := db.Create(order2).Error; err != nil {
+		t.Fatalf("create order2: %v", err)
+	}
+	pay2 := &paymentdomain.Payment{
+		OrderID:         order2.ID,
+		ChannelID:       channel.ID,
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "unified",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		Amount:          money.FromDecimal(decimal.RequireFromString("25.00")),
+		Currency:        "USD",
+		Status:          constants.PaymentStatusSuccess,
+		PaidAt:          &paidAt,
+		ProviderRef:     "sess-paid-never-revert",
+		GatewayOrderNo:  "DJP_PAID_GUARD_002",
+		ProviderPayload: jsonmap.JSON{
+			paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+		},
+	}
+	if err := db.Create(pay2).Error; err != nil {
+		t.Fatalf("create pay2: %v", err)
+	}
+	voidBody := []byte(`{"id":"evt-void-2","type":"payment_request.voided","createdAt":"2026-12-21T10:05:00Z","dataVersion":1,"data":{"environment":"live","paymentRequestId":"sess-paid-never-revert","metadata":{"gateway_order_no":"DJP_PAID_GUARD_002"}}}`)
+	updated2, _, err := svc.HandleMoinCashWebhook(WebhookCallbackInput{
+		ChannelID: channel.ID,
+		Headers:   map[string]string{"X-Cash-Signature": moincashadapter.SignWebhookHeader(webhookSecret, nowTS, voidBody)},
+		Body:      voidBody,
+		Context:   context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("HandleMoinCashWebhook(voided on success) failed: %v", err)
+	}
+	if updated2 == nil || updated2.Status != constants.PaymentStatusSuccess {
+		t.Fatalf("paid payment must never revert on voided webhook, got status=%v", updated2)
+	}
+	var reloadedPay2 paymentdomain.Payment
+	if err := db.First(&reloadedPay2, pay2.ID).Error; err != nil {
+		t.Fatalf("reload pay2: %v", err)
+	}
+	if reloadedPay2.Status != constants.PaymentStatusSuccess {
+		t.Fatalf("persisted pay2 status = %q, want success", reloadedPay2.Status)
+	}
+
+	// 场景 3：钱包充值单带有未来 session.ExpiredAt 时，过期前收到成功回调必须正常入账
+	futureExp := time.Now().UTC().Add(15 * time.Minute)
+	rechargePay := &paymentdomain.Payment{
+		OrderID:         0,
+		ChannelID:       channel.ID,
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "unified",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		Amount:          money.FromDecimal(decimal.RequireFromString("10.00")),
+		Currency:        "CNY",
+		Status:          constants.PaymentStatusPending,
+		ExpiredAt:       &futureExp,
+		ProviderRef:     "sess-recharge-future-exp",
+		GatewayOrderNo:  "DJP_RECH_EXP_001",
+		ProviderPayload: jsonmap.JSON{
+			paymentcontract.GatewayPayloadPaymentEnvironment: "live",
+		},
+	}
+	if err := db.Create(rechargePay).Error; err != nil {
+		t.Fatalf("create recharge payment: %v", err)
+	}
+	rechargeOrder := &walletdomain.RechargeOrder{
+		RechargeNo:      "WR_FUTURE_EXP_001",
+		UserID:          user.ID,
+		PaymentID:       rechargePay.ID,
+		ChannelID:       channel.ID,
+		ProviderType:    constants.PaymentProviderMoinCash,
+		ChannelType:     "unified",
+		InteractionMode: constants.PaymentInteractionRedirect,
+		Amount:          money.FromDecimal(decimal.RequireFromString("10.00")),
+		PayableAmount:   money.FromDecimal(decimal.RequireFromString("10.00")),
+		Currency:        "CNY",
+		Status:          constants.WalletRechargeStatusPending,
+	}
+	if err := db.Create(rechargeOrder).Error; err != nil {
+		t.Fatalf("create recharge order: %v", err)
+	}
+	rechargePaidBody := []byte(`{"id":"evt-rech-1","type":"acquiring.order.paid","createdAt":"2026-12-21T10:01:00Z","dataVersion":1,"data":{"environment":"live","orderId":"att-rech-1","paymentRequestId":"sess-recharge-future-exp","amount":"10.00","currency":"CNY","metadata":{"gateway_order_no":"DJP_RECH_EXP_001"}}}`)
+	rechUpdated, _, err := svc.HandleMoinCashWebhook(WebhookCallbackInput{
+		ChannelID: channel.ID,
+		Headers:   map[string]string{"X-Cash-Signature": moincashadapter.SignWebhookHeader(webhookSecret, nowTS, rechargePaidBody)},
+		Body:      rechargePaidBody,
+		Context:   context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("HandleMoinCashWebhook(recharge with future expires_at) failed: %v", err)
+	}
+	if rechUpdated.Status != constants.PaymentStatusSuccess || rechUpdated.ExceptionCode != "" {
+		t.Fatalf("recharge payment unexpected: status=%s exception=%s", rechUpdated.Status, rechUpdated.ExceptionCode)
+	}
+	var reloadedAccAfterRech walletdomain.Account
+	if err := db.Where("user_id = ?", user.ID).First(&reloadedAccAfterRech).Error; err != nil {
+		t.Fatalf("reload wallet account after recharge: %v", err)
+	}
+	if !reloadedAccAfterRech.Balance.Decimal.Equal(decimal.RequireFromString("25.00")) {
+		t.Fatalf("wallet balance after recharge = %s, want 25.00", reloadedAccAfterRech.Balance.String())
 	}
 }

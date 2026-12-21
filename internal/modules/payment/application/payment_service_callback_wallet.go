@@ -155,7 +155,8 @@ func (s *PaymentService) applyWalletRechargePaymentUpdate(payment *paymentdomain
 			lockedPayment.ExpiredAt = &now
 		}
 		canCredit := status == constants.PaymentStatusSuccess && (input.manualConfirm ||
-			(recharge.Status == constants.WalletRechargeStatusPending && lockedPayment.ExpiredAt == nil &&
+			(recharge.Status == constants.WalletRechargeStatusPending &&
+				(lockedPayment.ExpiredAt == nil || lockedPayment.ExpiredAt.After(now)) &&
 				(lockedPayment.Status == constants.PaymentStatusPending || lockedPayment.Status == constants.PaymentStatusInitiated)))
 		if canCredit && !strings.EqualFold(strings.TrimSpace(recharge.Currency), currency) {
 			if input.manualConfirm {

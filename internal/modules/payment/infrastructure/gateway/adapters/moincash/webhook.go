@@ -176,14 +176,44 @@ func (a *moinCashAdapter) ParseWebhook(_ context.Context, raw jsonmap.JSON, head
 	expectedEnv := cfg.EffectiveEnvironment()
 	dataEnv := strings.ToLower(strings.TrimSpace(env.Data.Environment))
 
+	// 过期 / 作废事件：严格核对渠道环境隔离后映射为 PaymentStatusExpired，
+	// 以便及时关闭本地 pending/initiated 支付单并安全释放未被取代的钱包占款（已 success 绝不回退）。
+	switch eventType {
+	case "payment_request.expired",
+		"payment_request.voided",
+		"sandbox.payment_request.expired",
+		"sandbox.payment_request.voided":
+		switch expectedEnv {
+		case "live":
+			if strings.HasPrefix(eventType, "sandbox.") || dataEnv == "sandbox" || (dataEnv != "" && dataEnv != "live") {
+				return nil, fmt.Errorf("%w: live channel rejected event %s (env=%q)", paymentcontract.ErrGatewayEnvMismatch, eventType, dataEnv)
+			}
+		case "sandbox":
+			if dataEnv == "live" || (dataEnv != "" && dataEnv != "sandbox") {
+				return nil, fmt.Errorf("%w: sandbox channel rejected event %s (env=%q)", paymentcontract.ErrGatewayEnvMismatch, eventType, dataEnv)
+			}
+		default:
+			return nil, fmt.Errorf("%w: unsupported channel environment %q", paymentcontract.ErrGatewayEnvMismatch, expectedEnv)
+		}
+		providerRef := gatewaycommon.PickFirstNonEmpty(env.Data.PaymentRequestID, env.Data.OrderID)
+		orderNo := metadataString(env.Data.Metadata, "gateway_order_no")
+		if providerRef == "" && orderNo == "" {
+			return nil, fmt.Errorf("%w: webhook %s missing paymentRequestId, orderId and gateway_order_no", paymentcontract.ErrGatewayResponseInvalid, eventType)
+		}
+		return &paymentcontract.GatewayCallbackResult{
+			OrderNo:     orderNo,
+			ProviderRef: providerRef,
+			Status:      constants.PaymentStatusExpired,
+			Payload:     buildWebhookPayload(&env, dataEnv),
+		}, nil
+	}
+
 	// 非入账事件：验签通过后允许忽略并返回 HTTP 200，但若明确存在跨环境 sandbox/live 错配仍需拦截。
 	switch eventType {
 	case "merchant.test",
 		"acquiring.order.refund_updated",
 		"acquiring.order.dispute_updated",
 		"acquiring.order.funds_reorg_compensated",
-		"payment_request.expired",
-		"payment_request.voided",
 		"payment_request.partially_paid",
 		"payment_request.paid":
 		if (expectedEnv == "live" && dataEnv == "sandbox") || (expectedEnv == "sandbox" && dataEnv == "live") {

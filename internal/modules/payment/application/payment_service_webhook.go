@@ -603,7 +603,7 @@ func (s *PaymentService) HandleMoinCashWebhook(input WebhookCallbackInput) (*pay
 		}
 	}
 
-	// 非入账事件（merchant.test / refund_updated / dispute_updated / payment_request.expired 等）验签通过后记日志并返回 200。
+	// 非状态流转事件（merchant.test / refund_updated / dispute_updated 等）验签通过后记日志并返回 200。
 	if parsed == nil || strings.TrimSpace(parsed.Status) == "" {
 		log.Infow("moincash_webhook_event_ignored", "channel_id", matchedChannel.ID, "event_type", eventType)
 		persistLog(paymentdomain.WebhookVerifyStatusIgnored, http.StatusOK, nil)
