@@ -62,6 +62,8 @@ export function useCheckout(options: {
     isGuest: boolean
     guestAuth?: { email: string; order_password: string }
     paymentRoute: string
+    selectedChannelId?: number | null
+    selectedPaymentMethod?: string
   }) => boolean | Promise<boolean>
 } = {}) {
   const router = useRouter()
@@ -98,6 +100,7 @@ export function useCheckout(options: {
 
   // Payment state
   const selectedChannelId = ref<number | null>(null)
+  const selectedPaymentMethod = ref<string>('')
   const useBalance = ref(false)
   const walletLoading = ref(false)
   const walletBalance = ref('0')
@@ -224,9 +227,21 @@ export function useCheckout(options: {
     return ''
   }
 
-  const handleSelectChannel = (channel?: any) => {
+  const handleSelectChannel = (channel?: any, paymentMethod?: string) => {
     if (!channel || isChannelDisabledForAmount(channel)) return
-    selectedChannelId.value = Number(channel.id) || null
+    const nextId = Number(channel.id) || null
+    const channelChanged = nextId !== selectedChannelId.value
+    selectedChannelId.value = nextId
+    if (paymentMethod !== undefined) {
+      selectedPaymentMethod.value = String(paymentMethod || '').trim().toLowerCase()
+    } else if (channelChanged) {
+      selectedPaymentMethod.value = ''
+    }
+  }
+
+  const handleSelectPaymentOption = (channelId: number | null, paymentMethod = '') => {
+    selectedChannelId.value = channelId && Number.isFinite(channelId) && channelId > 0 ? channelId : null
+    selectedPaymentMethod.value = selectedChannelId.value ? String(paymentMethod || '').trim().toLowerCase() : ''
   }
 
   const selectedChannelAmountHint = computed(() => {
@@ -894,9 +909,13 @@ export function useCheckout(options: {
         return
       }
 
+      const normalizedPaymentMethod = requiresOnlineChannel.value
+        ? selectedPaymentMethod.value.trim().toLowerCase()
+        : ''
       const payload = {
         ...buildOrderPayload(),
         channel_id: requiresOnlineChannel.value ? (selectedChannelId.value || undefined) : undefined,
+        ...(normalizedPaymentMethod ? { payment_method: normalizedPaymentMethod } : {}),
         use_balance: showBalanceOption.value && useBalance.value,
       }
 
@@ -960,6 +979,8 @@ export function useCheckout(options: {
           isGuest: !userAuthStore.isAuthenticated,
           guestAuth: submittedGuestAuth,
           paymentRoute,
+          selectedChannelId: selectedChannelId.value,
+          selectedPaymentMethod: normalizedPaymentMethod,
         })
         if (handled) {
           return
@@ -1015,6 +1036,7 @@ export function useCheckout(options: {
         const selected = channels.find((item: any) => Number(item?.id) === Number(selectedChannelId.value))
         if (!selected || isChannelDisabledForAmount(selected)) {
           selectedChannelId.value = null
+          selectedPaymentMethod.value = ''
         }
       }
       if (options.autoSelectFirstChannel && !selectedChannelId.value && !walletOnlyPayment.value && requiresOnlineChannel.value) {
@@ -1254,9 +1276,11 @@ export function useCheckout(options: {
     requiresOnlineChannel,
     paymentChannels,
     selectedChannelId,
+    selectedPaymentMethod,
     isChannelDisabledForAmount,
     channelAmountLimitHint,
     handleSelectChannel,
+    handleSelectPaymentOption,
     formatChannelFeeRate,
     formatChannelFixedFee,
     // submit

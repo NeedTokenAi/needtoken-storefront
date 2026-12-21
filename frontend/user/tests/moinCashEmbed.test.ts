@@ -8,10 +8,12 @@ import {
   buildMoinCashThemePayload,
   buildMoinEmbedUrl,
   buildMoinHostCommand,
+  buildMoinIntentIdempotencyKey,
   buildNeedtokenMoinTheme,
   clampMoinIframeHeight,
   DEFAULT_MOIN_EMBED_ORIGIN,
   isEmbeddedMoinCashPayment,
+  isMoinCashSessionExpired,
   isTrustedMoinOrigin,
   isValidMoinClientSecret,
   MOIN_EMBED_IFRAME_SANDBOX,
@@ -19,7 +21,9 @@ import {
   MOIN_EMBED_MIN_HEIGHT,
   MOIN_EMBED_PROTOCOL,
   normalizeMoinLocale,
+  normalizeMoinPaymentMethod,
   parseMoinEmbedMessage,
+  pretriggerMoinCashIntent,
   resolveEmbeddedCheckoutAmounts,
   resolveMoinEmbedOrigin,
   sanitizeMoinVisualTheme,
@@ -423,42 +427,48 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
   assert.equal(embedVue.includes('isTrustedMoinOrigin'), true)
   assert.equal(embedVue.includes('EMBED_LOAD_TIMEOUT'), true)
 
-  // Offer page keeps GuestAutoPasswordBanner visible, aligns FX payable_amount/currency and verifies via server capture/detail
+  // Offer page keeps GuestAutoPasswordBanner visible with explicit hasSidebarPanel prop (avoiding $slots.banner pitfall)
   assert.equal(offerPane.includes('MoinCashEmbed'), true)
   assert.equal(offerPane.includes('GuestAutoPasswordBanner'), true)
   assert.equal(offerPane.includes('isEmbeddedMoinCashPayment'), true)
   assert.equal(offerPane.includes('resolveEmbeddedCheckoutAmounts'), true)
+  assert.equal(offerPane.includes(':has-sidebar-panel="hasVisibleGuestBanner"'), true)
+  assert.equal(offerPane.includes(':selected-method="embeddedSession.paymentMethod"'), true)
+  assert.equal(offerPane.includes('@session-invalidated="handleEmbeddedSessionInvalidated"'), true)
+  assert.equal(offerPane.includes('visibilitychange'), true)
+  assert.equal(offerPane.includes('pageshow'), true)
   assert.equal(offerPane.includes(':order-amount-display="embeddedSession.orderAmountDisplay"'), true)
   assert.equal(offerPane.includes('capturePayment'), true)
   assert.equal(embedVue.includes('data-moin-embed-origin-amount'), true)
 
-  // v1.1.0 frameless modal shell: 460px width matching checkout-js v1.1.0, transparent nested stage,
-  // restored prominent settlement amount + soft cross-currency origin amount hint in both modal & inline headers
-  assert.equal(embedVue.includes('width: min(460px, calc(100vw - 24px))'), true)
-  assert.equal(embedVue.includes('width: min(620px'), false)
+  // Split 840px guest modal + 480px compact single modal + no autofocus green ring on close button + no redundant large amount header
+  assert.equal(embedVue.includes('width: min(840px, calc(100vw - 32px))'), true)
+  assert.equal(embedVue.includes('width: min(480px, calc(100vw - 32px))'), true)
+  assert.equal(embedVue.includes('grid-template-columns: 300px minmax(0, 1fr)'), true)
+  assert.equal(embedVue.includes('hasSidebarPanel'), true)
+  assert.equal(embedVue.includes('Boolean($slots.banner)'), false)
+  assert.equal(embedVue.includes('autofocus'), false, 'close button must not set autofocus to prevent clipped green focus outline')
+  assert.equal(embedVue.includes('data-moin-embed-amount'), false, 'header must omit redundant large settlement amount (Figure 7)')
+  assert.equal(embedVue.includes('sessionInvalidated'), true)
+  assert.equal(embedVue.includes('pretriggerMoinCashIntent'), true)
   assert.equal(embedVue.includes('frameless: true'), true)
   assert.equal(embedVue.includes('hideHeader: true'), true)
-  const modalHeaderMatch = embedVue.match(/<header class="nt-moin-dialog-head">[\s\S]*?<\/header>/)
-  assert.ok(modalHeaderMatch, 'MoinCashEmbed modal header should exist')
-  assert.equal(modalHeaderMatch[0].includes('data-moin-embed-amount'), true, 'modal header restores prominent settlement amount when iframe hideHeader=1')
-  assert.equal(modalHeaderMatch[0].includes('data-moin-embed-origin-amount'), true, 'modal header keeps cross-currency origin amount hint')
-  assert.equal(modalHeaderMatch[0].includes("t('payment.moincashEmbed.originOrderAmountHint'"), true)
-  const inlineHeaderMatch = embedVue.match(/<div v-if="inlineHeaderVisible" class="nt-moin-inline-bar"[\s\S]*?<\/div>\s*<div v-if="\$slots\.banner"/)
-  assert.ok(inlineHeaderMatch, 'MoinCashEmbed inline header should exist')
-  assert.equal(inlineHeaderMatch[0].includes('data-moin-embed-amount'), true, 'inline header displays prominent settlement amount')
-  assert.equal(inlineHeaderMatch[0].includes('data-moin-embed-origin-amount'), true, 'inline header displays cross-currency origin amount hint')
-  assert.equal(inlineHeaderMatch[0].includes("t('payment.moincashEmbed.originOrderAmountHint'"), true)
   const stageBlockMatch = embedVue.match(/\.nt-moin-stage\s*\{[\s\S]*?\}/)
   assert.ok(stageBlockMatch, 'MoinCashEmbed .nt-moin-stage style block should exist')
   assert.equal(stageBlockMatch[0].includes('background: transparent;'), true)
   assert.equal(stageBlockMatch[0].includes('border-radius: 0;'), true)
 
-  // /pay mounts inline MoinCashEmbed with both settlement amount & cross-currency origin amount and triggers server capture on paid
+  // /pay mounts inline MoinCashEmbed with selected method, session invalidation and visibility wakeup
   assert.equal(paymentView.includes('<MoinCashEmbed'), true)
   assert.equal(paymentView.includes('mode="inline"'), true)
+  assert.equal(paymentView.includes(':selected-method="moinCashSelectedMethod"'), true)
+  assert.equal(paymentView.includes('@session-invalidated="handleMoinCashSessionInvalidated"'), true)
   assert.equal(paymentView.includes(':order-amount-display="moinCashOrderAmountDisplay"'), true)
   assert.equal(usePaymentSrc.includes('moinCashOrderAmountDisplay'), true)
   assert.equal(usePaymentSrc.includes('handleMoinCashEmbeddedPaid'), true)
+  assert.equal(usePaymentSrc.includes('handleMoinCashSessionInvalidated'), true)
+  assert.equal(usePaymentSrc.includes('visibilitychange'), true)
+  assert.equal(usePaymentSrc.includes('pageshow'), true)
   assert.equal(usePaymentSrc.includes('showMoinCashEmbed'), true)
 
   // MoinCash split channels resolve specific icons & descriptions; only unified/moincash/unknown fall back to paymentDesc.moincash
@@ -571,6 +581,11 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
     'retryEmbed',
     'changeMethodCta',
     'reopenCheckout',
+    'recreateCheckout',
+    'redirectingTitle',
+    'redirectingDesc',
+    'wechatAlipayGuideTitle',
+    'wechatAlipayGuideDesc',
     'offerSessionTitle',
     'offerSessionDesc',
     'orderAmountLabel',
@@ -585,6 +600,7 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
     'statusCancelled',
     'fallbackTimeoutTitle',
     'fallbackTimeoutDesc',
+    'fallbackExpiredDesc',
     'fallbackCancelledTitle',
     'fallbackCancelledDesc',
     'fallbackUnavailableTitle',
@@ -630,5 +646,195 @@ test('OfferCheckoutPane, Payment.vue and MoinCashEmbed wire embedded checkout, g
         `${localeFile} missing needtoken.offerPage.paymentDesc.${key}`,
       )
     }
+    const groupsDict = json?.needtoken?.offerPage?.paymentGroups
+    for (const key of ['alipay', 'wechat', 'usdt', 'usdc', 'card', 'paypal', 'balance', 'onlineCheckout']) {
+      assert.equal(
+        typeof groupsDict?.[key] === 'string' && groupsDict[key].trim().length > 0,
+        true,
+        `${localeFile} missing needtoken.offerPage.paymentGroups.${key}`,
+      )
+    }
+    for (const key of ['networkLabel', 'sandboxBadge']) {
+      assert.equal(
+        typeof json?.needtoken?.offerPage?.[key] === 'string' && json.needtoken.offerPage[key].trim().length > 0,
+        true,
+        `${localeFile} missing needtoken.offerPage.${key}`,
+      )
+    }
+    for (const key of ['compactTitle', 'compactCopyAction', 'compactToggle']) {
+      assert.equal(
+        typeof json?.needtoken?.offerPage?.guestCredBanner?.[key] === 'string' && json.needtoken.offerPage.guestCredBanner[key].trim().length > 0,
+        true,
+        `${localeFile} missing needtoken.offerPage.guestCredBanner.${key}`,
+      )
+    }
+  }
+})
+
+test('Path A+ pretriggerMoinCashIntent sends public CORS request without auth/cookies and routes outcomes accurately', async () => {
+  assert.equal(normalizeMoinPaymentMethod(' USDT-TRC20 '), 'usdt-trc20')
+  assert.equal(normalizeMoinPaymentMethod('../bad'), '')
+  assert.equal(
+    buildMoinIntentIdempotencyKey('DJ202612210001', 88, 'usdt-trc20'),
+    'nt_intent_DJ202612210001_88_usdt-trc20',
+  )
+  assert.equal(isMoinCashSessionExpired('2020-01-01T00:00:00Z', Date.parse('2026-12-21T00:00:00Z')), true)
+  assert.equal(isMoinCashSessionExpired('2099-01-01T00:00:00Z', Date.parse('2026-12-21T00:00:00Z')), false)
+
+  // 1. crypto_transfer -> mount_embed (0-click to Figure 5 QR) with strict credentials:'omit' and no Authorization header
+  let capturedUrl = ''
+  let capturedInit: RequestInit | undefined
+  const cryptoResult = await pretriggerMoinCashIntent({
+    embedOrigin: 'https://moin.cash',
+    clientSecret: VALID_TOKEN,
+    method: 'usdt-bep20',
+    orderNo: 'DJ202612210001',
+    paymentId: 91,
+    locale: 'zh-CN',
+    fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = String(url)
+      capturedInit = init
+      return new Response(
+        JSON.stringify({
+          attemptId: 'att_crypto_1',
+          nextAction: { type: 'crypto_transfer', address: '0xabc' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch,
+  })
+  assert.equal(capturedUrl, `https://moin.cash/cash/v1/checkout/headless/${VALID_TOKEN}/intents`)
+  assert.equal(capturedInit?.method, 'POST')
+  assert.equal(capturedInit?.credentials, 'omit')
+  const headers = capturedInit?.headers as Record<string, string>
+  assert.equal(headers['Content-Type'], 'application/json')
+  assert.equal(headers['Idempotency-Key'], 'nt_intent_DJ202612210001_91_usdt-bep20')
+  assert.equal(headers['X-Cash-Locale'], 'zh-CN')
+  assert.equal('Authorization' in headers, false)
+  assert.equal(capturedInit?.body, JSON.stringify({ method: 'usdt-bep20' }))
+  assert.deepEqual(cryptoResult, {
+    kind: 'mount_embed',
+    nextActionType: 'crypto_transfer',
+    attemptId: 'att_crypto_1',
+  })
+
+  // 2. redirect (non-sandbox Stripe) -> direct redirect outcome
+  const redirectResult = await pretriggerMoinCashIntent({
+    embedOrigin: 'https://moin.cash',
+    clientSecret: VALID_TOKEN,
+    method: 'card',
+    orderNo: 'DJ202612210002',
+    paymentId: 92,
+    locale: 'en-US',
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          attemptId: 'att_card_1',
+          nextAction: { type: 'redirect', redirectUrl: 'https://checkout.stripe.com/c/pay/cs_live_1' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch,
+  })
+  assert.deepEqual(redirectResult, {
+    kind: 'redirect',
+    redirectUrl: 'https://checkout.stripe.com/c/pay/cs_live_1',
+    method: 'card',
+    attemptId: 'att_card_1',
+  })
+
+  // 3. sandbox stripe_copy stays embedded instead of external redirect
+  const sandboxStripeResult = await pretriggerMoinCashIntent({
+    embedOrigin: 'https://moin.cash',
+    clientSecret: VALID_TOKEN,
+    method: 'card',
+    orderNo: 'DJ202612210003',
+    paymentId: 93,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          attemptId: 'att_stripe_copy',
+          kind: 'stripe_copy',
+          nextAction: { type: 'redirect', provider: 'stripe_copy', redirectUrl: 'https://moin.cash/mock-stripe' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch,
+  })
+  assert.equal(sandboxStripeResult.kind, 'mount_embed')
+
+  // 4. cash_popup stays embedded
+  const cashPopupResult = await pretriggerMoinCashIntent({
+    embedOrigin: 'https://moin.cash',
+    clientSecret: VALID_TOKEN,
+    method: 'balance',
+    orderNo: 'DJ202612210004',
+    paymentId: 94,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({ nextAction: { type: 'cash_popup', popupUrl: 'https://moin.cash/popup' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch,
+  })
+  assert.equal(cashPopupResult.kind, 'mount_embed')
+  if (cashPopupResult.kind === 'mount_embed') {
+    assert.equal(cashPopupResult.nextActionType, 'cash_popup')
+  }
+
+  // 5. Network failure / 5xx degrades seamlessly to mount_embed without blocking payment
+  const degraded500 = await pretriggerMoinCashIntent({
+    embedOrigin: 'https://moin.cash',
+    clientSecret: VALID_TOKEN,
+    method: 'usdt-trc20',
+    fetchImpl: (async () => new Response('upstream error', { status: 502 })) as typeof fetch,
+  })
+  assert.equal(degraded500.kind, 'mount_embed')
+  if (degraded500.kind === 'mount_embed') {
+    assert.equal(degraded500.degraded, true)
+  }
+
+  const degradedNet = await pretriggerMoinCashIntent({
+    embedOrigin: 'https://moin.cash',
+    clientSecret: VALID_TOKEN,
+    method: 'usdt-trc20',
+    fetchImpl: (async () => {
+      throw new TypeError('Failed to fetch')
+    }) as typeof fetch,
+  })
+  assert.equal(degradedNet.kind, 'mount_embed')
+  if (degradedNet.kind === 'mount_embed') {
+    assert.equal(degradedNet.degraded, true)
+    assert.equal(degradedNet.degradeReason, 'network_error')
+  }
+
+  // 6. Explicit terminal errors emit session_invalidated
+  const expiredResult = await pretriggerMoinCashIntent({
+    embedOrigin: 'https://moin.cash',
+    clientSecret: VALID_TOKEN,
+    method: 'usdt-trc20',
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({ code: 'CASH_PAYMENT_REQUEST_EXPIRED', message: 'Session expired' }),
+        { status: 410, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch,
+  })
+  assert.deepEqual(expiredResult, {
+    kind: 'session_invalidated',
+    reason: 'expired',
+    code: 'CASH_PAYMENT_REQUEST_EXPIRED',
+    message: 'Session expired',
+  })
+
+  const alreadyPaidResult = await pretriggerMoinCashIntent({
+    embedOrigin: 'https://moin.cash',
+    clientSecret: VALID_TOKEN,
+    method: 'usdt-trc20',
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({ code: 'CASH_PAYMENT_REQUEST_ALREADY_PAID', message: 'Already paid' }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch,
+  })
+  assert.equal(alreadyPaidResult.kind, 'session_invalidated')
+  if (alreadyPaidResult.kind === 'session_invalidated') {
+    assert.equal(alreadyPaidResult.reason, 'already_paid')
   }
 })

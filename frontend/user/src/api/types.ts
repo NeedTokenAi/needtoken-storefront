@@ -480,9 +480,22 @@ export interface ResellerWithdrawApplyPayload {
     account: string
 }
 
+export interface PaymentChannelSupportedMethod {
+    method: string
+    category?: string
+    display_name?: string
+    symbol?: string | null
+    network?: string | null
+    min_amount?: string | null
+    max_amount?: string | null
+    currencies?: string[] | null
+    requires_kyc?: boolean
+}
+
 export interface CreatePaymentPayload {
     order_no: string
     channel_id?: number
+    payment_method?: string
     use_balance?: boolean
 }
 
@@ -512,6 +525,7 @@ export interface PaymentCreateResult {
     client_secret?: string
     checkout_ui_mode?: string
     embed_origin?: string
+    selected_method?: string
 }
 
 export interface CreateOrderAndPayOrderSummary {

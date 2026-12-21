@@ -206,10 +206,14 @@
               v-if="!walletOnlyPayment"
               :channels="channels"
               :model-value="selectedChannelId"
+              :payment-method="selectedPaymentMethod"
+              :target-amount-cents="expectedOnlinePayCents"
+              :target-currency="order?.currency"
               :show-balance-option="showBalanceOption"
               :is-channel-disabled-for-amount="isChannelDisabledForAmount"
               :channel-amount-limit-hint="channelAmountLimitHint"
               @update:model-value="selectedChannelId = $event"
+              @update:payment-method="selectedPaymentMethod = $event"
             />
           </template>
         </section>
@@ -262,7 +266,7 @@ import { usePayment } from '../../composables/usePayment'
 const { t } = useI18n()
 
 const {
-  loading, submitting, order, paymentResult, selectedChannelId, copied, walletAddressCopied,
+  loading, submitting, order, paymentResult, selectedChannelId, selectedPaymentMethod, copied, walletAddressCopied,
   openedPayWindow, cachedPayment, guestAuth, guestAuthError, walletLoading, useBalance,
   backLink, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
   selectedChannel, selectedChannelName, cachedChannelName, resultChannelName, interactionLabel,

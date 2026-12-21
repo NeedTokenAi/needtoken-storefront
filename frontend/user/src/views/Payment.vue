@@ -99,12 +99,16 @@
                   :embed-origin="moinCashEmbedOrigin"
                   :pay-url="paymentResult.pay_url"
                   :order-no="order.order_no"
+                  :payment-id="moinCashPaymentId"
+                  :selected-method="moinCashSelectedMethod"
                   :amount-display="payableAmountDisplay"
                   :order-amount-display="moinCashOrderAmountDisplay"
                   :channel-name="resultChannelName"
                   :verifying="moinCashVerifying"
                   :verify-error="paymentAlert?.level === 'error' ? paymentAlert.message : ''"
                   @paid="handleMoinCashEmbeddedPaid"
+                  @session-invalidated="handleMoinCashSessionInvalidated"
+                  @external-redirect="handleMoinCashExternalRedirect"
                   @fallback-hosted="handleOpenPayLink"
                   @change-method="handleChangePaymentMethod"
                 />
@@ -401,11 +405,15 @@
                 v-if="!walletOnlyPayment"
                 :channels="channels"
                 :model-value="selectedChannelId"
+                :payment-method="selectedPaymentMethod"
+                :target-amount-cents="expectedOnlinePayCents"
+                :target-currency="order?.currency"
                 :show-balance-option="showBalanceOption"
                 ink
                 :is-channel-disabled-for-amount="isChannelDisabledForAmount"
                 :channel-amount-limit-hint="channelAmountLimitHint"
                 @update:model-value="selectedChannelId = $event"
+                @update:payment-method="selectedPaymentMethod = $event"
               />
             </template>
           </div>
@@ -546,18 +554,18 @@ import { usePayment } from '../composables/usePayment'
 const { t } = useI18n()
 
 const {
-  loading, submitting, order, paymentResult, selectedChannelId, copied, walletAddressCopied,
+  loading, submitting, order, paymentResult, selectedChannelId, selectedPaymentMethod, copied, walletAddressCopied,
   openedPayWindow, cachedPayment, guestAuth, guestAuthError, walletLoading, useBalance,
   backLink, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
   selectedChannel, selectedChannelName, cachedChannelName, resultChannelName, interactionLabel,
-  paymentResultTitle, paymentGuideTitle, paymentGuideTip, showPayLink, showMoinCashEmbed, moinCashClientSecret, moinCashEmbedOrigin, moinCashVerifying, moinCashOrderAmountDisplay, showTelegramPayHint, payLinkOpenedTip,
+  paymentResultTitle, paymentGuideTitle, paymentGuideTip, showPayLink, showMoinCashEmbed, moinCashClientSecret, moinCashEmbedOrigin, moinCashSelectedMethod, moinCashPaymentId, moinCashVerifying, moinCashOrderAmountDisplay, showTelegramPayHint, payLinkOpenedTip,
   cryptoWalletAddress, cryptoPaymentDetails, hasCryptoPaymentDetails, qrUsingPayLinkFallback, showQRCode, qrImageUrl,
   orderExpired, orderCanceled, paymentAlert, countdownExpired, countdownText, showCountdown, showResultView, pollingActive, orderItems,
   customerFeeApplied, customerFeeAmountDisplay, payableAmountDisplay, walletBalanceDisplay,
   expectedWalletPaidDisplay, expectedOnlinePayDisplay, expectedOnlinePayCents, requiresOnlineChannel,
   paymentWalletPaidDisplay, paymentOnlinePayDisplay, isChannelDisabledForAmount, channelAmountLimitHint, canSubmitPayment,
   formatDate, statusLabel, formatMoney, hasDiscountAmount, formatDiscountMoney, getLocalizedText, orderItemSkuText, fulfillmentTypeLabelText,
-  handleCopyPayLink, handleCopyWalletAddress, handleOpenPayLink, handleMoinCashEmbeddedPaid, restoreCachedPayment, handleChangePaymentMethod,
+  handleCopyPayLink, handleCopyWalletAddress, handleOpenPayLink, handleMoinCashEmbeddedPaid, handleMoinCashSessionInvalidated, handleMoinCashExternalRedirect, restoreCachedPayment, handleChangePaymentMethod,
   handlePayment, handleGuestAuthSubmit, handleRefresh,
 } = usePayment()
 </script>

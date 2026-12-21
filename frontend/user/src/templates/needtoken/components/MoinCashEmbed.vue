@@ -1,40 +1,82 @@
 <template>
-  <!-- Modal 形态：原生 <dialog>（遵循 Modern Web Guidance，支持 Esc / Light-dismiss / Safari 回退） -->
+  <!-- Modal 形态：原生 <dialog>（遵循 Modern Web Guidance，支持 Esc / Light-dismiss / Safari 回退，自身永不滚动以根治顶部截断） -->
   <dialog
     v-if="mode === 'modal'"
     ref="dialogEl"
     class="nt-moin-dialog"
+    :class="{ 'is-split': isDesktopSplitLayout }"
     closedby="any"
     :aria-labelledby="dialogTitleId"
     data-moin-embed-dialog
+    :data-moin-embed-layout="isDesktopSplitLayout ? 'split' : 'single'"
   >
-    <div class="nt-moin-dialog-card">
-      <header class="nt-moin-dialog-head">
-        <div class="nt-moin-dialog-head-top">
-          <div class="nt-moin-dialog-heading">
-            <span class="nt-moin-lock-badge" aria-hidden="true">
-              <LockKeyhole :size="15" />
-            </span>
-            <div class="min-w-0">
-              <h1 :id="dialogTitleId" class="nt-moin-dialog-title">
-                {{ t('payment.moincashEmbed.modalTitle') }}
-              </h1>
-              <p v-if="orderNo" class="nt-moin-dialog-sub" data-moin-embed-meta>
-                <span class="nt-moin-dialog-order-no">{{ orderNo }}</span>
-              </p>
+    <div
+      ref="dialogCardEl"
+      tabindex="-1"
+      class="nt-moin-dialog-card"
+      :class="{ 'is-split': isDesktopSplitLayout }"
+    >
+      <!-- 态 A：桌面端游客态 840px 左右分栏（左 300px 订单+游客凭证栏 + 右 ~540px 纯享收银台） -->
+      <template v-if="isDesktopSplitLayout">
+        <aside class="nt-moin-sidebar" data-moin-embed-sidebar>
+          <div class="nt-moin-sidebar-head">
+            <div class="nt-moin-dialog-heading">
+              <span class="nt-moin-lock-badge" aria-hidden="true">
+                <LockKeyhole :size="15" />
+              </span>
+              <div class="min-w-0">
+                <h1 :id="dialogTitleId" class="nt-moin-dialog-title">
+                  {{ t('payment.moincashEmbed.modalTitle') }}
+                </h1>
+                <p v-if="orderNo" class="nt-moin-dialog-sub" data-moin-embed-meta>
+                  <span class="nt-moin-dialog-order-no">{{ orderNo }}</span>
+                </p>
+              </div>
+            </div>
+            <div v-if="statusPill" class="nt-moin-sidebar-status">
+              <span class="nt-moin-status-pill" :class="`is-${statusPill.tone}`" role="status">
+                <LoaderCircle v-if="statusPill.spin" :size="12" class="nt-moin-spin" aria-hidden="true" />
+                <CheckCircle2 v-else-if="statusPill.tone === 'success'" :size="12" aria-hidden="true" />
+                <AlertTriangle v-else-if="statusPill.tone === 'warn'" :size="12" aria-hidden="true" />
+                <span>{{ statusPill.text }}</span>
+              </span>
             </div>
           </div>
-          <div class="nt-moin-dialog-head-actions">
-            <span v-if="statusPill" class="nt-moin-status-pill" :class="`is-${statusPill.tone}`" role="status">
-              <LoaderCircle v-if="statusPill.spin" :size="12" class="nt-moin-spin" aria-hidden="true" />
-              <CheckCircle2 v-else-if="statusPill.tone === 'success'" :size="12" aria-hidden="true" />
-              <AlertTriangle v-else-if="statusPill.tone === 'warn'" :size="12" aria-hidden="true" />
-              <span>{{ statusPill.text }}</span>
+
+          <div class="nt-moin-sidebar-banner">
+            <slot name="banner" :variant="'embedded'" />
+          </div>
+
+          <p
+            v-if="orderAmountDisplay"
+            class="nt-moin-origin-note"
+            data-moin-embed-origin-amount
+          >
+            {{ t('payment.moincashEmbed.originOrderAmountHint', { amount: orderAmountDisplay }) }}
+          </p>
+
+          <footer class="nt-moin-sidebar-footer">
+            <span class="nt-moin-footer-secure">
+              <ShieldCheck :size="13" aria-hidden="true" />
+              <span>{{ t('payment.moincashEmbed.poweredByHint') }}</span>
             </span>
+            <button
+              v-if="showChangeMethod"
+              type="button"
+              class="nt-moin-link-btn"
+              data-moin-embed-change-method
+              @click="handleChangeMethod"
+            >
+              <span>{{ t('payment.moincashEmbed.changeMethodCta') }}</span>
+            </button>
+          </footer>
+        </aside>
+
+        <div class="nt-moin-main" data-moin-embed-main>
+          <div class="nt-moin-main-topbar">
             <button
               type="button"
               class="nt-moin-close-btn"
-              autofocus
               data-moin-embed-close
               :aria-label="t('payment.moincashEmbed.closeModal')"
               @click="requestModalClose('dismiss')"
@@ -42,139 +84,340 @@
               <X :size="17" aria-hidden="true" />
             </button>
           </div>
+
+          <div class="nt-moin-main-scroll">
+            <div class="nt-moin-stage-wrap">
+              <!-- 核对入账 Banner（绝不凭前端事件直接入账） -->
+              <div v-if="isVerifyingState" class="nt-moin-verify-banner" role="status" aria-live="polite" data-moin-embed-verifying>
+                <LoaderCircle :size="18" class="nt-moin-spin" aria-hidden="true" />
+                <div class="min-w-0 flex-1">
+                  <strong>{{ t('payment.moincashEmbed.verifyingTitle') }}</strong>
+                  <p>{{ verifyError || t('payment.moincashEmbed.verifyingDesc') }}</p>
+                </div>
+              </div>
+
+              <!-- 微信内置容器选支付宝引导 -->
+              <div v-if="wechatGuideUrl" class="nt-moin-fallback" role="region" data-moin-embed-wechat-guide>
+                <div class="nt-moin-fallback-icon is-info" aria-hidden="true">
+                  <ExternalLink :size="20" />
+                </div>
+                <h2 class="nt-moin-fallback-title">{{ t('payment.moincashEmbed.wechatAlipayGuideTitle') }}</h2>
+                <p class="nt-moin-fallback-desc">{{ t('payment.moincashEmbed.wechatAlipayGuideDesc') }}</p>
+                <div class="nt-moin-fallback-actions">
+                  <button
+                    type="button"
+                    class="nt-moin-btn nt-moin-btn--primary"
+                    data-moin-embed-copy-redirect
+                    @click="copyWechatGuideUrl"
+                  >
+                    <Check v-if="wechatGuideCopied" :size="14" aria-hidden="true" />
+                    <Copy v-else :size="14" aria-hidden="true" />
+                    <span>{{ wechatGuideCopied ? t('payment.copied') : t('payment.copyPayLink') }}</span>
+                  </button>
+                  <button
+                    v-if="showChangeMethod"
+                    type="button"
+                    class="nt-moin-btn nt-moin-btn--ghost"
+                    @click="handleChangeMethod"
+                  >
+                    <span>{{ t('payment.moincashEmbed.changeMethodCta') }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 外部法币直跳过渡态 -->
+              <div v-else-if="redirectingExternal" class="nt-moin-redirect-state" role="status" aria-live="polite" data-moin-embed-redirecting>
+                <LoaderCircle :size="22" class="nt-moin-spin" aria-hidden="true" />
+                <strong>{{ t('payment.moincashEmbed.redirectingTitle') }}</strong>
+                <p>{{ t('payment.moincashEmbed.redirectingDesc') }}</p>
+              </div>
+
+              <!-- 降级 / 终态失效卡片 -->
+              <div v-else-if="fallbackState" class="nt-moin-fallback" role="alert" data-moin-embed-fallback>
+                <div class="nt-moin-fallback-icon" aria-hidden="true">
+                  <AlertTriangle :size="22" />
+                </div>
+                <h2 class="nt-moin-fallback-title">{{ fallbackTitle }}</h2>
+                <p class="nt-moin-fallback-desc">{{ fallbackDescription }}</p>
+                <div class="nt-moin-fallback-actions">
+                  <button
+                    v-if="canRecreateFromFallback"
+                    type="button"
+                    class="nt-moin-btn nt-moin-btn--primary"
+                    data-moin-embed-recreate
+                    @click="handleRecreateSession"
+                  >
+                    <RotateCw :size="14" aria-hidden="true" />
+                    <span>{{ t('payment.moincashEmbed.recreateCheckout') }}</span>
+                  </button>
+                  <button
+                    v-else-if="hasPayUrl"
+                    type="button"
+                    class="nt-moin-btn nt-moin-btn--primary"
+                    data-moin-embed-fallback-hosted
+                    @click="handleOpenHostedFallback"
+                  >
+                    <span>{{ t('payment.moincashEmbed.goHostedCta') }}</span>
+                    <ExternalLink :size="14" aria-hidden="true" />
+                  </button>
+                  <button
+                    v-if="canRetryEmbed"
+                    type="button"
+                    class="nt-moin-btn nt-moin-btn--secondary"
+                    data-moin-embed-retry
+                    @click="retryLoad"
+                  >
+                    <RotateCw :size="14" aria-hidden="true" />
+                    <span>{{ t('payment.moincashEmbed.retryEmbed') }}</span>
+                  </button>
+                  <button
+                    v-if="showChangeMethod"
+                    type="button"
+                    class="nt-moin-btn nt-moin-btn--ghost"
+                    data-moin-embed-change-method
+                    @click="handleChangeMethod"
+                  >
+                    <span>{{ t('payment.moincashEmbed.changeMethodCta') }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 嵌入式 iframe 主舞台 + 优雅骨架屏（路径 A+ 预调期间保持骨架展示） -->
+              <div v-else class="nt-moin-stage" data-moin-embed-stage>
+                <div v-if="!ready || pretriggering" class="nt-moin-skeleton" role="status" aria-live="polite" data-moin-embed-skeleton>
+                  <div class="nt-moin-skel-bar nt-moin-skel-bar--lg" />
+                  <div class="nt-moin-skel-row">
+                    <div class="nt-moin-skel-chip" />
+                    <div class="nt-moin-skel-chip" />
+                    <div class="nt-moin-skel-chip" />
+                  </div>
+                  <div class="nt-moin-skel-box" />
+                  <div class="nt-moin-skel-bar nt-moin-skel-bar--sm" />
+                  <p class="nt-moin-skel-caption">
+                    <LoaderCircle :size="14" class="nt-moin-spin" aria-hidden="true" />
+                    <span>{{ t('payment.moincashEmbed.loading') }}</span>
+                  </p>
+                </div>
+
+                <iframe
+                  v-if="shouldMountIframe && iframeSrc && !pretriggering"
+                  ref="iframeEl"
+                  :key="iframeKey"
+                  :src="iframeSrc"
+                  :title="t('payment.moincashEmbed.iframeTitle')"
+                  :sandbox="MOIN_EMBED_IFRAME_SANDBOX"
+                  allow="clipboard-write"
+                  referrerpolicy="strict-origin-when-cross-origin"
+                  scrolling="no"
+                  class="nt-moin-iframe"
+                  :class="{ 'is-ready': ready }"
+                  :style="{ height: `${frameHeight}px` }"
+                  data-moin-embed-iframe
+                />
+              </div>
+            </div>
+          </div>
         </div>
-        <div v-if="modalAmountVisible" class="nt-moin-dialog-amount-row" data-moin-embed-amount-row>
-          <strong v-if="amountDisplay" class="nt-moin-dialog-amount" data-moin-embed-amount>{{ amountDisplay }}</strong>
-          <span
-            v-if="orderAmountDisplay"
-            class="nt-moin-dialog-origin-amount"
-            data-moin-embed-origin-amount
-          >
-            ({{ t('payment.moincashEmbed.originOrderAmountHint', { amount: orderAmountDisplay }) }})
+      </template>
+
+      <!-- 态 B（桌面登录态 480px 紧凑单栏） & 态 C（移动端单栏 + 顶部 44px 折叠凭证条） -->
+      <template v-else>
+        <header class="nt-moin-dialog-head">
+          <div class="nt-moin-dialog-head-top">
+            <div class="nt-moin-dialog-heading">
+              <span class="nt-moin-lock-badge" aria-hidden="true">
+                <LockKeyhole :size="15" />
+              </span>
+              <div class="min-w-0">
+                <h1 :id="dialogTitleId" class="nt-moin-dialog-title">
+                  {{ t('payment.moincashEmbed.modalTitle') }}
+                </h1>
+                <p v-if="orderNo || orderAmountDisplay" class="nt-moin-dialog-sub" data-moin-embed-meta>
+                  <span v-if="orderNo" class="nt-moin-dialog-order-no">{{ orderNo }}</span>
+                  <span
+                    v-if="orderAmountDisplay"
+                    class="nt-moin-dialog-origin-inline"
+                    :class="{ 'has-order-no': Boolean(orderNo) }"
+                    data-moin-embed-origin-amount
+                  >
+                    {{ t('payment.moincashEmbed.originOrderAmountHint', { amount: orderAmountDisplay }) }}
+                  </span>
+                </p>
+              </div>
+            </div>
+            <div class="nt-moin-dialog-head-actions">
+              <span v-if="statusPill" class="nt-moin-status-pill" :class="`is-${statusPill.tone}`" role="status">
+                <LoaderCircle v-if="statusPill.spin" :size="12" class="nt-moin-spin" aria-hidden="true" />
+                <CheckCircle2 v-else-if="statusPill.tone === 'success'" :size="12" aria-hidden="true" />
+                <AlertTriangle v-else-if="statusPill.tone === 'warn'" :size="12" aria-hidden="true" />
+                <span>{{ statusPill.text }}</span>
+              </span>
+              <button
+                type="button"
+                class="nt-moin-close-btn"
+                data-moin-embed-close
+                :aria-label="t('payment.moincashEmbed.closeModal')"
+                @click="requestModalClose('dismiss')"
+              >
+                <X :size="17" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <!-- 移动端游客凭证默认折叠为顶部一行 44px 紧凑条 -->
+        <div v-if="showMobileBanner" class="nt-moin-mobile-banner" data-moin-embed-mobile-banner>
+          <slot name="banner" :variant="'compact-bar'" />
+        </div>
+
+        <div class="nt-moin-body">
+          <div v-if="isVerifyingState" class="nt-moin-verify-banner" role="status" aria-live="polite" data-moin-embed-verifying>
+            <LoaderCircle :size="18" class="nt-moin-spin" aria-hidden="true" />
+            <div class="min-w-0 flex-1">
+              <strong>{{ t('payment.moincashEmbed.verifyingTitle') }}</strong>
+              <p>{{ verifyError || t('payment.moincashEmbed.verifyingDesc') }}</p>
+            </div>
+          </div>
+
+          <div v-if="wechatGuideUrl" class="nt-moin-fallback" role="region" data-moin-embed-wechat-guide>
+            <div class="nt-moin-fallback-icon is-info" aria-hidden="true">
+              <ExternalLink :size="20" />
+            </div>
+            <h2 class="nt-moin-fallback-title">{{ t('payment.moincashEmbed.wechatAlipayGuideTitle') }}</h2>
+            <p class="nt-moin-fallback-desc">{{ t('payment.moincashEmbed.wechatAlipayGuideDesc') }}</p>
+            <div class="nt-moin-fallback-actions">
+              <button
+                type="button"
+                class="nt-moin-btn nt-moin-btn--primary"
+                data-moin-embed-copy-redirect
+                @click="copyWechatGuideUrl"
+              >
+                <Check v-if="wechatGuideCopied" :size="14" aria-hidden="true" />
+                <Copy v-else :size="14" aria-hidden="true" />
+                <span>{{ wechatGuideCopied ? t('payment.copied') : t('payment.copyPayLink') }}</span>
+              </button>
+              <button
+                v-if="showChangeMethod"
+                type="button"
+                class="nt-moin-btn nt-moin-btn--ghost"
+                @click="handleChangeMethod"
+              >
+                <span>{{ t('payment.moincashEmbed.changeMethodCta') }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div v-else-if="redirectingExternal" class="nt-moin-redirect-state" role="status" aria-live="polite" data-moin-embed-redirecting>
+            <LoaderCircle :size="22" class="nt-moin-spin" aria-hidden="true" />
+            <strong>{{ t('payment.moincashEmbed.redirectingTitle') }}</strong>
+            <p>{{ t('payment.moincashEmbed.redirectingDesc') }}</p>
+          </div>
+
+          <div v-else-if="fallbackState" class="nt-moin-fallback" role="alert" data-moin-embed-fallback>
+            <div class="nt-moin-fallback-icon" aria-hidden="true">
+              <AlertTriangle :size="22" />
+            </div>
+            <h2 class="nt-moin-fallback-title">{{ fallbackTitle }}</h2>
+            <p class="nt-moin-fallback-desc">{{ fallbackDescription }}</p>
+            <div class="nt-moin-fallback-actions">
+              <button
+                v-if="canRecreateFromFallback"
+                type="button"
+                class="nt-moin-btn nt-moin-btn--primary"
+                data-moin-embed-recreate
+                @click="handleRecreateSession"
+              >
+                <RotateCw :size="14" aria-hidden="true" />
+                <span>{{ t('payment.moincashEmbed.recreateCheckout') }}</span>
+              </button>
+              <button
+                v-else-if="hasPayUrl"
+                type="button"
+                class="nt-moin-btn nt-moin-btn--primary"
+                data-moin-embed-fallback-hosted
+                @click="handleOpenHostedFallback"
+              >
+                <span>{{ t('payment.moincashEmbed.goHostedCta') }}</span>
+                <ExternalLink :size="14" aria-hidden="true" />
+              </button>
+              <button
+                v-if="canRetryEmbed"
+                type="button"
+                class="nt-moin-btn nt-moin-btn--secondary"
+                data-moin-embed-retry
+                @click="retryLoad"
+              >
+                <RotateCw :size="14" aria-hidden="true" />
+                <span>{{ t('payment.moincashEmbed.retryEmbed') }}</span>
+              </button>
+              <button
+                v-if="showChangeMethod"
+                type="button"
+                class="nt-moin-btn nt-moin-btn--ghost"
+                data-moin-embed-change-method
+                @click="handleChangeMethod"
+              >
+                <span>{{ t('payment.moincashEmbed.changeMethodCta') }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div v-else class="nt-moin-stage" data-moin-embed-stage>
+            <div v-if="!ready || pretriggering" class="nt-moin-skeleton" role="status" aria-live="polite" data-moin-embed-skeleton>
+              <div class="nt-moin-skel-bar nt-moin-skel-bar--lg" />
+              <div class="nt-moin-skel-row">
+                <div class="nt-moin-skel-chip" />
+                <div class="nt-moin-skel-chip" />
+                <div class="nt-moin-skel-chip" />
+              </div>
+              <div class="nt-moin-skel-box" />
+              <div class="nt-moin-skel-bar nt-moin-skel-bar--sm" />
+              <p class="nt-moin-skel-caption">
+                <LoaderCircle :size="14" class="nt-moin-spin" aria-hidden="true" />
+                <span>{{ t('payment.moincashEmbed.loading') }}</span>
+              </p>
+            </div>
+
+            <iframe
+              v-if="shouldMountIframe && iframeSrc && !pretriggering"
+              ref="iframeEl"
+              :key="iframeKey"
+              :src="iframeSrc"
+              :title="t('payment.moincashEmbed.iframeTitle')"
+              :sandbox="MOIN_EMBED_IFRAME_SANDBOX"
+              allow="clipboard-write"
+              referrerpolicy="strict-origin-when-cross-origin"
+              scrolling="no"
+              class="nt-moin-iframe"
+              :class="{ 'is-ready': ready }"
+              :style="{ height: `${frameHeight}px` }"
+              data-moin-embed-iframe
+            />
+          </div>
+        </div>
+
+        <footer class="nt-moin-footer">
+          <span class="nt-moin-footer-secure">
+            <ShieldCheck :size="13" aria-hidden="true" />
+            <span>{{ t('payment.moincashEmbed.poweredByHint') }}</span>
           </span>
-        </div>
-      </header>
-
-      <!-- 插槽：商品页游客单邮箱自动密码防丢凭证条可在此保持常驻可见 -->
-      <div v-if="$slots.banner" class="nt-moin-slot-banner">
-        <slot name="banner" />
-      </div>
-
-      <div class="nt-moin-body">
-        <!-- 核对入账 Banner（绝不凭前端事件直接入账） -->
-        <div v-if="isVerifyingState" class="nt-moin-verify-banner" role="status" aria-live="polite" data-moin-embed-verifying>
-          <LoaderCircle :size="18" class="nt-moin-spin" aria-hidden="true" />
-          <div class="min-w-0 flex-1">
-            <strong>{{ t('payment.moincashEmbed.verifyingTitle') }}</strong>
-            <p>{{ verifyError || t('payment.moincashEmbed.verifyingDesc') }}</p>
-          </div>
-        </div>
-
-        <!-- 降级卡片（超时 / 不可用 / 取消 / 错误） -->
-        <div v-if="fallbackState" class="nt-moin-fallback" role="alert" data-moin-embed-fallback>
-          <div class="nt-moin-fallback-icon" aria-hidden="true">
-            <AlertTriangle :size="22" />
-          </div>
-          <h2 class="nt-moin-fallback-title">{{ fallbackTitle }}</h2>
-          <p class="nt-moin-fallback-desc">{{ fallbackDescription }}</p>
-          <div class="nt-moin-fallback-actions">
+          <div class="nt-moin-footer-links">
             <button
-              v-if="hasPayUrl"
+              v-if="showChangeMethod && !fallbackState"
               type="button"
-              class="nt-moin-btn nt-moin-btn--primary"
-              data-moin-embed-fallback-hosted
-              @click="handleOpenHostedFallback"
-            >
-              <span>{{ t('payment.moincashEmbed.goHostedCta') }}</span>
-              <ExternalLink :size="14" aria-hidden="true" />
-            </button>
-            <button
-              v-if="canRetryEmbed"
-              type="button"
-              class="nt-moin-btn nt-moin-btn--secondary"
-              data-moin-embed-retry
-              @click="retryLoad"
-            >
-              <RotateCw :size="14" aria-hidden="true" />
-              <span>{{ t('payment.moincashEmbed.retryEmbed') }}</span>
-            </button>
-            <button
-              v-if="showChangeMethod"
-              type="button"
-              class="nt-moin-btn nt-moin-btn--ghost"
+              class="nt-moin-link-btn"
               data-moin-embed-change-method
               @click="handleChangeMethod"
             >
               <span>{{ t('payment.moincashEmbed.changeMethodCta') }}</span>
             </button>
           </div>
-        </div>
-
-        <!-- 嵌入式 iframe 主舞台 + 优雅骨架屏 -->
-        <div v-else class="nt-moin-stage" data-moin-embed-stage>
-          <div v-if="!ready" class="nt-moin-skeleton" role="status" aria-live="polite" data-moin-embed-skeleton>
-            <div class="nt-moin-skel-bar nt-moin-skel-bar--lg" />
-            <div class="nt-moin-skel-row">
-              <div class="nt-moin-skel-chip" />
-              <div class="nt-moin-skel-chip" />
-              <div class="nt-moin-skel-chip" />
-            </div>
-            <div class="nt-moin-skel-box" />
-            <div class="nt-moin-skel-bar nt-moin-skel-bar--sm" />
-            <p class="nt-moin-skel-caption">
-              <LoaderCircle :size="14" class="nt-moin-spin" aria-hidden="true" />
-              <span>{{ t('payment.moincashEmbed.loading') }}</span>
-            </p>
-          </div>
-
-          <iframe
-            v-if="shouldMountIframe && iframeSrc"
-            ref="iframeEl"
-            :key="iframeKey"
-            :src="iframeSrc"
-            :title="t('payment.moincashEmbed.iframeTitle')"
-            :sandbox="MOIN_EMBED_IFRAME_SANDBOX"
-            allow="clipboard-write"
-            referrerpolicy="strict-origin-when-cross-origin"
-            scrolling="no"
-            class="nt-moin-iframe"
-            :class="{ 'is-ready': ready }"
-            :style="{ height: `${frameHeight}px` }"
-            data-moin-embed-iframe
-          />
-        </div>
-      </div>
-
-      <footer class="nt-moin-footer">
-        <span class="nt-moin-footer-secure">
-          <ShieldCheck :size="13" aria-hidden="true" />
-          <span>{{ t('payment.moincashEmbed.poweredByHint') }}</span>
-        </span>
-        <div class="nt-moin-footer-links">
-          <button
-            v-if="hasPayUrl && !fallbackState"
-            type="button"
-            class="nt-moin-link-btn"
-            data-moin-embed-footer-hosted
-            @click="handleOpenHostedFallback"
-          >
-            <span>{{ t('payment.moincashEmbed.slowFallbackLink') }}</span>
-            <ExternalLink :size="12" aria-hidden="true" />
-          </button>
-          <button
-            v-if="showChangeMethod && !fallbackState"
-            type="button"
-            class="nt-moin-link-btn"
-            @click="handleChangeMethod"
-          >
-            <span>{{ t('payment.moincashEmbed.changeMethodCta') }}</span>
-          </button>
-        </div>
-      </footer>
+        </footer>
+      </template>
     </div>
   </dialog>
 
-  <!-- Inline 形态：直接无缝嵌入容器（用于 /pay 等桌面/移动内嵌场景） -->
+  <!-- Inline 形态：直接无缝嵌入容器（用于 /pay 页面，去除重复大字号金额，右侧 PaymentAmountBreakdown 已有明细） -->
   <section
     v-else
     class="nt-moin-inline"
@@ -186,8 +429,7 @@
         <span class="nt-moin-lock-badge nt-moin-lock-badge--sm" aria-hidden="true">
           <LockKeyhole :size="13" />
         </span>
-        <span class="nt-moin-inline-label">{{ channelName || t('payment.channelTypes.moincash') }}</span>
-        <strong v-if="amountDisplay" class="nt-moin-inline-amount" data-moin-embed-amount>{{ amountDisplay }}</strong>
+        <span class="nt-moin-inline-label">{{ channelName || t('needtoken.offerPage.paymentGroups.onlineCheckout') }}</span>
         <span
           v-if="orderAmountDisplay"
           class="nt-moin-inline-origin-amount"
@@ -204,8 +446,8 @@
       </span>
     </div>
 
-    <div v-if="$slots.banner" class="nt-moin-slot-banner nt-moin-slot-banner--inline">
-      <slot name="banner" />
+    <div v-if="hasSidebarPanel && $slots.banner" class="nt-moin-slot-banner nt-moin-slot-banner--inline">
+      <slot name="banner" :variant="'default'" />
     </div>
 
     <div v-if="isVerifyingState" class="nt-moin-verify-banner" role="status" aria-live="polite" data-moin-embed-verifying>
@@ -216,7 +458,33 @@
       </div>
     </div>
 
-    <div v-if="fallbackState" class="nt-moin-fallback" role="alert" data-moin-embed-fallback>
+    <div v-if="wechatGuideUrl" class="nt-moin-fallback" role="region" data-moin-embed-wechat-guide>
+      <div class="nt-moin-fallback-icon is-info" aria-hidden="true">
+        <ExternalLink :size="20" />
+      </div>
+      <h3 class="nt-moin-fallback-title">{{ t('payment.moincashEmbed.wechatAlipayGuideTitle') }}</h3>
+      <p class="nt-moin-fallback-desc">{{ t('payment.moincashEmbed.wechatAlipayGuideDesc') }}</p>
+      <div class="nt-moin-fallback-actions">
+        <button
+          type="button"
+          class="nt-moin-btn nt-moin-btn--primary"
+          data-moin-embed-copy-redirect
+          @click="copyWechatGuideUrl"
+        >
+          <Check v-if="wechatGuideCopied" :size="14" aria-hidden="true" />
+          <Copy v-else :size="14" aria-hidden="true" />
+          <span>{{ wechatGuideCopied ? t('payment.copied') : t('payment.copyPayLink') }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div v-else-if="redirectingExternal" class="nt-moin-redirect-state" role="status" aria-live="polite" data-moin-embed-redirecting>
+      <LoaderCircle :size="22" class="nt-moin-spin" aria-hidden="true" />
+      <strong>{{ t('payment.moincashEmbed.redirectingTitle') }}</strong>
+      <p>{{ t('payment.moincashEmbed.redirectingDesc') }}</p>
+    </div>
+
+    <div v-else-if="fallbackState" class="nt-moin-fallback" role="alert" data-moin-embed-fallback>
       <div class="nt-moin-fallback-icon" aria-hidden="true">
         <AlertTriangle :size="22" />
       </div>
@@ -224,7 +492,17 @@
       <p class="nt-moin-fallback-desc">{{ fallbackDescription }}</p>
       <div class="nt-moin-fallback-actions">
         <button
-          v-if="hasPayUrl"
+          v-if="canRecreateFromFallback"
+          type="button"
+          class="nt-moin-btn nt-moin-btn--primary"
+          data-moin-embed-recreate
+          @click="handleRecreateSession"
+        >
+          <RotateCw :size="14" aria-hidden="true" />
+          <span>{{ t('payment.moincashEmbed.recreateCheckout') }}</span>
+        </button>
+        <button
+          v-else-if="hasPayUrl"
           type="button"
           class="nt-moin-btn nt-moin-btn--primary"
           data-moin-embed-fallback-hosted
@@ -256,7 +534,7 @@
     </div>
 
     <div v-else class="nt-moin-stage" data-moin-embed-stage>
-      <div v-if="!ready" class="nt-moin-skeleton" role="status" aria-live="polite" data-moin-embed-skeleton>
+      <div v-if="!ready || pretriggering" class="nt-moin-skeleton" role="status" aria-live="polite" data-moin-embed-skeleton>
         <div class="nt-moin-skel-bar nt-moin-skel-bar--lg" />
         <div class="nt-moin-skel-row">
           <div class="nt-moin-skel-chip" />
@@ -272,7 +550,7 @@
       </div>
 
       <iframe
-        v-if="shouldMountIframe && iframeSrc"
+        v-if="shouldMountIframe && iframeSrc && !pretriggering"
         ref="iframeEl"
         :key="iframeKey"
         :src="iframeSrc"
@@ -293,16 +571,6 @@
         <ShieldCheck :size="13" aria-hidden="true" />
         <span>{{ t('payment.moincashEmbed.poweredByHint') }}</span>
       </span>
-      <button
-        v-if="hasPayUrl && !fallbackState"
-        type="button"
-        class="nt-moin-link-btn"
-        data-moin-embed-footer-hosted
-        @click="handleOpenHostedFallback"
-      >
-        <span>{{ t('payment.moincashEmbed.slowFallbackLink') }}</span>
-        <ExternalLink :size="12" aria-hidden="true" />
-      </button>
     </footer>
   </section>
 </template>
@@ -312,7 +580,9 @@ import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'v
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   LoaderCircle,
   LockKeyhole,
@@ -320,6 +590,12 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-vue-next'
+import { copyText } from '../../../utils/clipboard'
+import {
+  detectPaymentClientDevice,
+  resolveExternalRedirectStrategy,
+  type ExternalRedirectAction,
+} from '../../../utils/paymentDevice'
 import { useTheme } from '../../../utils/theme'
 import {
   buildMoinCashEmbedUrl,
@@ -331,7 +607,9 @@ import {
   MOIN_EMBED_LOAD_TIMEOUT_MS,
   MOIN_EMBED_MIN_HEIGHT,
   normalizeMoinLocale,
+  normalizeMoinPaymentMethod,
   parseMoinEmbedMessage,
+  pretriggerMoinCashIntent,
   resolveMoinEmbedOrigin,
   sanitizeMoinVisualTheme,
   type MoinAttemptCreatedDetail,
@@ -343,12 +621,13 @@ import {
   type MoinMethodSelectedDetail,
   type MoinPaidDetail,
   type MoinReadyDetail,
+  type MoinSessionInvalidatedReason,
   type MoinStatusDetail,
   type MoinUnavailableDetail,
   type MoinVisualTheme,
 } from '../lib/moinCashEmbedProtocol'
 
-type FallbackKind = 'timeout' | 'unavailable' | 'cancelled' | 'error' | 'invalid_token'
+type FallbackKind = 'timeout' | 'unavailable' | 'cancelled' | 'expired' | 'error' | 'invalid_token'
 
 interface FallbackState {
   kind: FallbackKind
@@ -362,6 +641,11 @@ const props = withDefaults(defineProps<{
   mode?: MoinEmbedMode
   open?: boolean
   orderNo?: string
+  paymentId?: number
+  selectedMethod?: string
+  pretriggerIntent?: boolean
+  hasSidebarPanel?: boolean
+  canRecreateSession?: boolean
   amountDisplay?: string
   orderAmountDisplay?: string
   channelName?: string
@@ -378,6 +662,11 @@ const props = withDefaults(defineProps<{
   mode: 'inline',
   open: false,
   orderNo: '',
+  paymentId: 0,
+  selectedMethod: '',
+  pretriggerIntent: true,
+  hasSidebarPanel: false,
+  canRecreateSession: false,
   amountDisplay: '',
   orderAmountDisplay: '',
   channelName: '',
@@ -399,9 +688,16 @@ const emit = defineEmits<{
   cancel: [detail: MoinCancelDetail]
   unavailable: [detail: MoinUnavailableDetail]
   error: [detail: MoinErrorDetail]
+  sessionInvalidated: [detail: { reason: MoinSessionInvalidatedReason; message?: string }]
+  externalRedirect: [detail: { url: string; strategy: ExternalRedirectAction; method: string }]
+  recreateSession: []
   fallbackHosted: [payUrl: string]
   changeMethod: []
   close: [reason: string]
+}>()
+
+defineSlots<{
+  banner?: (props: { variant: 'default' | 'embedded' | 'compact-bar' }) => unknown
 }>()
 
 const { t, locale } = useI18n()
@@ -409,9 +705,15 @@ const { theme } = useTheme()
 const dialogTitleId = useId()
 
 const dialogEl = ref<HTMLDialogElement | null>(null)
+const dialogCardEl = ref<HTMLElement | null>(null)
 const iframeEl = ref<HTMLIFrameElement | null>(null)
 const ready = ref(false)
 const paidEmitted = ref(false)
+const invalidatedEmitted = ref(false)
+const pretriggering = ref(false)
+const redirectingExternal = ref(false)
+const wechatGuideUrl = ref('')
+const wechatGuideCopied = ref(false)
 const frameHeight = ref(340)
 const bridgeStatus = ref<MoinBridgeStatus | null>(null)
 const statusConfirmations = ref<number | null>(null)
@@ -419,17 +721,27 @@ const statusRequiredConfirmations = ref<number | null>(null)
 const fallbackState = ref<FallbackState | null>(null)
 const reloadNonce = ref(0)
 const iframeSrc = ref('')
+const isMobileViewport = ref(false)
 
 let loadTimer: number | null = null
+let copyGuideTimer: number | null = null
 let programmaticClose = false
 let cleanupDialogListeners: (() => void) | null = null
+let cleanupViewportListener: (() => void) | null = null
+let pretriggerAbortController: AbortController | null = null
+let pretriggeredKey = ''
+let loadGeneration = 0
 
 const effectiveDensity = computed<MoinDensity>(() => props.density ?? (props.mode === 'modal' ? 'compact' : 'comfortable'))
 const resolvedOrigin = computed(() => resolveMoinEmbedOrigin(props.embedOrigin, props.payUrl))
 const normalizedPayUrl = computed(() => String(props.payUrl || '').trim())
+const normalizedSelectedMethod = computed(() => normalizeMoinPaymentMethod(props.selectedMethod))
 const hasPayUrl = computed(() => /^https?:\/\//i.test(normalizedPayUrl.value))
 const shouldMountIframe = computed(() => (props.mode === 'modal' ? props.open : true))
 const iframeKey = computed(() => `${props.clientSecret}-${reloadNonce.value}`)
+
+const isDesktopSplitLayout = computed(() => Boolean(props.hasSidebarPanel && !isMobileViewport.value))
+const showMobileBanner = computed(() => Boolean(props.hasSidebarPanel && isMobileViewport.value))
 
 const currentThemeTokens = computed<MoinVisualTheme>(() => (
   buildMoinCashThemePayload(theme.value, effectiveDensity.value, {
@@ -440,10 +752,8 @@ const currentThemeTokens = computed<MoinVisualTheme>(() => (
 
 const isVerifyingState = computed(() => Boolean(props.verifying || paidEmitted.value))
 
-const modalAmountVisible = computed(() => Boolean(props.amountDisplay || props.orderAmountDisplay))
-
 const inlineHeaderVisible = computed(() => Boolean(
-  statusPill.value || props.orderNo || props.amountDisplay || props.orderAmountDisplay || props.channelName,
+  statusPill.value || props.orderAmountDisplay || props.channelName,
 ))
 
 const statusPill = computed(() => {
@@ -505,6 +815,8 @@ const fallbackTitle = computed(() => {
   switch (fallbackState.value?.kind) {
     case 'timeout':
       return t('payment.moincashEmbed.fallbackTimeoutTitle')
+    case 'expired':
+      return t('payment.moincashEmbed.statusExpired')
     case 'cancelled':
       return t('payment.moincashEmbed.fallbackCancelledTitle')
     case 'unavailable':
@@ -519,6 +831,8 @@ const fallbackDescription = computed(() => {
   switch (fallbackState.value?.kind) {
     case 'timeout':
       return t('payment.moincashEmbed.fallbackTimeoutDesc')
+    case 'expired':
+      return t('payment.moincashEmbed.fallbackExpiredDesc')
     case 'cancelled':
       return t('payment.moincashEmbed.fallbackCancelledDesc')
     case 'unavailable':
@@ -531,6 +845,27 @@ const fallbackDescription = computed(() => {
 const canRetryEmbed = computed(() => (
   fallbackState.value?.kind === 'timeout' || fallbackState.value?.kind === 'error'
 ))
+
+const canRecreateFromFallback = computed(() => Boolean(
+  props.canRecreateSession &&
+  (fallbackState.value?.kind === 'expired' ||
+    fallbackState.value?.kind === 'cancelled' ||
+    fallbackState.value?.kind === 'unavailable'),
+))
+
+function emitSessionInvalidatedOnce(reason: MoinSessionInvalidatedReason, message?: string) {
+  if (invalidatedEmitted.value) return
+  invalidatedEmitted.value = true
+  emit('sessionInvalidated', { reason, message })
+}
+
+function abortPendingPretrigger() {
+  if (pretriggerAbortController) {
+    pretriggerAbortController.abort()
+    pretriggerAbortController = null
+  }
+  pretriggering.value = false
+}
 
 function clearLoadTimeout() {
   if (loadTimer !== null && typeof window !== 'undefined') {
@@ -545,7 +880,7 @@ function startLoadTimeout() {
   const timeoutMs = Number(props.loadTimeoutMs)
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return
   loadTimer = window.setTimeout(() => {
-    if (ready.value || fallbackState.value) return
+    if (ready.value || fallbackState.value || pretriggering.value || redirectingExternal.value || wechatGuideUrl.value) return
     fallbackState.value = { kind: 'timeout' }
     emit('error', {
       code: 'EMBED_LOAD_TIMEOUT',
@@ -586,27 +921,7 @@ function refresh() {
   }
 }
 
-function rebuildIframeUrl() {
-  ready.value = false
-  fallbackState.value = null
-  bridgeStatus.value = null
-  statusConfirmations.value = null
-  statusRequiredConfirmations.value = null
-
-  if (!shouldMountIframe.value) {
-    clearLoadTimeout()
-    iframeSrc.value = ''
-    return
-  }
-
-  if (!isValidMoinClientSecret(props.clientSecret)) {
-    clearLoadTimeout()
-    iframeSrc.value = ''
-    fallbackState.value = { kind: 'invalid_token' }
-    emit('error', { code: 'INVALID_CLIENT_SECRET', message: t('payment.moincashEmbed.fallbackErrorDesc') })
-    return
-  }
-
+function mountEmbedIframe() {
   try {
     iframeSrc.value = buildMoinCashEmbedUrl({
       embedOrigin: props.embedOrigin,
@@ -625,9 +940,140 @@ function rebuildIframeUrl() {
   }
 }
 
+async function rebuildIframeUrl(forceSkipPretrigger = false) {
+  loadGeneration += 1
+  const currentGeneration = loadGeneration
+
+  abortPendingPretrigger()
+  clearLoadTimeout()
+  ready.value = false
+  fallbackState.value = null
+  redirectingExternal.value = false
+  wechatGuideUrl.value = ''
+  bridgeStatus.value = null
+  statusConfirmations.value = null
+  statusRequiredConfirmations.value = null
+
+  if (!shouldMountIframe.value) {
+    iframeSrc.value = ''
+    return
+  }
+
+  if (!isValidMoinClientSecret(props.clientSecret)) {
+    iframeSrc.value = ''
+    fallbackState.value = { kind: 'invalid_token' }
+    emit('error', { code: 'INVALID_CLIENT_SECRET', message: t('payment.moincashEmbed.fallbackErrorDesc') })
+    return
+  }
+
+  const method = normalizedSelectedMethod.value
+  const intentKey = `${props.clientSecret.trim()}:${method}`
+  const shouldPretrigger = Boolean(
+    !forceSkipPretrigger &&
+    props.pretriggerIntent &&
+    method &&
+    pretriggeredKey !== intentKey,
+  )
+
+  if (!shouldPretrigger) {
+    mountEmbedIframe()
+    return
+  }
+
+  // 路径 A+：先展示骨架，由买家浏览器发起公开 CORS POST /intents，再按 nextAction 决定 0 点击直达或法币直跳
+  iframeSrc.value = ''
+  pretriggering.value = true
+  const controller = new AbortController()
+  pretriggerAbortController = controller
+
+  const outcome = await pretriggerMoinCashIntent({
+    embedOrigin: props.embedOrigin,
+    payUrl: props.payUrl,
+    clientSecret: props.clientSecret,
+    method,
+    orderNo: props.orderNo,
+    paymentId: props.paymentId,
+    locale: locale.value,
+    signal: controller.signal,
+  })
+
+  if (currentGeneration !== loadGeneration || controller.signal.aborted) {
+    return
+  }
+  pretriggerAbortController = null
+  pretriggering.value = false
+
+  if (outcome.kind === 'aborted') {
+    return
+  }
+
+  if (outcome.kind === 'session_invalidated') {
+    if (outcome.reason === 'already_paid') {
+      bridgeStatus.value = 'paid'
+      if (!paidEmitted.value) {
+        paidEmitted.value = true
+        emit('paid', { status: 'paid' })
+      }
+      return
+    }
+    bridgeStatus.value = outcome.reason === 'cancelled' ? 'cancelled' : 'expired'
+    fallbackState.value = {
+      kind: outcome.reason === 'cancelled' ? 'cancelled' : (outcome.reason === 'expired' ? 'expired' : 'unavailable'),
+      detailMessage: outcome.message,
+    }
+    emitSessionInvalidatedOnce(outcome.reason, outcome.message)
+    return
+  }
+
+  if (outcome.kind === 'redirect') {
+    const device = detectPaymentClientDevice()
+    const strategy = resolveExternalRedirectStrategy({
+      device,
+      method: outcome.method,
+      redirectUrl: outcome.redirectUrl,
+    })
+    if (strategy?.action === 'wechat_open_in_browser_guide') {
+      wechatGuideUrl.value = strategy.url
+      return
+    }
+    if (strategy) {
+      redirectingExternal.value = true
+      emit('externalRedirect', {
+        url: strategy.url,
+        strategy: strategy.action,
+        method: outcome.method,
+      })
+      return
+    }
+  }
+
+  // crypto_transfer / qr_code / stripe_copy / cash_popup 或任意异常无损平滑降级：直接挂载 iframe
+  pretriggeredKey = intentKey
+  mountEmbedIframe()
+}
+
 function retryLoad() {
   reloadNonce.value += 1
-  rebuildIframeUrl()
+  void rebuildIframeUrl(true)
+}
+
+function handleRecreateSession() {
+  emit('recreateSession')
+}
+
+async function copyWechatGuideUrl() {
+  if (!wechatGuideUrl.value) return
+  try {
+    await copyText(wechatGuideUrl.value)
+    wechatGuideCopied.value = true
+    if (copyGuideTimer !== null) window.clearTimeout(copyGuideTimer)
+    copyGuideTimer = window.setTimeout(() => {
+      wechatGuideCopied.value = false
+      copyGuideTimer = null
+    }, 2000)
+  } catch {
+    // 忽略剪贴板权限错误
+  }
 }
 
 function requestModalClose(reason = 'dismiss') {
@@ -654,6 +1100,10 @@ function syncDialogOpenState(shouldOpen: boolean) {
       } else {
         dialog.setAttribute('open', '')
       }
+      // 聚焦到 tabindex="-1" 的弹窗主卡片容器，保持键盘/Esc 可访问性且避免关闭按钮右上角焦框贴顶被切
+      void nextTick(() => {
+        dialogCardEl.value?.focus({ preventScroll: true })
+      })
     }
   } else if (dialog.open) {
     programmaticClose = true
@@ -754,6 +1204,10 @@ function handleMessage(event: MessageEvent) {
           attemptId: parsed.payload.attemptId ?? null,
           orderNo: parsed.payload.orderNo ?? null,
         })
+      } else if (parsed.payload.status === 'expired' || parsed.payload.status === 'cancelled') {
+        clearLoadTimeout()
+        fallbackState.value = { kind: parsed.payload.status === 'expired' ? 'expired' : 'cancelled' }
+        emitSessionInvalidatedOnce(parsed.payload.status)
       }
       break
     }
@@ -770,12 +1224,17 @@ function handleMessage(event: MessageEvent) {
       bridgeStatus.value = 'cancelled'
       fallbackState.value = { kind: 'cancelled' }
       emit('cancel', parsed.payload)
+      emitSessionInvalidatedOnce('cancelled')
       break
     }
     case 'unavailable': {
       clearLoadTimeout()
-      fallbackState.value = { kind: 'unavailable' }
+      const reasonRaw = String(parsed.payload?.reason || '').trim().toLowerCase()
+      const invReason: MoinSessionInvalidatedReason =
+        reasonRaw === 'expired' ? 'expired' : (reasonRaw === 'cancelled' || reasonRaw === 'canceled' ? 'cancelled' : 'unavailable')
+      fallbackState.value = { kind: invReason === 'expired' ? 'expired' : (invReason === 'cancelled' ? 'cancelled' : 'unavailable') }
       emit('unavailable', parsed.payload)
+      emitSessionInvalidatedOnce(invReason)
       break
     }
     case 'error': {
@@ -809,11 +1268,14 @@ function handleChangeMethod() {
 }
 
 watch(
-  () => [props.clientSecret, props.embedOrigin, props.mode, props.open] as const,
-  ([nextSecret], prev) => {
+  () => [props.clientSecret, props.embedOrigin, props.selectedMethod, props.mode, props.open] as const,
+  ([nextSecret, , nextMethod], prev) => {
     const prevSecret = prev?.[0] ?? ''
-    if (nextSecret !== prevSecret) {
+    const prevMethod = prev?.[2] ?? ''
+    if (nextSecret !== prevSecret || nextMethod !== prevMethod) {
       paidEmitted.value = false
+      invalidatedEmitted.value = false
+      pretriggeredKey = ''
       frameHeight.value = 340
     }
     if (props.mode === 'modal') {
@@ -821,7 +1283,7 @@ watch(
         syncDialogOpenState(props.open)
       })
     }
-    rebuildIframeUrl()
+    void rebuildIframeUrl(false)
   },
   { immediate: true },
 )
@@ -835,8 +1297,8 @@ watch(currentThemeTokens, (nextTheme) => {
 watch(locale, (nextLocale) => {
   if (ready.value) {
     postCommandToIframe('set_locale', { locale: normalizeMoinLocale(nextLocale, 'en') })
-  } else if (shouldMountIframe.value && !fallbackState.value) {
-    rebuildIframeUrl()
+  } else if (shouldMountIframe.value && !fallbackState.value && !pretriggering.value) {
+    void rebuildIframeUrl(true)
   }
 })
 
@@ -854,13 +1316,34 @@ watch(dialogEl, (nextDialog) => {
 onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('message', handleMessage)
+    if (typeof window.matchMedia === 'function') {
+      const mql = window.matchMedia('(max-width: 768px)')
+      isMobileViewport.value = mql.matches
+      const onViewportChange = (ev: MediaQueryListEvent) => {
+        isMobileViewport.value = ev.matches
+      }
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', onViewportChange)
+        cleanupViewportListener = () => mql.removeEventListener('change', onViewportChange)
+      } else if (typeof mql.addListener === 'function') {
+        mql.addListener(onViewportChange)
+        cleanupViewportListener = () => mql.removeListener(onViewportChange)
+      }
+    }
   }
 })
 
 onUnmounted(() => {
+  abortPendingPretrigger()
   clearLoadTimeout()
+  if (copyGuideTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(copyGuideTimer)
+    copyGuideTimer = null
+  }
   cleanupDialogListeners?.()
   cleanupDialogListeners = null
+  cleanupViewportListener?.()
+  cleanupViewportListener = null
   if (typeof window !== 'undefined') {
     window.removeEventListener('message', handleMessage)
   }
@@ -876,9 +1359,9 @@ defineExpose({
 </script>
 
 <style scoped>
-/* 原生 <dialog> 顶层模态容器（遵循 Modern Web Guidance，与 moin.cash v1.1.0 无框模式 460px 容器精确贴合） */
+/* 原生 <dialog> 顶层模态容器（遵循 Modern Web Guidance：自身永不滚动，子栏独立滚动根治顶部截断） */
 dialog.nt-moin-dialog {
-  width: min(460px, calc(100vw - 24px));
+  width: min(480px, calc(100vw - 32px));
   max-width: 100%;
   max-height: calc(100dvh - 32px);
   margin: auto;
@@ -888,12 +1371,19 @@ dialog.nt-moin-dialog {
   background: transparent;
   color: var(--ui-text-primary, #0f1714);
   text-align: left;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
+}
+
+dialog.nt-moin-dialog.is-split {
+  width: min(840px, calc(100vw - 32px));
 }
 
 dialog.nt-moin-dialog[open] {
-  display: block;
+  display: flex;
+}
+
+dialog.nt-moin-dialog:modal {
+  overscroll-behavior: contain;
 }
 
 dialog.nt-moin-dialog::backdrop {
@@ -904,6 +1394,8 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 .nt-moin-dialog-card {
+  width: 100%;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -913,16 +1405,122 @@ dialog.nt-moin-dialog::backdrop {
   box-shadow: 0 24px 64px -18px rgba(7, 12, 10, 0.36);
 }
 
+.nt-moin-dialog-card:focus {
+  outline: none;
+}
+
+.nt-moin-dialog-card.is-split {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  min-height: 0;
+}
+
 :global(.dark) .nt-moin-dialog-card {
   border-color: var(--nt-offer-shell-border, rgba(148, 179, 165, 0.18));
   background: var(--ui-bg-elevated, #0e1218);
   color: var(--ui-text-primary, #e8edf3);
 }
 
-.nt-moin-dialog-head {
+/* 桌面端游客态 300px 左栏 */
+.nt-moin-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+  padding: 20px 18px 16px;
+  border-right: 1px solid var(--nt-offer-divider, rgba(15, 23, 20, 0.08));
+  background: var(--nt-offer-note-bg, #f4f7f5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+:global(.dark) .nt-moin-sidebar {
+  border-right-color: var(--nt-offer-divider, rgba(148, 179, 165, 0.12));
+  background: #11161d;
+}
+
+.nt-moin-sidebar-head {
+  display: grid;
+  gap: 10px;
+}
+
+.nt-moin-sidebar-status {
+  display: flex;
+  align-items: center;
+}
+
+.nt-moin-sidebar-banner {
+  min-width: 0;
+}
+
+.nt-moin-origin-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ui-text-muted, #667770);
+  font-variant-numeric: tabular-nums;
+}
+
+:global(.dark) .nt-moin-origin-note {
+  color: var(--ui-text-muted, #94a3b8);
+}
+
+.nt-moin-sidebar-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--nt-offer-divider, rgba(15, 23, 20, 0.08));
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  font-size: 11px;
+}
+
+:global(.dark) .nt-moin-sidebar-footer {
+  border-top-color: var(--nt-offer-divider, rgba(148, 179, 165, 0.12));
+}
+
+/* 桌面端游客态右栏（~540px 纯白/暗色收银台舞台） */
+.nt-moin-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ui-bg-elevated, #ffffff);
+}
+
+:global(.dark) .nt-moin-main {
+  background: var(--ui-bg-elevated, #0e1218);
+}
+
+.nt-moin-main-topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 12px 14px 4px;
+}
+
+.nt-moin-main-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 22px 20px;
+}
+
+.nt-moin-stage-wrap {
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+}
+
+/* 单栏固定顶栏（flex: none 永不随内容滚动裁切） */
+.nt-moin-dialog-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
   padding: 10px 16px;
   border-bottom: 1px solid var(--nt-offer-divider, rgba(15, 23, 20, 0.08));
 }
@@ -960,8 +1558,9 @@ dialog.nt-moin-dialog::backdrop {
 .nt-moin-dialog-sub {
   display: flex;
   align-items: baseline;
-  gap: 6px;
-  margin: 1px 0 0;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin: 2px 0 0;
   font-size: 11.5px;
   color: var(--ui-text-muted, #667770);
   font-variant-numeric: tabular-nums;
@@ -974,41 +1573,20 @@ dialog.nt-moin-dialog::backdrop {
   white-space: nowrap;
 }
 
-.nt-moin-dialog-amount-row {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  padding-left: 42px;
-  font-variant-numeric: tabular-nums;
-}
-
-.nt-moin-dialog-amount {
-  flex: none;
-  font-size: 19px;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  color: var(--ui-text-primary, #0f1714);
-}
-
-:global(.dark) .nt-moin-dialog-amount {
-  color: var(--ui-text-primary, #f1f5f9);
-}
-
-.nt-moin-dialog-origin-amount {
-  flex: none;
-  font-size: 12px;
-  font-weight: 450;
+.nt-moin-dialog-origin-inline {
+  font-size: 11.5px;
   color: var(--ui-text-muted, #667770);
-  opacity: 0.9;
+  opacity: 0.92;
+  white-space: nowrap;
 }
 
-:global(.dark) .nt-moin-dialog-sub {
-  color: var(--ui-text-muted, #94a3b8);
+.nt-moin-dialog-origin-inline.has-order-no::before {
+  content: '·';
+  margin-right: 6px;
 }
 
-:global(.dark) .nt-moin-dialog-origin-amount {
+:global(.dark) .nt-moin-dialog-sub,
+:global(.dark) .nt-moin-dialog-origin-inline {
   color: var(--ui-text-muted, #94a3b8);
 }
 
@@ -1073,37 +1651,8 @@ dialog.nt-moin-dialog::backdrop {
   outline-offset: 2px;
 }
 
-.nt-moin-slot-banner {
-  padding: 8px 16px 0;
-  text-align: left;
-}
-
-.nt-moin-slot-banner :deep(.nt-guest-cred-banner) {
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 12px;
-}
-
-.nt-moin-slot-banner :deep(.nt-guest-cred-grid) {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-}
-
-.nt-moin-slot-banner :deep(.nt-guest-cred-cell) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 4px 8px;
-}
-
-.nt-moin-slot-banner :deep(.nt-guest-cred-cell span) {
+.nt-moin-mobile-banner {
   flex: none;
-}
-
-.nt-moin-slot-banner :deep(.nt-guest-cred-cell code) {
-  font-size: 11.5px;
-  text-align: right;
 }
 
 .nt-moin-slot-banner--inline {
@@ -1111,10 +1660,14 @@ dialog.nt-moin-dialog::backdrop {
 }
 
 .nt-moin-body {
-  padding: 10px 16px 12px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 18px 14px;
 }
 
-/* Inline 外壳（贴合 moin.cash v1.1.0 无框模式，无嵌套内框与双滚动条） */
+/* Inline 外壳（贴合 moin.cash v1.1.0 无框模式，去除冗余结算金额） */
 .nt-moin-inline {
   display: flex;
   flex-direction: column;
@@ -1149,9 +1702,9 @@ dialog.nt-moin-dialog::backdrop {
 
 .nt-moin-inline-title-group {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: 6px 8px;
   min-width: 0;
 }
 
@@ -1163,18 +1716,6 @@ dialog.nt-moin-dialog::backdrop {
 
 :global(.dark) .nt-moin-inline-label {
   color: var(--ui-text-primary, #e8edf3);
-}
-
-.nt-moin-inline-amount {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  color: var(--ui-accent, #059669);
-  font-variant-numeric: tabular-nums;
-}
-
-:global(.dark) .nt-moin-inline-amount {
-  color: var(--ui-accent, #10b981);
 }
 
 .nt-moin-inline-origin-amount {
@@ -1272,6 +1813,41 @@ dialog.nt-moin-dialog::backdrop {
   font-size: 12px;
   line-height: 1.5;
   opacity: 0.92;
+}
+
+/* 外部跳转过渡态 */
+.nt-moin-redirect-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  min-height: 240px;
+  padding: 28px 20px;
+  color: var(--ui-accent, #059669);
+}
+
+.nt-moin-redirect-state strong {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ui-text-primary, #0f1714);
+}
+
+.nt-moin-redirect-state p {
+  margin: 0;
+  max-width: 36ch;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ui-text-secondary, #43524c);
+}
+
+:global(.dark) .nt-moin-redirect-state strong {
+  color: #e8edf3;
+}
+
+:global(.dark) .nt-moin-redirect-state p {
+  color: #b4bfcc;
 }
 
 /* iframe 舞台 + 骨架屏（去掉灰底圆角套娃外框，与弹窗面板无缝融边） */
@@ -1405,9 +1981,19 @@ dialog.nt-moin-dialog::backdrop {
   color: #b45309;
 }
 
+.nt-moin-fallback-icon.is-info {
+  background: rgba(5, 150, 105, 0.14);
+  color: #059669;
+}
+
 :global(.dark) .nt-moin-fallback-icon {
   background: rgba(245, 158, 11, 0.16);
   color: #fcd34d;
+}
+
+:global(.dark) .nt-moin-fallback-icon.is-info {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
 }
 
 .nt-moin-fallback-title {
@@ -1505,14 +2091,15 @@ dialog.nt-moin-dialog::backdrop {
   color: #ffffff;
 }
 
-/* 底部兜底栏 */
+/* 底部极简栏（flex: none） */
 .nt-moin-footer {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 5px 10px;
-  padding: 8px 14px;
+  padding: 9px 16px;
   border-top: 1px solid var(--nt-offer-divider, rgba(15, 23, 20, 0.08));
   background: var(--nt-offer-note-bg, #f4f7f5);
   font-size: 11px;
@@ -1534,9 +2121,15 @@ dialog.nt-moin-dialog::backdrop {
 
 .nt-moin-footer-secure {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 5px;
   color: var(--ui-text-muted, #667770);
+  line-height: 1.45;
+}
+
+.nt-moin-footer-secure svg {
+  flex: none;
+  margin-top: 1.5px;
 }
 
 :global(.dark) .nt-moin-footer-secure {
@@ -1584,51 +2177,64 @@ dialog.nt-moin-dialog::backdrop {
   100% { background-position: -200% 0; }
 }
 
-@media (max-width: 640px) {
-  dialog.nt-moin-dialog {
-    width: min(460px, calc(100vw - 16px));
+@media (max-width: 768px) {
+  dialog.nt-moin-dialog,
+  dialog.nt-moin-dialog.is-split {
+    width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);
     border-radius: 16px;
   }
 
-  .nt-moin-dialog-card {
+  .nt-moin-dialog-card,
+  .nt-moin-dialog-card.is-split {
+    display: flex;
+    flex-direction: column;
     border-radius: 16px;
   }
 
-  .nt-moin-dialog-head,
-  .nt-moin-footer {
-    padding-inline: 12px;
+  .nt-moin-dialog-head {
+    min-height: 44px;
+    padding: 8px 12px;
   }
 
-  .nt-moin-dialog-amount-row {
-    padding-left: 0;
+  .nt-moin-dialog-title {
+    font-size: 13.5px;
   }
 
-  .nt-moin-dialog-amount {
-    font-size: 18px;
+  .nt-moin-dialog-origin-inline.has-order-no::before {
+    content: none;
+  }
+
+  .nt-moin-lock-badge {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+
+  .nt-moin-close-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
   }
 
   .nt-moin-body {
     padding: 10px 12px 12px;
   }
 
-  .nt-moin-slot-banner {
-    padding: 8px 12px 0;
-  }
-
-  .nt-moin-inline {
-    padding: 12px;
-    border-radius: 16px;
+  .nt-moin-footer {
+    padding: 8px 12px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nt-moin-iframe,
+  .nt-moin-spin,
   .nt-moin-skel-bar,
   .nt-moin-skel-chip,
-  .nt-moin-skel-box,
-  .nt-moin-spin {
-    animation: none;
+  .nt-moin-skel-box {
+    animation: none !important;
+  }
+
+  .nt-moin-iframe {
     transition: none;
   }
 }

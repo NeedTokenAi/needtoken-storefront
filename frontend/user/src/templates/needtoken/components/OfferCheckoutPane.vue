@@ -40,14 +40,16 @@
           type="button"
           class="nt-offer-cta nt-button-purchase"
           data-offer-embedded-reopen
-          @click="embeddedModalOpen = true"
+          :disabled="embeddedRecreating"
+          @click="handleReopenOrRecreateEmbedded"
         >
-          <span>{{ t('payment.moincashEmbed.reopenCheckout') }}</span>
-          <ArrowRight :size="16" aria-hidden="true" />
+          <LoaderCircle v-if="embeddedRecreating" :size="16" class="nt-spin" aria-hidden="true" />
+          <span>{{ embeddedNeedsRecreate ? t('payment.moincashEmbed.recreateCheckout') : t('payment.moincashEmbed.reopenCheckout') }}</span>
+          <ArrowRight v-if="!embeddedRecreating" :size="16" aria-hidden="true" />
         </button>
         <div class="nt-offer-embedded-subactions">
           <button
-            v-if="embeddedSession.payUrl"
+            v-if="embeddedSession.payUrl && !embeddedNeedsRecreate"
             type="button"
             class="nt-offer-embedded-secondary"
             data-offer-embedded-hosted
@@ -74,18 +76,29 @@
         :embed-origin="embeddedSession.embedOrigin"
         :pay-url="embeddedSession.payUrl"
         :order-no="embeddedSession.orderNo"
+        :payment-id="embeddedSession.paymentId"
+        :selected-method="embeddedSession.paymentMethod"
+        :has-sidebar-panel="hasVisibleGuestBanner"
+        :can-recreate-session="true"
         :amount-display="embeddedSession.amountDisplay"
         :order-amount-display="embeddedSession.orderAmountDisplay"
         :channel-name="embeddedSession.channelName"
         :verifying="embeddedVerifying"
         :verify-error="embeddedVerifyError"
         @paid="handleEmbeddedPaid"
+        @session-invalidated="handleEmbeddedSessionInvalidated"
+        @external-redirect="handleEmbeddedExternalRedirect"
+        @recreate-session="recreateEmbeddedPayment"
         @fallback-hosted="openEmbeddedHostedFallback"
         @change-method="goToEmbeddedPaymentPage"
         @close="embeddedModalOpen = false"
       >
-        <template #banner>
-          <GuestAutoPasswordBanner :order-no="embeddedSession.orderNo" />
+        <template #banner="{ variant }">
+          <GuestAutoPasswordBanner
+            :order-no="embeddedSession.orderNo"
+            :variant="variant"
+            @visible-change="handleGuestBannerVisibleChange"
+          />
         </template>
       </MoinCashEmbed>
     </section>
@@ -236,48 +249,51 @@
           </div>
 
           <template v-if="!walletOnlyPayment && requiresOnlineChannel">
-            <div v-if="paymentChannels.length" class="nt-offer-pay-tabs-wrap">
+            <div v-if="paymentGroups.length" class="nt-offer-pay-tabs-wrap" data-offer-payment-catalog>
               <div
                 ref="payTabsEl"
                 class="nt-offer-pay-tabs"
-                :class="{ 'is-scrollable': paymentChannels.length > 3, 'has-indicator': payThumbVisible }"
+                :class="{ 'is-scrollable': paymentGroups.length > 3, 'has-indicator': payThumbVisible }"
                 role="tablist"
                 :aria-label="t('checkout.paymentMethod')"
               >
                 <button
-                  v-for="(channel, idx) in paymentChannels"
-                  :key="channel.id"
+                  v-for="(group, idx) in paymentGroups"
+                  :key="group.key"
                   type="button"
                   role="tab"
                   class="nt-offer-pay-tab"
                   :class="{
-                    'is-selected': selectedChannelId === channel.id && !isChannelDisabledForAmount(channel),
-                    'is-disabled': isChannelDisabledForAmount(channel),
+                    'is-selected': activePayGroup?.key === group.key && !group.allDisabled,
+                    'is-disabled': group.allDisabled,
                   }"
-                  :disabled="isChannelDisabledForAmount(channel)"
-                  :aria-selected="selectedChannelId === channel.id && !isChannelDisabledForAmount(channel)"
-                  :data-pay-active="selectedChannelId === channel.id && !isChannelDisabledForAmount(channel) ? 'true' : undefined"
-                  :title="isChannelDisabledForAmount(channel) ? channelAmountLimitHint(channel) : channel.name"
-                  @click="selectPaymentTab(channel, $event)"
-                  @keydown="onPayTabKeydown($event, idx)"
+                  :disabled="group.allDisabled"
+                  :aria-selected="activePayGroup?.key === group.key && !group.allDisabled"
+                  :data-pay-active="activePayGroup?.key === group.key && !group.allDisabled ? 'true' : undefined"
+                  :data-pay-group="group.key"
+                  :title="group.allDisabled ? groupDisabledHint(group) : groupLabel(group)"
+                  @click="selectPaymentGroupTab(group, $event)"
+                  @keydown="onPayGroupKeydown($event, idx)"
                 >
                   <img
-                    v-if="channelIconSrc(channel)"
-                    :src="channelIconSrc(channel)"
+                    v-if="group.iconSrc"
+                    :src="group.iconSrc"
                     alt=""
                     class="nt-offer-pay-icon"
                     width="18"
                     height="18"
                   />
-                  <Coins v-else-if="channelMeta(channel).mark === 'crypto'" :size="15" class="nt-offer-pay-icon-fallback" aria-hidden="true" />
+                  <Coins v-else-if="group.fallbackIconKind === 'coins'" :size="15" class="nt-offer-pay-icon-fallback" aria-hidden="true" />
+                  <Wallet v-else-if="group.fallbackIconKind === 'wallet'" :size="15" class="nt-offer-pay-icon-fallback" aria-hidden="true" />
+                  <ShieldCheck v-else-if="group.fallbackIconKind === 'checkout'" :size="15" class="nt-offer-pay-icon-fallback" aria-hidden="true" />
                   <CreditCard v-else :size="15" class="nt-offer-pay-icon-fallback" aria-hidden="true" />
-                  <span class="nt-offer-pay-name">{{ channel.name }}</span>
+                  <span class="nt-offer-pay-name">{{ groupLabel(group) }}</span>
                   <span
-                    v-if="channelMeta(channel).badgeText"
+                    v-if="group.badgeText"
                     class="nt-offer-pay-badge"
-                    :class="`is-${channelMeta(channel).badgeTone}`"
+                    :class="`is-${group.badgeTone}`"
                   >
-                    {{ channelMeta(channel).badgeText }}
+                    {{ group.badgeText }}
                   </span>
                 </button>
                 <span
@@ -288,11 +304,74 @@
                 />
               </div>
 
-              <div class="nt-offer-pay-note" :class="{ 'is-warn': Boolean(activeChannelWarnText) }" role="tabpanel">
-                <Transition name="nt-fade-shift" mode="out-in">
+              <!-- 第二行（复刻图 3 浅灰圆角容器）：多链加密货币展示网络胶囊，单网络大类仅极简说明一行 -->
+              <div
+                class="nt-offer-pay-panel"
+                :class="{
+                  'is-warn': Boolean(activeChannelWarnText),
+                  'has-network-row': Boolean(activePayGroup?.showNetworkRow),
+                }"
+                role="tabpanel"
+              >
+                <template v-if="activePayGroup?.showNetworkRow">
+                  <div class="nt-offer-network-row" data-offer-network-row>
+                    <span class="nt-offer-network-label">{{ t('needtoken.offerPage.networkLabel') }}</span>
+                    <div
+                      class="nt-offer-network-pills"
+                      role="radiogroup"
+                      :aria-label="t('needtoken.offerPage.networkLabel')"
+                    >
+                      <button
+                        v-for="opt in activePayGroup.options"
+                        :key="opt.key"
+                        type="button"
+                        role="radio"
+                        class="nt-offer-network-pill"
+                        :class="{
+                          'is-selected': activePayOption?.key === opt.key && !opt.disabled,
+                          'is-disabled': opt.disabled,
+                        }"
+                        :disabled="opt.disabled"
+                        :aria-checked="activePayOption?.key === opt.key && !opt.disabled"
+                        :data-network-option="opt.networkKey || opt.paymentMethod"
+                        :title="opt.disabled ? opt.disabledHint : opt.networkLabel"
+                        @click="selectPaymentNetworkOption(opt)"
+                      >
+                        <img
+                          v-if="opt.networkIconSrc"
+                          :src="opt.networkIconSrc"
+                          alt=""
+                          class="nt-offer-network-icon"
+                          width="16"
+                          height="16"
+                        />
+                        <span>{{ opt.networkLabel }}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    v-if="activeChannelWarnText || activeOptionFeeText || activePayOption?.isSandbox"
+                    class="nt-offer-pay-submeta"
+                  >
+                    <span v-if="activeChannelWarnText" class="nt-offer-pay-submeta-text is-warn">
+                      {{ activeChannelWarnText }}
+                    </span>
+                    <span v-else-if="activeOptionFeeText" class="nt-offer-pay-submeta-text">
+                      {{ t('needtoken.offerPage.paymentFeeSuffix', { fee: activeOptionFeeText }) }}
+                    </span>
+                    <span v-if="activePayOption?.isSandbox" class="nt-offer-sandbox-pill" data-offer-sandbox-badge>
+                      {{ t('needtoken.offerPage.sandboxBadge') }}
+                    </span>
+                  </div>
+                </template>
+
+                <Transition v-else name="nt-fade-shift" mode="out-in">
                   <div :key="activeChannelNoteKey" class="nt-offer-pay-note-inner">
                     <span class="nt-offer-pay-note-label">{{ t('needtoken.offerPage.paymentModePrefix') }}</span>
                     <span class="nt-offer-pay-note-text">{{ activeChannelWarnText || activeChannelDescText }}</span>
+                    <span v-if="activePayOption?.isSandbox" class="nt-offer-sandbox-pill" data-offer-sandbox-badge>
+                      {{ t('needtoken.offerPage.sandboxBadge') }}
+                    </span>
                   </div>
                 </Transition>
               </div>
@@ -572,7 +651,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -588,7 +667,9 @@ import {
   MessageCircle,
   Minus,
   Plus,
+  ShieldCheck,
   TicketPercent,
+  Wallet,
 } from 'lucide-vue-next'
 import {
   giftCardAPI,
@@ -609,14 +690,29 @@ import { useTelegramMiniAppStore } from '../../../stores/telegramMiniApp'
 import { useUserProfileStore } from '../../../stores/userProfile'
 import { useInvoiceRequestStore } from '../../../stores/invoiceRequest'
 import { amountToCents } from '../../../utils/money'
+import { isGuestOrderAutoPasswordIssued } from '../../../utils/guestOrderAuth'
+import { isSafePaymentRedirectUrl } from '../../../utils/paymentDevice'
 import { normalizeSkuId } from '../../../utils/sku'
 import { useDisplayCurrency } from '../composables/useDisplayCurrency'
 import { useSlidingIndicator } from '../composables/useSlidingIndicator'
 import {
   isEmbeddedMoinCashPayment,
+  isMoinCashSessionExpired,
+  normalizeMoinPaymentMethod,
   resolveEmbeddedCheckoutAmounts,
   resolveMoinEmbedOrigin,
+  type MoinSessionInvalidatedReason,
 } from '../lib/moinCashEmbedProtocol'
+import {
+  buildCheckoutPaymentGroups,
+  formatPaymentMethodDisplayName,
+  pickDefaultOptionInGroup,
+  readPreferredPaymentNetwork,
+  rememberPreferredPaymentNetwork,
+  resolvePaymentCatalogSelection,
+  type CheckoutPaymentGroup,
+  type CheckoutPaymentOption,
+} from '../lib/offerPaymentCatalog'
 import { isKnownPurchasePrice } from '../lib/purchaseSelection'
 import {
   normalizeCheckoutVoucherTab,
@@ -626,7 +722,6 @@ import {
 } from '../lib/purchaseFlowPresentation'
 import {
   computeFallbackTotalAmount,
-  resolveOfferPaymentMethodMeta,
   shouldShowOfferQuantityStepper,
   type OfferSkuLayoutMode,
 } from '../lib/offerCardPresentation'
@@ -679,9 +774,13 @@ const { format, formatSettlement, isConverted } = useDisplayCurrency()
 interface EmbeddedCheckoutSession {
   orderNo: string
   paymentId: number
+  channelId: number
+  paymentMethod: string
   clientSecret: string
   embedOrigin: string
   payUrl: string
+  expiresAt?: string
+  invalidatedReason?: string
   paymentRoute: string
   isGuest: boolean
   guestAuth?: { email: string; order_password: string }
@@ -694,11 +793,28 @@ const PAID_ORDER_STATUSES = new Set(['paid', 'fulfilling', 'partially_delivered'
 const embeddedSession = ref<EmbeddedCheckoutSession | null>(null)
 const embeddedModalOpen = ref(false)
 const embeddedVerifying = ref(false)
+const embeddedRecreating = ref(false)
 const embeddedVerifyError = ref('')
+const hasVisibleGuestBanner = ref(false)
 let embeddedPollTimer: number | null = null
 let embeddedCaptureInFlight = false
 let embeddedRedirecting = false
 let embeddedFastPollRemaining = 0
+let lastEmbeddedResumeAt = 0
+
+const embeddedNeedsRecreate = computed(() => {
+  const session = embeddedSession.value
+  if (!session) return false
+  return Boolean(
+    !session.clientSecret ||
+    session.invalidatedReason ||
+    isMoinCashSessionExpired(session.expiresAt, appStore.getServerTime()),
+  )
+})
+
+function handleGuestBannerVisibleChange(visible: boolean) {
+  hasVisibleGuestBanner.value = visible
+}
 
 function stopEmbeddedPolling() {
   if (embeddedPollTimer !== null && typeof window !== 'undefined') {
@@ -759,32 +875,133 @@ function startEmbeddedPolling(intervalMs = 4000) {
   }, intervalMs)
 }
 
+async function captureEmbeddedPaymentSilently(session: EmbeddedCheckoutSession, reportError = false) {
+  if (session.paymentId <= 0 || embeddedCaptureInFlight) return
+  embeddedCaptureInFlight = true
+  try {
+    if (session.isGuest && session.guestAuth) {
+      await guestOrderAPI.capturePayment(session.paymentId, session.guestAuth)
+    } else {
+      await paymentAPI.capture(session.paymentId)
+    }
+  } catch (err: any) {
+    if (reportError) {
+      embeddedVerifyError.value = err?.message || t('payment.captureFailed')
+    }
+  } finally {
+    embeddedCaptureInFlight = false
+  }
+}
+
 async function handleEmbeddedPaid() {
   const session = embeddedSession.value
   if (!session || embeddedRedirecting) return
   embeddedVerifying.value = true
   embeddedVerifyError.value = ''
 
-  if (session.paymentId > 0 && !embeddedCaptureInFlight) {
-    embeddedCaptureInFlight = true
-    try {
-      if (session.isGuest && session.guestAuth) {
-        await guestOrderAPI.capturePayment(session.paymentId, session.guestAuth)
-      } else {
-        await paymentAPI.capture(session.paymentId)
-      }
-    } catch (err: any) {
-      embeddedVerifyError.value = err?.message || t('payment.captureFailed')
-    } finally {
-      embeddedCaptureInFlight = false
-    }
-  }
-
+  await captureEmbeddedPaymentSilently(session, true)
   await pollEmbeddedOrderStatus()
   if (!embeddedRedirecting) {
     embeddedFastPollRemaining = 20
     startEmbeddedPolling(1500)
   }
+}
+
+function handleEmbeddedSessionInvalidated(detail: { reason: MoinSessionInvalidatedReason; message?: string }) {
+  const session = embeddedSession.value
+  if (!session) return
+  session.clientSecret = ''
+  session.payUrl = ''
+  session.invalidatedReason = detail.reason
+  embeddedVerifyError.value = detail.message || (
+    detail.reason === 'cancelled'
+      ? t('payment.moincashEmbed.fallbackCancelledDesc')
+      : t('payment.moincashEmbed.fallbackExpiredDesc')
+  )
+}
+
+function handleEmbeddedExternalRedirect(detail: { url: string; strategy: string; method: string }) {
+  const target = String(detail?.url || '').trim()
+  if (!isSafePaymentRedirectUrl(target)) return
+  if (detail.strategy === 'telegram_open_link' || (telegramMiniAppStore.isMiniApp && telegramMiniAppStore.isReady)) {
+    telegramMiniAppStore.openLink(target)
+    return
+  }
+  embeddedModalOpen.value = false
+  window.location.assign(target)
+}
+
+async function recreateEmbeddedPayment() {
+  const session = embeddedSession.value
+  if (!session || embeddedRecreating.value || embeddedRedirecting) return
+  embeddedRecreating.value = true
+  embeddedVerifyError.value = ''
+  try {
+    const normalizedMethod = normalizeMoinPaymentMethod(session.paymentMethod)
+    let created: any
+    if (session.isGuest && session.guestAuth) {
+      const response = await guestOrderAPI.createPayment({
+        email: session.guestAuth.email,
+        order_password: session.guestAuth.order_password,
+        order_no: session.orderNo,
+        channel_id: session.channelId,
+        ...(normalizedMethod ? { payment_method: normalizedMethod } : {}),
+      })
+      created = response.data?.data
+    } else {
+      const response = await paymentAPI.create({
+        order_no: session.orderNo,
+        channel_id: session.channelId,
+        ...(normalizedMethod ? { payment_method: normalizedMethod } : {}),
+      })
+      created = response.data?.data
+    }
+    if (!created || !isEmbeddedMoinCashPayment(created)) {
+      if (created?.pay_url && isSafePaymentRedirectUrl(created.pay_url)) {
+        openEmbeddedHostedFallback(created.pay_url)
+        return
+      }
+      goToEmbeddedPaymentPage()
+      return
+    }
+    const amounts = resolveEmbeddedCheckoutAmounts(created, previewCurrency.value, formatPrice)
+    session.paymentId = Number(created.payment_id || session.paymentId || 0)
+    session.clientSecret = String(created.client_secret || '').trim()
+    session.payUrl = String(created.pay_url || '').trim()
+    session.embedOrigin = resolveMoinEmbedOrigin(created.embed_origin, session.payUrl)
+    session.paymentMethod = normalizeMoinPaymentMethod(created.selected_method) || normalizedMethod
+    session.expiresAt = typeof created.expires_at === 'string' ? created.expires_at : undefined
+    session.invalidatedReason = ''
+    session.amountDisplay = amounts.amountDisplay || session.amountDisplay
+    session.orderAmountDisplay = amounts.orderAmountDisplay || session.orderAmountDisplay
+    embeddedVerifying.value = false
+    embeddedModalOpen.value = true
+    startEmbeddedPolling(4000)
+  } catch (err: any) {
+    embeddedVerifyError.value = err?.message || t('payment.createFailed')
+  } finally {
+    embeddedRecreating.value = false
+  }
+}
+
+function handleReopenOrRecreateEmbedded() {
+  if (embeddedNeedsRecreate.value) {
+    void recreateEmbeddedPayment()
+    return
+  }
+  embeddedModalOpen.value = true
+}
+
+function handlePageVisibilityResume() {
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+  const session = embeddedSession.value
+  if (!session || embeddedRedirecting || session.paymentId <= 0) return
+  const nowTs = Date.now()
+  if (nowTs - lastEmbeddedResumeAt < 1500) return
+  lastEmbeddedResumeAt = nowTs
+  void captureEmbeddedPaymentSilently(session, false).then(() => pollEmbeddedOrderStatus())
+  embeddedFastPollRemaining = Math.max(embeddedFastPollRemaining, 10)
+  startEmbeddedPolling(1500)
 }
 
 function openEmbeddedHostedFallback(url: string) {
@@ -822,14 +1039,14 @@ const {
   previewLoading, couponRefreshing, checkoutAlert,
   showBalanceOption, walletLoading, walletBalance, useBalance, walletOnlyPayment, loadWalletBalance,
   expectedWalletPaidDisplay, expectedOnlinePayDisplay, expectedOnlinePayCents,
-  requiresOnlineChannel, paymentChannels, selectedChannelId, isChannelDisabledForAmount, channelAmountLimitHint,
-  handleSelectChannel, formatChannelFeeRate, formatChannelFixedFee,
+  requiresOnlineChannel, paymentChannels, selectedChannelId, selectedPaymentMethod, isChannelDisabledForAmount, channelAmountLimitHint,
+  handleSelectPaymentOption, formatChannelFeeRate, formatChannelFixedFee,
   submitting, paymentTarget, paymentNavigationFailed, retryPaymentNavigation, canSubmit, handleSubmit,
 } = useCheckout({
   source: 'buynow',
   autoSelectFirstChannel: true,
   guestAutoPassword: true,
-  onCreateAndPayResult: ({ responseData, isGuest, guestAuth, paymentRoute }) => {
+  onCreateAndPayResult: ({ responseData, isGuest, guestAuth, paymentRoute, selectedChannelId: usedChannelId, selectedPaymentMethod: usedMethod }) => {
     if (responseData?.order_paid || responseData?.payment_error || !isEmbeddedMoinCashPayment(responseData)) {
       return false
     }
@@ -838,20 +1055,27 @@ const {
     const payUrl = String(responseData.pay_url || '').trim()
     const embedOrigin = resolveMoinEmbedOrigin(responseData.embed_origin, payUrl)
     const paymentId = Number(responseData.payment_id || 0)
+    const channelId = Number(responseData.channel_id || usedChannelId || selectedChannelId.value || 0)
+    const paymentMethod = normalizeMoinPaymentMethod(responseData.selected_method) || normalizeMoinPaymentMethod(usedMethod)
     const amounts = resolveEmbeddedCheckoutAmounts(responseData, previewCurrency.value, formatPrice)
     embeddedRedirecting = false
     embeddedVerifying.value = false
     embeddedVerifyError.value = ''
+    hasVisibleGuestBanner.value = Boolean(isGuest && isGuestOrderAutoPasswordIssued(orderNo))
     embeddedSession.value = {
       orderNo,
       paymentId: Number.isFinite(paymentId) && paymentId > 0 ? paymentId : 0,
+      channelId: Number.isFinite(channelId) && channelId > 0 ? channelId : 0,
+      paymentMethod,
       clientSecret,
       embedOrigin,
       payUrl,
+      expiresAt: typeof responseData.expires_at === 'string' ? responseData.expires_at : undefined,
+      invalidatedReason: '',
       paymentRoute,
       isGuest,
       guestAuth,
-      channelName: selectedChannel.value?.name || t('payment.channelTypes.moincash'),
+      channelName: activePayDisplayName.value || t('needtoken.offerPage.paymentGroups.onlineCheckout'),
       amountDisplay: amounts.amountDisplay || displayAmountText.value,
       orderAmountDisplay: amounts.orderAmountDisplay,
     }
@@ -948,7 +1172,71 @@ function onSkuRailKeydown(event: KeyboardEvent, currentIndex: number) {
   }
 }
 
-// 支付方式滑动下划线指示器
+// 统一支付方式目录（大类 Tab + 多链网络胶囊）
+const preferredPayGroupKey = ref<string>('')
+
+const formatCatalogChannelFeeText = (channel: any) => {
+  if (channel?.fee_policy !== 'customer_surcharge') return ''
+  const parts: string[] = []
+  const rateNum = Number(channel?.fee_rate ?? 0)
+  if (Number.isFinite(rateNum) && rateNum > 0) {
+    parts.push(formatChannelFeeRate(channel))
+  }
+  const fixedCents = amountToCents(String(channel?.fixed_fee ?? ''))
+  if (fixedCents !== null && fixedCents > 0) {
+    parts.push(formatChannelFixedFee(channel))
+  }
+  return parts.join(' + ')
+}
+
+const paymentGroups = computed(() =>
+  buildCheckoutPaymentGroups(paymentChannels.value, {
+    targetAmountCents: expectedOnlinePayCents.value > 0 ? expectedOnlinePayCents.value : null,
+    targetCurrency: previewCurrency.value,
+    isChannelDisabled: channel => isChannelDisabledForAmount(channel),
+    getChannelLimitHint: channel => channelAmountLimitHint(channel),
+    formatMethodLimitHint: ({ minAmount, maxAmount, currency }) => {
+      const fmt = (val?: string) => (val ? formatPrice(val, currency || previewCurrency.value) : '')
+      if (minAmount && maxAmount) return t('checkout.channelAmountLimitHint', { min: fmt(minAmount), max: fmt(maxAmount) })
+      if (minAmount) return t('checkout.channelAmountMinHint', { min: fmt(minAmount) })
+      if (maxAmount) return t('checkout.channelAmountMaxHint', { max: fmt(maxAmount) })
+      return ''
+    },
+    formatChannelFeeText: formatCatalogChannelFeeText,
+    resolveIconUrl: icon => getImageUrl(icon),
+  }),
+)
+
+const resolvedPaySelection = computed(() =>
+  resolvePaymentCatalogSelection(paymentGroups.value, {
+    currentChannelId: selectedChannelId.value,
+    currentPaymentMethod: selectedPaymentMethod.value,
+    preferredGroupKey: preferredPayGroupKey.value,
+    autoSelectFirst: !walletOnlyPayment.value && requiresOnlineChannel.value,
+  }),
+)
+
+const activePayGroup = computed<CheckoutPaymentGroup | null>(() => resolvedPaySelection.value.group)
+const activePayOption = computed<CheckoutPaymentOption | null>(() => resolvedPaySelection.value.option)
+
+watch(
+  resolvedPaySelection,
+  (selection) => {
+    if (selection.groupKey) {
+      preferredPayGroupKey.value = selection.groupKey
+    }
+    if (walletOnlyPayment.value || !requiresOnlineChannel.value) return
+    if (
+      selection.channelId !== selectedChannelId.value ||
+      selection.paymentMethod !== selectedPaymentMethod.value
+    ) {
+      handleSelectPaymentOption(selection.channelId, selection.paymentMethod)
+    }
+  },
+  { immediate: true },
+)
+
+// 支付方式大类滑动下划线指示器
 const payTabsEl = ref<HTMLElement | null>(null)
 const {
   indicatorStyle: payRawStyle,
@@ -957,7 +1245,7 @@ const {
 } = useSlidingIndicator(
   payTabsEl,
   '[data-pay-active="true"]',
-  [selectedChannelId, () => paymentChannels.value.length, locale, useBalance],
+  [() => activePayGroup.value?.key ?? '', () => paymentGroups.value.length, locale, useBalance],
 )
 
 const payIndicatorStyle = computed(() => ({
@@ -970,51 +1258,69 @@ const showNeedtokenBalanceOption = computed(() => (
   showBalanceOption.value && shouldShowCheckoutWalletBox(appStore.config, walletBalance.value)
 ))
 
-const channelMeta = (channel: any) => resolveOfferPaymentMethodMeta(channel, {
-  feeRateText: formatChannelFeeRate(channel),
-  fixedFeeText: formatChannelFixedFee(channel),
-})
+const groupLabel = (group: CheckoutPaymentGroup) => (
+  group.labelKey ? t(group.labelKey) : group.fallbackLabel
+)
 
-const channelIconSrc = (channel: any) => {
-  if (channel?.icon) return getImageUrl(channel.icon)
-  return channelMeta(channel).fallbackIconSrc
-}
+const groupDisabledHint = (group: CheckoutPaymentGroup) => (
+  group.options.find(opt => opt.disabledHint)?.disabledHint || ''
+)
 
-const selectedChannel = computed(() => (
-  paymentChannels.value.find((ch: any) => Number(ch?.id) === Number(selectedChannelId.value)) || paymentChannels.value[0] || null
+const activeOptionFeeText = computed(() => (
+  activePayOption.value ? formatCatalogChannelFeeText(activePayOption.value.channel) : ''
 ))
 
 const activeChannelWarnText = computed(() => {
-  const ch = selectedChannel.value
-  if (!ch || !isChannelDisabledForAmount(ch)) return ''
-  return channelAmountLimitHint(ch)
+  const opt = activePayOption.value
+  if (!opt || !opt.disabled) return ''
+  return opt.disabledHint
 })
 
 const activeChannelDescText = computed(() => {
-  const ch = selectedChannel.value
-  if (!ch) return ''
-  const meta = channelMeta(ch)
-  const base = meta.networkLabel
-    ? t(meta.descriptionKey, { network: meta.networkLabel })
-    : t(meta.descriptionKey)
-  if (meta.feeText) {
-    return `${base} · ${t('needtoken.offerPage.paymentFeeSuffix', { fee: meta.feeText })}`
+  const opt = activePayOption.value
+  if (!opt) return ''
+  const base = opt.descriptionParams
+    ? t(opt.descriptionKey, opt.descriptionParams)
+    : t(opt.descriptionKey)
+  if (activeOptionFeeText.value) {
+    return `${base} · ${t('needtoken.offerPage.paymentFeeSuffix', { fee: activeOptionFeeText.value })}`
   }
   return base
 })
 
-const activeChannelNoteKey = computed(() => `${selectedChannel.value?.id ?? 'none'}-${activeChannelWarnText.value ? 'warn' : 'desc'}`)
+const activePayDisplayName = computed(() => (
+  formatPaymentMethodDisplayName(activePayOption.value, activePayGroup.value, t)
+))
 
-function selectPaymentTab(channel: any, event?: MouseEvent) {
-  handleSelectChannel(channel)
+const activeChannelNoteKey = computed(() => `${activePayOption.value?.key ?? 'none'}-${activeChannelWarnText.value ? 'warn' : 'desc'}`)
+
+function selectPaymentNetworkOption(option: CheckoutPaymentOption) {
+  if (option.disabled) return
+  preferredPayGroupKey.value = option.groupKey
+  if (option.networkKey) {
+    rememberPreferredPaymentNetwork(option.groupKey, option.networkKey)
+  }
+  handleSelectPaymentOption(option.channelId, option.paymentMethod)
+}
+
+function selectPaymentGroupTab(group: CheckoutPaymentGroup, event?: MouseEvent) {
+  if (group.allDisabled) return
+  preferredPayGroupKey.value = group.key
+  const picked = pickDefaultOptionInGroup(group, readPreferredPaymentNetwork(group.key))
+  if (picked && !picked.disabled) {
+    if (picked.networkKey) {
+      rememberPreferredPaymentNetwork(group.key, picked.networkKey)
+    }
+    handleSelectPaymentOption(picked.channelId, picked.paymentMethod)
+  }
   const target = event?.currentTarget as HTMLElement | null
   if (target && typeof target.scrollIntoView === 'function') {
     target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
 }
 
-function onPayTabKeydown(event: KeyboardEvent, currentIndex: number) {
-  const list = paymentChannels.value
+function onPayGroupKeydown(event: KeyboardEvent, currentIndex: number) {
+  const list = paymentGroups.value
   if (list.length <= 1) return
   let nextIdx = -1
   if (event.key === 'ArrowRight') nextIdx = (currentIndex + 1) % list.length
@@ -1023,9 +1329,9 @@ function onPayTabKeydown(event: KeyboardEvent, currentIndex: number) {
   else if (event.key === 'End') nextIdx = list.length - 1
   if (nextIdx < 0) return
   event.preventDefault()
-  const targetChannel = list[nextIdx]
-  if (targetChannel && !isChannelDisabledForAmount(targetChannel)) {
-    handleSelectChannel(targetChannel)
+  const targetGroup = list[nextIdx]
+  if (targetGroup && !targetGroup.allDisabled) {
+    selectPaymentGroupTab(targetGroup)
     void nextTick(() => {
       const btn = payTabsEl.value?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx]
       btn?.focus()
@@ -1214,8 +1520,8 @@ const visibleAlertLevel = computed(() => {
 
 const mobileSubtext = computed(() => {
   if (voucherAppliedBadge.value) return voucherAppliedBadge.value
-  const chName = selectedChannel.value?.name
-  if (chName && requiresOnlineChannel.value) return `${chName} · ×${props.quantity}`
+  const label = activePayDisplayName.value
+  if (label && requiresOnlineChannel.value) return `${label} · ×${props.quantity}`
   return `× ${props.quantity}`
 })
 
@@ -1250,7 +1556,22 @@ watch([paymentTarget, embeddedSession], ([target, embed]) => emit('orderCreated'
 onBeforeRouteUpdate(() => !submitting.value && !paymentTarget.value && !embeddedSession.value)
 onBeforeRouteLeave(to => !submitting.value || to.path === '/pay' || to.path.startsWith('/orders/') || to.path.startsWith('/guest/orders/'))
 
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handlePageVisibilityResume)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pageshow', handlePageVisibilityResume)
+  }
+})
+
 onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handlePageVisibilityResume)
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pageshow', handlePageVisibilityResume)
+  }
   stopEmbeddedPolling()
 })
 
@@ -1723,22 +2044,123 @@ void giftCardTurnstileRef
     opacity 160ms ease;
 }
 
-.nt-offer-pay-note {
+.nt-offer-pay-panel {
   padding: 10px 13px;
   border: 1px solid var(--nt-offer-divider);
-  border-radius: 11px;
+  border-radius: 14px;
   background: var(--nt-offer-note-bg);
-  min-height: 40px;
+  min-height: 44px;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
 }
-.nt-offer-pay-note.is-warn {
+.nt-offer-pay-panel.has-network-row {
+  padding: 10px 12px;
+}
+.nt-offer-pay-panel.is-warn {
   border-color: var(--nt-warning-border);
   background: var(--nt-warning-bg);
 }
+
+.nt-offer-network-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.nt-offer-network-label {
+  flex: none;
+  color: var(--ui-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.nt-offer-network-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.nt-offer-network-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease),
+    border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease),
+    color var(--nt-motion-fast, 120ms) var(--nt-motion-ease);
+}
+.nt-offer-network-pill:hover:not(:disabled):not(.is-selected) {
+  background: color-mix(in srgb, var(--ui-bg-elevated) 72%, transparent);
+  color: var(--ui-text-primary);
+}
+.nt-offer-network-pill.is-selected {
+  border-color: var(--ui-accent);
+  background: var(--ui-bg-elevated);
+  color: var(--ui-accent);
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgba(13, 148, 115, 0.12);
+}
+.nt-offer-network-pill.is-disabled,
+.nt-offer-network-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.nt-offer-network-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 999px;
+  object-fit: contain;
+}
+
+.nt-offer-pay-submeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--nt-offer-divider);
+  font-size: 11.5px;
+}
+.nt-offer-pay-submeta-text {
+  color: var(--ui-text-muted);
+}
+.nt-offer-pay-submeta-text.is-warn {
+  color: var(--nt-warning-ink);
+}
+
+.nt-offer-sandbox-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+  padding: 2px 7px;
+  border: 1px solid var(--nt-warning-border);
+  border-radius: 999px;
+  background: var(--nt-warning-bg);
+  color: var(--nt-warning-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
 .nt-offer-pay-note-inner {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   min-width: 0;
   font-size: 12.5px;
@@ -1753,7 +2175,7 @@ void giftCardTurnstileRef
   color: var(--ui-text-secondary);
   overflow-wrap: anywhere;
 }
-.nt-offer-pay-note.is-warn .nt-offer-pay-note-text {
+.nt-offer-pay-panel.is-warn .nt-offer-pay-note-text {
   color: var(--nt-warning-ink);
 }
 
