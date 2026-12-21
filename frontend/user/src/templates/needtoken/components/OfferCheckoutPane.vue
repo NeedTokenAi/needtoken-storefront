@@ -466,6 +466,12 @@
           <ApiAccountLinkBanner v-if="!isResellerTenant" next-path="/checkout" compact only-when-action-needed />
         </div>
 
+        <!-- 付款后填写微提示（after_payment 表单收敛到付款后，仅保留极简 1 行提示） -->
+        <p v-if="hasPostPayManualFormProducts" class="nt-offer-postpay-hint" data-postpay-manual-form-hint>
+          <LockKeyhole :size="13" aria-hidden="true" />
+          <span>{{ t('needtoken.offerPage.postPayManualFormHint') }}</span>
+        </p>
+
         <!-- 手工交付表单（仅商品配置了 manual_form_schema 时渲染） -->
         <div v-if="manualFormProducts.length > 0" ref="manualFormWrapEl" class="nt-offer-manual-form">
           <CheckoutManualForm
@@ -1030,7 +1036,7 @@ function goToEmbeddedPaymentPage() {
 
 const {
   userAuthStore, formatPrice, getImageUrl,
-  manualFormProducts, manualFormData, submitAttempted, getManualFieldLabel, getManualFieldPlaceholder, manualFieldError,
+  manualFormProducts, hasPostPayManualFormProducts, manualFormData, submitAttempted, getManualFieldLabel, getManualFieldPlaceholder, manualFieldError,
   couponCode, isResellerTenant,
   guestEmail, guestPassword, guestEmailValid, guestPasswordValid,
   guestCaptchaEnabled, captchaProvider, guestCaptchaPayload, guestTurnstileToken, guestTurnstileSiteKey,
@@ -2363,6 +2369,23 @@ void giftCardTurnstileRef
   white-space: nowrap;
   color: var(--ui-text-primary);
   font-weight: 550;
+}
+
+.nt-offer-postpay-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 26%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-bg-soft));
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.nt-offer-postpay-hint > svg {
+  flex: none;
+  color: var(--ui-accent);
 }
 
 .nt-offer-manual-form {

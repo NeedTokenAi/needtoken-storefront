@@ -45,6 +45,7 @@
         <GuestAutoPasswordBanner :order-no="order.order_no" />
         <InvoiceRequestNotice v-if="invoiceEnabled" :order="order" />
         <AssetVaultClaimPanel :order="order" :guest-auth="auth" />
+        <PostPayManualFormPanel :order="order" :guest-auth="auth" @submitted="handleManualFormSubmitted" />
         <SubscriptionAuthorizationPanel :order="order" :guest-auth="auth" />
         <div class="theme-float rounded-[22px] bg-card p-5 md:p-6">
           <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -417,6 +418,7 @@
 </template>
 
 <script setup lang="ts">
+import PostPayManualFormPanel from "../components/order/PostPayManualFormPanel.vue"
 import SubscriptionAuthorizationPanel from "../components/SubscriptionAuthorizationPanel.vue"
 import AssetVaultClaimPanel from "../components/AssetVaultClaimPanel.vue"
 import OrderAfterSalesPanel from "../components/OrderAfterSalesPanel.vue"
@@ -437,7 +439,7 @@ const { t } = useI18n()
 const invoiceEnabled = computed(() => getActiveTemplate() === 'needtoken')
 
 const {
-  order, authError, auth, viewState, handleAuthSubmit, clearAuth,
+  order, authError, auth, viewState, handleAuthSubmit, handleManualFormSubmitted, clearAuth,
   fulfillmentDownloading, handleDownloadFulfillment,
   statusLabel, statusVariant, fulfillmentTypeLabelText, fulfillmentStatusLabelText,
   formatDate, getLocalizedText, formatMoney, formatDiscountMoney, hasDiscountAmount,

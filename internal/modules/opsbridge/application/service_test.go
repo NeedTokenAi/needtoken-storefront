@@ -81,7 +81,7 @@ func TestOpsWhitelistNeverSerializesCredentialsOrDeliveryPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"SECRET", "guest_email", "guest_password", "manual_form", "provider_payload", "pay_url", "upstream_payload", "reserve_request", "confirm_request", "upstream_identity"} {
+	for _, forbidden := range []string{"SECRET", "guest_email", "guest_password", "manual_form_submission", "provider_payload", "pay_url", "upstream_payload", "reserve_request", "confirm_request", "upstream_identity"} {
 		if strings.Contains(string(data), forbidden) {
 			t.Fatalf("sensitive field leaked: %s", data)
 		}

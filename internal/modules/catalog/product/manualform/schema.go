@@ -21,6 +21,14 @@ var (
 )
 
 const (
+	CollectTimingBeforePayment = "before_payment"
+	CollectTimingAfterPayment  = "after_payment"
+	SKUSnapshotSubmittedAtKey  = "manual_form_submitted_at"
+
+	StatusNotRequired  = "not_required"
+	StatusPendingBuyer = "pending_buyer"
+	StatusSubmitted    = "submitted"
+
 	manualFormTypeText     = "text"
 	manualFormTypeTextarea = "textarea"
 	manualFormTypePhone    = "phone"
@@ -35,20 +43,134 @@ var phonePattern = regexp.MustCompile(`^\+?[0-9\-()\s]{6,20}$`)
 var manualFormFieldKeyPattern = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
 type manualFormField struct {
-	Key         string
-	Type        string
-	Label       jsonmap.JSON
-	Placeholder jsonmap.JSON
-	Required    bool
-	Regex       string
-	Min         *float64
-	Max         *float64
-	MaxLen      *int
-	Options     []string
+	Key               string
+	Type              string
+	Label             jsonmap.JSON
+	Placeholder       jsonmap.JSON
+	Required          bool
+	SuggestOrderEmail *bool
+	Regex             string
+	Min               *float64
+	Max               *float64
+	MaxLen            *int
+	Options           []string
 }
 
 type manualFormSchema struct {
-	Fields []manualFormField
+	CollectTiming string
+	Fields        []manualFormField
+}
+
+// CollectTiming 返回表单采集时机，缺省或为空一律按 before_payment 解析。
+func CollectTiming(schema jsonmap.JSON) string {
+	if len(schema) == 0 {
+		return CollectTimingBeforePayment
+	}
+	raw, ok := schema["collect_timing"]
+	if !ok || raw == nil {
+		return CollectTimingBeforePayment
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return CollectTimingBeforePayment
+	}
+	if strings.EqualFold(strings.TrimSpace(text), CollectTimingAfterPayment) {
+		return CollectTimingAfterPayment
+	}
+	return CollectTimingBeforePayment
+}
+
+// IsAfterPayment 判断表单是否配置为付款后采集。
+func IsAfterPayment(schema jsonmap.JSON) bool {
+	return CollectTiming(schema) == CollectTimingAfterPayment
+}
+
+// HasFields 判断表单是否包含至少一个合法字段定义。
+func HasFields(schema jsonmap.JSON) bool {
+	if len(schema) == 0 {
+		return false
+	}
+	parsed, _, err := parseManualFormSchema(schema)
+	if err != nil {
+		return false
+	}
+	return len(parsed.Fields) > 0
+}
+
+// HasSubmittedMarker 检查 SKU 快照中是否已写入付款后表单提交时间戳标记。
+func HasSubmittedMarker(skuSnapshot jsonmap.JSON) bool {
+	if len(skuSnapshot) == 0 {
+		return false
+	}
+	raw, ok := skuSnapshot[SKUSnapshotSubmittedAtKey]
+	if !ok || raw == nil {
+		return false
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return false
+	}
+	return strings.TrimSpace(text) != ""
+}
+
+// NeedsPostPaySubmission 判断订单项是否仍在等待买家付款后填写交付表单。
+// 仅当 collect_timing == "after_payment"、存在至少一个字段、无提交标记且尚未完成有效填写时返回 true。
+func NeedsPostPaySubmission(schema jsonmap.JSON, submission jsonmap.JSON, skuSnapshot jsonmap.JSON) bool {
+	if !IsAfterPayment(schema) {
+		return false
+	}
+	parsed, _, err := parseManualFormSchema(schema)
+	if err != nil || len(parsed.Fields) == 0 {
+		return false
+	}
+	if HasSubmittedMarker(skuSnapshot) {
+		return false
+	}
+	if len(submission) > 0 {
+		if _, err := normalizeManualFormSubmission(parsed, submission); err == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ItemManualFormStatus 返回订单项的人工交付表单状态（not_required / pending_buyer / submitted）。
+func ItemManualFormStatus(schema jsonmap.JSON, submission jsonmap.JSON, skuSnapshot jsonmap.JSON) string {
+	if !IsAfterPayment(schema) || !HasFields(schema) {
+		return StatusNotRequired
+	}
+	if NeedsPostPaySubmission(schema, submission, skuSnapshot) {
+		return StatusPendingBuyer
+	}
+	return StatusSubmitted
+}
+
+// ResolveOrderManualFormStatus 将多个订单项的表单状态聚合为订单级状态。
+// awaitingBuyerWindow 表示订单已支付且尚未进入终态（canceled/refunded/delivered/completed）。
+func ResolveOrderManualFormStatus(awaitingBuyerWindow bool, itemStatuses []string) string {
+	hasPending := false
+	hasSubmitted := false
+	for _, st := range itemStatuses {
+		switch st {
+		case StatusPendingBuyer:
+			hasPending = true
+		case StatusSubmitted:
+			hasSubmitted = true
+		}
+	}
+	if hasPending {
+		if awaitingBuyerWindow {
+			return StatusPendingBuyer
+		}
+		if hasSubmitted {
+			return StatusSubmitted
+		}
+		return StatusNotRequired
+	}
+	if hasSubmitted {
+		return StatusSubmitted
+	}
+	return StatusNotRequired
 }
 
 // ValidateAndNormalize 校验表单结构和提交值，并返回可持久化的规范化快照。
@@ -72,27 +194,29 @@ func NormalizeSchema(schemaJSON jsonmap.JSON) (jsonmap.JSON, error) {
 
 func parseManualFormSchema(schemaJSON jsonmap.JSON) (*manualFormSchema, jsonmap.JSON, error) {
 	if len(schemaJSON) == 0 {
-		return &manualFormSchema{Fields: []manualFormField{}}, jsonmap.JSON{"fields": []jsonmap.JSON{}}, nil
+		return &manualFormSchema{CollectTiming: CollectTimingBeforePayment, Fields: []manualFormField{}}, jsonmap.JSON{"fields": []jsonmap.JSON{}}, nil
+	}
+	collectTiming, hasCollectTiming, err := parseCollectTimingStrict(schemaJSON)
+	if err != nil {
+		return nil, nil, err
 	}
 	rawFields, ok := schemaJSON["fields"]
 	if !ok {
 		return nil, nil, ErrSchemaInvalid
 	}
-	fieldList, ok := rawFields.([]interface{})
+	fieldMaps, ok := extractFieldMaps(rawFields)
 	if !ok {
 		return nil, nil, ErrSchemaInvalid
 	}
 
-	result := &manualFormSchema{Fields: make([]manualFormField, 0, len(fieldList))}
-	keys := make(map[string]struct{}, len(fieldList))
-	normalizedFields := make([]jsonmap.JSON, 0, len(fieldList))
+	result := &manualFormSchema{
+		CollectTiming: collectTiming,
+		Fields:        make([]manualFormField, 0, len(fieldMaps)),
+	}
+	keys := make(map[string]struct{}, len(fieldMaps))
+	normalizedFields := make([]jsonmap.JSON, 0, len(fieldMaps))
 
-	for _, rawField := range fieldList {
-		fieldMap, ok := rawField.(map[string]interface{})
-		if !ok {
-			return nil, nil, ErrSchemaInvalid
-		}
-
+	for _, fieldMap := range fieldMaps {
 		key, ok := trimStringField(fieldMap, "key")
 		if !ok || key == "" {
 			return nil, nil, ErrSchemaInvalid
@@ -119,6 +243,10 @@ func parseManualFormSchema(schemaJSON jsonmap.JSON) (*manualFormSchema, jsonmap.
 			return nil, nil, err
 		}
 		required, err := parseBoolFieldStrict(fieldMap, "required")
+		if err != nil {
+			return nil, nil, err
+		}
+		suggestOrderEmail, err := parseOptionalBoolFieldStrict(fieldMap, "suggest_order_email")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -160,16 +288,17 @@ func parseManualFormSchema(schemaJSON jsonmap.JSON) (*manualFormSchema, jsonmap.
 		}
 
 		field := manualFormField{
-			Key:         key,
-			Type:        typeValue,
-			Label:       label,
-			Placeholder: placeholder,
-			Required:    required,
-			Regex:       regex,
-			Min:         min,
-			Max:         max,
-			MaxLen:      maxLen,
-			Options:     options,
+			Key:               key,
+			Type:              typeValue,
+			Label:             label,
+			Placeholder:       placeholder,
+			Required:          required,
+			SuggestOrderEmail: suggestOrderEmail,
+			Regex:             regex,
+			Min:               min,
+			Max:               max,
+			MaxLen:            maxLen,
+			Options:           options,
 		}
 		result.Fields = append(result.Fields, field)
 
@@ -177,6 +306,9 @@ func parseManualFormSchema(schemaJSON jsonmap.JSON) (*manualFormSchema, jsonmap.
 			"key":      key,
 			"type":     typeValue,
 			"required": required,
+		}
+		if suggestOrderEmail != nil {
+			normalizedField["suggest_order_email"] = *suggestOrderEmail
 		}
 		if len(label) > 0 {
 			normalizedField["label"] = label
@@ -206,6 +338,9 @@ func parseManualFormSchema(schemaJSON jsonmap.JSON) (*manualFormSchema, jsonmap.
 
 	normalizedSchema := jsonmap.JSON{
 		"fields": normalizedFields,
+	}
+	if hasCollectTiming || collectTiming == CollectTimingAfterPayment {
+		normalizedSchema["collect_timing"] = collectTiming
 	}
 	return result, normalizedSchema, nil
 }
@@ -516,13 +651,68 @@ func parseOptionalTrimmedStringStrict(fieldMap map[string]interface{}, key strin
 	return strings.TrimSpace(value), nil
 }
 
+func parseCollectTimingStrict(schemaJSON jsonmap.JSON) (string, bool, error) {
+	raw, exists := schemaJSON["collect_timing"]
+	if !exists || raw == nil {
+		return CollectTimingBeforePayment, false, nil
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return "", false, ErrSchemaInvalid
+	}
+	normalized := strings.ToLower(strings.TrimSpace(text))
+	if normalized == "" {
+		return CollectTimingBeforePayment, false, nil
+	}
+	switch normalized {
+	case CollectTimingBeforePayment, CollectTimingAfterPayment:
+		return normalized, true, nil
+	default:
+		return "", false, ErrSchemaInvalid
+	}
+}
+
+func extractFieldMaps(rawFields interface{}) ([]map[string]interface{}, bool) {
+	switch list := rawFields.(type) {
+	case []interface{}:
+		out := make([]map[string]interface{}, 0, len(list))
+		for _, item := range list {
+			switch typed := item.(type) {
+			case map[string]interface{}:
+				out = append(out, typed)
+			case jsonmap.JSON:
+				out = append(out, map[string]interface{}(typed))
+			default:
+				return nil, false
+			}
+		}
+		return out, true
+	case []jsonmap.JSON:
+		out := make([]map[string]interface{}, 0, len(list))
+		for _, item := range list {
+			if item == nil {
+				return nil, false
+			}
+			out = append(out, map[string]interface{}(item))
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
 func parseLocaleTextMapStrict(fieldMap map[string]interface{}, key string) (jsonmap.JSON, error) {
 	raw, ok := fieldMap[key]
 	if !ok {
 		return jsonmap.JSON{}, nil
 	}
-	mapValue, ok := raw.(map[string]interface{})
-	if !ok {
+	var mapValue map[string]interface{}
+	switch typed := raw.(type) {
+	case map[string]interface{}:
+		mapValue = typed
+	case jsonmap.JSON:
+		mapValue = map[string]interface{}(typed)
+	default:
 		return nil, ErrSchemaInvalid
 	}
 	result := jsonmap.JSON{}
@@ -550,6 +740,18 @@ func parseBoolFieldStrict(fieldMap map[string]interface{}, key string) (bool, er
 		return false, ErrSchemaInvalid
 	}
 	return value, nil
+}
+
+func parseOptionalBoolFieldStrict(fieldMap map[string]interface{}, key string) (*bool, error) {
+	raw, ok := fieldMap[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	value, ok := raw.(bool)
+	if !ok {
+		return nil, ErrSchemaInvalid
+	}
+	return &value, nil
 }
 
 func parseOptionalNumberStrict(fieldMap map[string]interface{}, key string) (*float64, error) {
@@ -585,17 +787,25 @@ func parseStringOptionsStrict(fieldMap map[string]interface{}, key string) ([]st
 	if !ok {
 		return nil, nil
 	}
-	list, ok := raw.([]interface{})
-	if !ok {
+	var rawStrings []string
+	switch list := raw.(type) {
+	case []interface{}:
+		rawStrings = make([]string, 0, len(list))
+		for _, item := range list {
+			text, ok := item.(string)
+			if !ok {
+				return nil, ErrSchemaInvalid
+			}
+			rawStrings = append(rawStrings, text)
+		}
+	case []string:
+		rawStrings = list
+	default:
 		return nil, ErrSchemaInvalid
 	}
-	options := make([]string, 0, len(list))
+	options := make([]string, 0, len(rawStrings))
 	seen := map[string]struct{}{}
-	for _, item := range list {
-		text, ok := item.(string)
-		if !ok {
-			return nil, ErrSchemaInvalid
-		}
+	for _, text := range rawStrings {
 		text = strings.TrimSpace(text)
 		if text == "" {
 			return nil, ErrSchemaInvalid

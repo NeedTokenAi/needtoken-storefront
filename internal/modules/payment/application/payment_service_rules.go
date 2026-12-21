@@ -159,6 +159,9 @@ func shouldMarkFulfilling(order *orderdomain.Order) bool {
 	if len(order.Items) == 0 {
 		return false
 	}
+	if orderapp.HasPendingPostPayManualForm(order) {
+		return false
+	}
 	for _, item := range order.Items {
 		fulfillmentType := strings.TrimSpace(item.FulfillmentType)
 		if fulfillmentType == "" || fulfillmentType == constants.FulfillmentTypeManual || fulfillmentType == constants.FulfillmentTypeUpstream {

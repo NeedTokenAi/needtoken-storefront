@@ -75,6 +75,15 @@ export function useOrderDetail() {
 
   const debouncedLoadOrder = debounceAsync(loadOrder, 300)
 
+  const handleManualFormSubmitted = (updatedOrder: any) => {
+    if (updatedOrder) {
+      order.value = updatedOrder
+      schedulePollIfPending()
+    } else {
+      void loadOrder(true)
+    }
+  }
+
   const cancelOrder = async () => {
     if (!order.value) return
     const confirmed = await showConfirm({
@@ -111,6 +120,7 @@ export function useOrderDetail() {
     loading,
     order,
     debouncedLoadOrder,
+    handleManualFormSubmitted,
     cancelOrder,
     fulfillmentDownloading,
     handleDownloadFulfillment,

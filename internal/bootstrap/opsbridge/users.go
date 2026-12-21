@@ -13,6 +13,7 @@ import (
 
 	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/modules/catalog/product/manualform"
 	fulfillmentapp "github.com/dujiao-next/internal/modules/fulfillment/application"
 	externalidentitycontract "github.com/dujiao-next/internal/modules/identity/externalidentity/contract"
 	usercontract "github.com/dujiao-next/internal/modules/identity/user/contract"
@@ -688,6 +689,57 @@ func (a *orderActionStoreAdapter) ManualFulfillOrder(orderNo string, input opsco
 		TargetOrderID: targetID,
 		FulfillmentID: created.ID,
 		Status:        created.Status,
+	}, nil
+}
+
+func (a *orderActionStoreAdapter) SubmitOrderManualForm(orderNo string, input opscontract.SubmitOrderManualFormInput) (*opscontract.SubmitOrderManualFormResult, error) {
+	if a.orders == nil || a.orderService == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	order, err := a.findOrderByNo(orderNo)
+	if err != nil {
+		return nil, err
+	}
+	if order == nil {
+		return nil, opscontract.ErrNotFound
+	}
+	updated, err := a.orderService.SubmitPostPayManualForm(orderapp.SubmitPostPayManualFormInput{
+		OrderID:        order.ID,
+		ManualFormData: input.ManualFormData,
+		Source:         "ops",
+		Operator:       strings.TrimSpace(input.Operator),
+		Reason:         strings.TrimSpace(input.Reason),
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, orderapp.ErrOrderNotFound):
+			return nil, opscontract.ErrNotFound
+		case errors.Is(err, orderapp.ErrOrderNotPaid):
+			return nil, &opscontract.InvalidInputError{Code: "order_not_paid", Message: err.Error()}
+		case errors.Is(err, orderapp.ErrManualFormNotRequired):
+			return nil, &opscontract.InvalidInputError{Code: "manual_form_not_required", Message: err.Error()}
+		case errors.Is(err, manualform.ErrSchemaInvalid),
+			errors.Is(err, manualform.ErrRequiredMissing),
+			errors.Is(err, manualform.ErrFieldInvalid),
+			errors.Is(err, manualform.ErrTypeInvalid),
+			errors.Is(err, manualform.ErrOptionInvalid):
+			return nil, &opscontract.InvalidInputError{Code: "manual_form_invalid", Message: err.Error()}
+		case errors.Is(err, orderapp.ErrManualFormLocked):
+			return nil, &opscontract.ConflictError{Code: "manual_form_locked", Message: err.Error()}
+		case errors.Is(err, orderapp.ErrManualFormAlreadyDispatched):
+			return nil, &opscontract.ConflictError{Code: "manual_form_already_dispatched", Message: err.Error()}
+		case errors.Is(err, orderapp.ErrManualFormAlreadySubmitted):
+			return nil, &opscontract.ConflictError{Code: "manual_form_already_submitted", Message: err.Error()}
+		default:
+			return nil, err
+		}
+	}
+	return &opscontract.SubmitOrderManualFormResult{
+		Source:           "storefront",
+		CollectedAt:      time.Now().UTC(),
+		OrderNo:          updated.OrderNo,
+		OrderStatus:      updated.Status,
+		ManualFormStatus: orderapp.OrderManualFormStatus(updated),
 	}, nil
 }
 

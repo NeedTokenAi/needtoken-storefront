@@ -557,21 +557,10 @@ func (s *PaymentService) markOrderPaid(tx paymentcontract.Transaction, order *or
 	}
 	// Persist before leaving the payment transaction: either payment and event
 	// both commit, or neither does. No queue or upstream call is made here.
-	var hasUpstream func(*orderdomain.Order) bool
-	hasUpstream = func(current *orderdomain.Order) bool {
-		for _, item := range current.Items {
-			if item.FulfillmentType == constants.FulfillmentTypeUpstream {
-				return true
-			}
-		}
-		for i := range current.Children {
-			if hasUpstream(&current.Children[i]) {
-				return true
-			}
-		}
-		return false
-	}
-	if hasUpstream(order) {
+	// 仅当存在已就绪（无需等待付款后填表）的 upstream 项，或存在稀缺预留需要确认锁定时，
+	// 才在支付事务内写入 PaidFulfillmentEvent；纯待填表订单待买家提交表单后再原子写入 outbox。
+	reqs, reqErr := paymentcontract.CheckoutRequirements(order)
+	if orderapp.HasReadyUpstreamItems(order) || reqErr != nil || len(reqs) > 0 {
 		if err := tx.Payments().RecordPaidFulfillment(order.ID, now); err != nil {
 			return err
 		}
@@ -618,6 +607,9 @@ func (s *PaymentService) markOrderPaid(tx paymentcontract.Transaction, order *or
 			child.UpdatedAt = now
 		}
 		parentStatus := orderapp.CalcParentStatus(order.Children, constants.OrderStatusPaid)
+		if orderapp.HasPendingPostPayManualForm(order) && parentStatus == constants.OrderStatusFulfilling {
+			parentStatus = constants.OrderStatusPaid
+		}
 		if parentStatus != "" && parentStatus != constants.OrderStatusPaid {
 			if err := orderRepo.UpdateStatus(order.ID, parentStatus, map[string]interface{}{
 				"online_paid_amount": money.FromDecimal(onlineAmount),

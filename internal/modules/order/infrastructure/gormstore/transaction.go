@@ -15,8 +15,10 @@ import (
 	couponcontract "github.com/dujiao-next/internal/modules/coupon/contract"
 	coupongormstore "github.com/dujiao-next/internal/modules/coupon/infrastructure/gormstore"
 	fulfillmentcontract "github.com/dujiao-next/internal/modules/fulfillment/contract"
+	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
 	fulfillmentgormstore "github.com/dujiao-next/internal/modules/fulfillment/infrastructure/gormstore"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
+	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	resellercontract "github.com/dujiao-next/internal/modules/reseller/contract"
 	resellergormstore "github.com/dujiao-next/internal/modules/reseller/infrastructure/gormstore"
 	walletcontract "github.com/dujiao-next/internal/modules/wallet/contract"
@@ -25,6 +27,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type transaction struct {
@@ -145,6 +148,56 @@ func (tx transaction) ExpirePendingPaymentsByOrderIDs(orderIDs []uint, expiredAt
 			"updated_at": expiredAt,
 		})
 	return result.RowsAffected, result.Error
+}
+
+func (tx transaction) HasFulfillmentByOrderIDs(orderIDs []uint) (bool, error) {
+	if len(orderIDs) == 0 {
+		return false, nil
+	}
+	var count int64
+	if err := tx.db.Model(&fulfillmentdomain.Fulfillment{}).
+		Where("deleted_at IS NULL AND order_id IN ?", orderIDs).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (tx transaction) HasProcurementByOrderIDs(orderIDs []uint) (bool, error) {
+	if len(orderIDs) == 0 {
+		return false, nil
+	}
+	var count int64
+	if err := tx.db.Model(&procurementdomain.Order{}).
+		Where("deleted_at IS NULL AND local_order_id IN ?", orderIDs).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// RecordPaidFulfillment 在订单事务内原子写入或重激活 PaidFulfillmentEvent，
+// 确保付款后填表提交后即使进程崩溃也能由 outbox 自动恢复推单。
+func (tx transaction) RecordPaidFulfillment(orderID uint, now time.Time) error {
+	if orderID == 0 {
+		return nil
+	}
+	event := paymentdomain.PaidFulfillmentEvent{
+		OrderID:       orderID,
+		NextAttemptAt: now,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	return tx.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "order_id"}},
+		DoUpdates: clause.Assignments(map[string]interface{}{
+			"completed_at":    nil,
+			"lease_id":        "",
+			"lease_until":     nil,
+			"next_attempt_at": now,
+			"updated_at":      now,
+		}),
+	}).Create(&event).Error
 }
 
 func (s *Store) WithinTransaction(fn func(ordercontract.Transaction) error) error {

@@ -14,11 +14,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// GuestOrderQuery 游客订单只读端口。
+// GuestOrderQuery 游客订单只读与付款后填表端口。
 type GuestOrderQuery interface {
 	ListOrdersByGuestForTenant(tenant reseller.TenantContext, email, password string, page, pageSize int) ([]orderdomain.Order, int64, error)
 	GetOrderByGuestOrderNoForTenant(tenant reseller.TenantContext, orderNo, email, password string) (*orderdomain.Order, error)
 	GetAnyOrderByGuestOrderNoForTenant(tenant reseller.TenantContext, orderNo, email, password string) (*orderdomain.Order, error)
+	SubmitPostPayManualForm(input SubmitManualFormInput) (*orderdomain.Order, error)
 }
 
 // GuestHandler 处理前台游客订单只读 HTTP。
@@ -113,6 +114,59 @@ func (h *GuestHandler) GetGuestOrderByOrderNo(c *gin.Context) {
 	orderDetail := orderpresenter.NewOrderDetailTruncated(order)
 	enrichOrderWithAllowedChannels(h.payments, order, &orderDetail)
 	enrichOrderWithRefundRecords(h.refunds, order, &orderDetail)
+	response.Success(c, orderDetail)
+}
+
+// SubmitGuestManualForm 游客付款后提交人工交付表单。
+func (h *GuestHandler) SubmitGuestManualForm(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("X-Content-Type-Options", "nosniff")
+
+	email, password, ok := ginutil.GetGuestCredentials(c)
+	if !ok || email == "" {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.guest_email_required", nil)
+		return
+	}
+	if password == "" {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.guest_password_required", nil)
+		return
+	}
+	orderNo := strings.TrimSpace(c.Param("order_no"))
+	if orderNo == "" {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.order_item_invalid", nil)
+		return
+	}
+
+	var req SubmitManualFormRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+
+	found, err := h.orders.GetOrderByGuestOrderNoForTenant(tenantFromRequest(c), orderNo, email, password)
+	if err != nil {
+		if errors.Is(err, ErrGuestOrderNotFound) {
+			ginutil.RespondError(c, response.CodeNotFound, "error.guest_order_not_found", nil)
+			return
+		}
+		ginutil.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+		return
+	}
+
+	updated, err := h.orders.SubmitPostPayManualForm(SubmitManualFormInput{
+		OrderID:        found.ID,
+		ManualFormData: req.ManualFormData,
+		Source:         "guest",
+	})
+	if err != nil {
+		respondSubmitManualFormError(c, err, true)
+		return
+	}
+
+	orderDetail := orderpresenter.NewOrderDetailTruncated(updated)
+	enrichOrderWithAllowedChannels(h.payments, updated, &orderDetail)
+	enrichOrderWithRefundRecords(h.refunds, updated, &orderDetail)
 	response.Success(c, orderDetail)
 }
 

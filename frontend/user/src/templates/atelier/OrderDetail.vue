@@ -80,6 +80,9 @@
           </div>
         </section>
 
+        <PostPayManualFormPanel :order="order" @submitted="handleManualFormSubmitted" />
+        <SubscriptionAuthorizationPanel :order="order" />
+
         <AtelierOrderBody
           :order="order"
           show-wallet-fields
@@ -119,6 +122,8 @@
 </template>
 
 <script setup lang="ts">
+import PostPayManualFormPanel from '../../components/order/PostPayManualFormPanel.vue'
+import SubscriptionAuthorizationPanel from '../../components/SubscriptionAuthorizationPanel.vue'
 import OrderAfterSalesPanel from '../../components/OrderAfterSalesPanel.vue'
 import { useI18n } from 'vue-i18n'
 import { Badge } from '@/components/ui/badge'
@@ -131,7 +136,7 @@ import { useOrderDetail } from '../../composables/useOrderDetail'
 const { t } = useI18n()
 
 const {
-  loading, order, debouncedLoadOrder, cancelOrder,
+  loading, order, debouncedLoadOrder, handleManualFormSubmitted, cancelOrder,
   statusLabel, statusVariant, fulfillmentTypeLabelText, fulfillmentStatusLabelText,
   formatDate, getLocalizedText, formatMoney, formatDiscountMoney, hasDiscountAmount, hasAmount,
   refundReasonText, showRefundRecordsCard, refundRecords, showTimeCard,

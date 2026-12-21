@@ -1,4 +1,5 @@
 import { requiresOnlinePayment } from '../utils/subscriptionAuthorization'
+import { isAfterPaymentManualFormSchema } from '../utils/postPayManualForm'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -419,6 +420,10 @@ export function useCheckout(options: {
   const manualFormProducts = computed<ManualFormProduct[]>(() => {
     const grouped = new Map<number, ManualFormProduct>()
     cartItems.value.forEach((item) => {
+      // 付款后填写（collect_timing === 'after_payment'）的商品不在下单前采集，留至订单详情页填写
+      if (isAfterPaymentManualFormSchema(item.manualFormSchema)) {
+        return
+      }
       // 按 schema 而非交付类型判断：对接商品对外展示为 auto 时也可能需要交付资料
       const fields = normalizeManualFormSchema(item.manualFormSchema)
       if (fields.length === 0) {
@@ -444,6 +449,14 @@ export function useCheckout(options: {
     })
     return Array.from(grouped.values())
   })
+
+  const hasPostPayManualFormProducts = computed(() =>
+    cartItems.value.some(
+      (item) =>
+        isAfterPaymentManualFormSchema(item.manualFormSchema) &&
+        normalizeManualFormSchema(item.manualFormSchema).length > 0,
+    ),
+  )
 
   watch(manualFormProducts, (products) => {
     const nextData: Record<string, Record<string, any>> = {}
@@ -1224,6 +1237,7 @@ export function useCheckout(options: {
     checkoutItemHasPriceDiscount,
     // manual form
     manualFormProducts,
+    hasPostPayManualFormProducts,
     manualFormData,
     submitAttempted,
     getManualFieldLabel,

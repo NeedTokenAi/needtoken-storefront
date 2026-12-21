@@ -83,6 +83,7 @@ func registerChannelRoutes(
 		channelAPI.POST("/needtoken-ops/slo/revoke-user", opsHandler.RevokeUserSLO)
 		channelAPI.POST("/needtoken-ops/orders/:order_no/manual-confirm-payment", opsHandler.ManualConfirmPayment)
 		channelAPI.POST("/needtoken-ops/orders/:order_no/manual-fulfill", opsHandler.ManualFulfillOrder)
+		channelAPI.POST("/needtoken-ops/orders/:order_no/manual-form", opsHandler.SubmitOrderManualForm)
 		channelAPI.PATCH("/needtoken-ops/orders/:order_no/status", opsHandler.UpdateOrderStatus)
 		channelAPI.POST("/needtoken-ops/procurement/:id/retry", opsHandler.RetryProcurement)
 		channelAPI.GET("/needtoken-ops/users", opsHandler.Users)

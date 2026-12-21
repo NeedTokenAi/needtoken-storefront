@@ -80,15 +80,16 @@ func (h *Handler) Orders(c *gin.Context) {
 		return
 	}
 	filter := opscontract.OrdersFilter{
-		Page:            page,
-		PageSize:        size,
-		Status:          strings.TrimSpace(c.Query("status")),
-		OrderNo:         strings.TrimSpace(c.Query("order_no")),
-		Keyword:         strings.TrimSpace(c.Query("keyword")),
-		FulfillmentType: strings.TrimSpace(c.Query("fulfillment_type")),
-		BuyerType:       strings.TrimSpace(c.Query("buyer_type")),
-		PaymentChannel:  strings.TrimSpace(c.Query("payment_channel")),
-		ClientIP:        strings.TrimSpace(c.Query("client_ip")),
+		Page:             page,
+		PageSize:         size,
+		Status:           strings.TrimSpace(c.Query("status")),
+		OrderNo:          strings.TrimSpace(c.Query("order_no")),
+		Keyword:          strings.TrimSpace(c.Query("keyword")),
+		FulfillmentType:  strings.TrimSpace(c.Query("fulfillment_type")),
+		ManualFormStatus: strings.TrimSpace(c.Query("manual_form_status")),
+		BuyerType:        strings.TrimSpace(c.Query("buyer_type")),
+		PaymentChannel:   strings.TrimSpace(c.Query("payment_channel")),
+		ClientIP:         strings.TrimSpace(c.Query("client_ip")),
 	}
 	if rawCat := strings.TrimSpace(c.Query("category_id")); rawCat != "" {
 		if id, err := strconv.ParseUint(rawCat, 10, 64); err == nil {
@@ -163,6 +164,24 @@ func (h *Handler) ManualFulfillOrder(c *gin.Context) {
 		return
 	}
 	result, err := h.bridge.ManualFulfillOrder(c.Param("order_no"), req)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+func (h *Handler) SubmitOrderManualForm(c *gin.Context) {
+	if h.bridge == nil {
+		fail(c, opscontract.ErrNotConfigured)
+		return
+	}
+	var req opscontract.SubmitOrderManualFormInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, opscontract.ErrInvalidInput)
+		return
+	}
+	result, err := h.bridge.SubmitOrderManualForm(c.Param("order_no"), req)
 	if err != nil {
 		fail(c, err)
 		return
