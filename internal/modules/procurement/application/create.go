@@ -8,6 +8,7 @@ import (
 
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/logger"
+	"github.com/dujiao-next/internal/modules/catalog/product/manualform"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	"github.com/dujiao-next/internal/shared/reservationterms"
@@ -178,12 +179,16 @@ func (s *Service) createProcurementForSingleOrder(order *procurementdomain.Local
 	return nil
 }
 
-// hasUpstreamItems 检查订单是否包含上游交付类型的商品
+// hasUpstreamItems 检查订单是否包含已就绪（无需等待付款后填表）的上游交付类型商品
 func (s *Service) hasUpstreamItems(order *procurementdomain.LocalOrder) bool {
+	hasUpstream := false
 	for _, item := range order.Items {
+		if manualform.NeedsPostPaySubmission(item.ManualFormSchemaSnapshotJSON, item.ManualFormSubmissionJSON, item.SKUSnapshot) {
+			return false
+		}
 		if strings.TrimSpace(item.FulfillmentType) == constants.FulfillmentTypeUpstream {
-			return true
+			hasUpstream = true
 		}
 	}
-	return false
+	return hasUpstream
 }

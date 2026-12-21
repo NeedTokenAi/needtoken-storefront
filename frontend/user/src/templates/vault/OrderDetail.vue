@@ -46,6 +46,7 @@
         </div>
       </div>
 
+      <PostPayManualFormPanel :order="order" @submitted="handleManualFormSubmitted" />
       <SubscriptionAuthorizationPanel :order="order" />
 
       <VaultOrderBody
@@ -60,6 +61,7 @@
 </template>
 
 <script setup lang="ts">
+import PostPayManualFormPanel from "../../components/order/PostPayManualFormPanel.vue"
 import SubscriptionAuthorizationPanel from "../../components/SubscriptionAuthorizationPanel.vue"
 import OrderAfterSalesPanel from "../../components/OrderAfterSalesPanel.vue"
 import { useI18n } from 'vue-i18n'
@@ -72,7 +74,7 @@ import { useOrderDetail } from '../../composables/useOrderDetail'
 const { t } = useI18n()
 
 const {
-  loading, order, debouncedLoadOrder, cancelOrder, fulfillmentDownloading, handleDownloadFulfillment,
+  loading, order, debouncedLoadOrder, handleManualFormSubmitted, cancelOrder, fulfillmentDownloading, handleDownloadFulfillment,
   statusLabel, statusVariant, formatDate, formatMoney,
 } = useOrderDetail()
 </script>

@@ -197,6 +197,7 @@ func registerStorefrontRoutes(
 	guestWrite.Use(middleware.RateLimitMiddleware(redisClient, guestWriteRule, middleware.KeyByIP))
 	{
 		ordertransport.RegisterGuestCreateRoute(guestWrite, orderCreateHandler)
+		ordertransport.RegisterGuestManualFormRoute(guestWrite, guestOrderHandler)
 		authorizationtransport.RegisterGuestWriteRoutes(guestWrite, authorizationHandler)
 		assetclaimtransport.RegisterGuestWriteRoutes(guestWrite, assetClaimHandler)
 		aftersalestransport.RegisterGuestWriteRoutes(guestWrite, afterSalesHandler)
@@ -272,6 +273,7 @@ func registerStorefrontRoutes(
 		aftersalestransport.RegisterMemberReadRoutes(user, afterSalesHandler)
 		aftersalestransport.RegisterMemberWriteRoutes(authorizationUser, afterSalesHandler)
 		ordertransport.RegisterUserCancelRoute(user, userOrderHandler)
+		ordertransport.RegisterUserManualFormRoute(authorizationUser, userOrderHandler)
 		paymenttransport.RegisterUserWriteRoutes(user, paymentWriteHandler)
 		paymenttransport.RegisterUserLatestRoute(user, paymentLatestHandler)
 		wallettransport.RegisterUserRoutes(user, userWalletHandler)

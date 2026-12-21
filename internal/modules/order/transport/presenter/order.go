@@ -1,9 +1,11 @@
 package presenter
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/modules/catalog/product/manualform"
 	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 
@@ -65,6 +67,7 @@ func NewOrderSummaryList(orders []orderdomain.Order) []OrderSummary {
 type OrderDetail struct {
 	InvoiceRequest           *orderdomain.InvoiceRequest `json:"invoice_request,omitempty"`
 	OrderNo                  string                      `json:"order_no"`
+	BuyerEmail               string                      `json:"buyer_email,omitempty"`
 	GuestEmail               string                      `json:"guest_email,omitempty"`
 	GuestLocale              string                      `json:"guest_locale,omitempty"`
 	Status                   string                      `json:"status"`
@@ -171,6 +174,7 @@ type OrderItemResp struct {
 	PromotionDiscountAmount  money.Amount      `json:"promotion_discount_amount"`
 	WholesaleDiscountAmount  money.Amount      `json:"wholesale_discount_amount"`
 	FulfillmentType          string            `json:"fulfillment_type"`
+	ManualFormKey            string            `json:"manual_form_key,omitempty"`
 	ManualFormSchemaSnapshot jsonmap.JSON      `json:"manual_form_schema_snapshot"`
 	ManualFormSubmission     jsonmap.JSON      `json:"manual_form_submission"`
 	// Instructions 交付使用说明（多语言 raw JSON，与 Title 字段契约一致，由前端按 locale 解析）。
@@ -183,6 +187,14 @@ func newOrderItemResp(item *orderdomain.OrderItem) OrderItemResp {
 	ft := item.FulfillmentType
 	if ft == "upstream" {
 		ft = "manual"
+	}
+	manualFormKey := ""
+	if manualform.HasFields(item.ManualFormSchemaSnapshotJSON) {
+		if item.ProductID > 0 {
+			manualFormKey = strconv.FormatUint(uint64(item.ProductID), 10)
+		} else if item.ID > 0 {
+			manualFormKey = "item:" + strconv.FormatUint(uint64(item.ID), 10)
+		}
 	}
 	return OrderItemResp{
 		Title:                    item.TitleJSON,
@@ -198,6 +210,7 @@ func newOrderItemResp(item *orderdomain.OrderItem) OrderItemResp {
 		PromotionDiscountAmount:  item.PromotionDiscount,
 		WholesaleDiscountAmount:  item.WholesaleDiscount,
 		FulfillmentType:          ft,
+		ManualFormKey:            manualFormKey,
 		ManualFormSchemaSnapshot: item.ManualFormSchemaSnapshotJSON,
 		ManualFormSubmission:     item.ManualFormSubmissionJSON,
 		Instructions:             item.InstructionsJSON,

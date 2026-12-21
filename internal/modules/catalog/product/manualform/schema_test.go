@@ -293,3 +293,117 @@ func TestValidateAndNormalizeManualFormRegexLiteralIgnoreCase(t *testing.T) {
 		t.Fatalf("unexpected code value: %v", normalizedSubmission["code"])
 	}
 }
+
+func TestCollectTimingAndPostPayHelpers(t *testing.T) {
+	defaultSchema := jsonmap.JSON{
+		"fields": []interface{}{
+			map[string]interface{}{
+				"key":      "target_account_email",
+				"type":     "email",
+				"required": true,
+			},
+		},
+	}
+	if got := CollectTiming(defaultSchema); got != CollectTimingBeforePayment {
+		t.Fatalf("expected default collect_timing=%s, got %q", CollectTimingBeforePayment, got)
+	}
+	if IsAfterPayment(defaultSchema) {
+		t.Fatal("default schema must not be after_payment")
+	}
+	if NeedsPostPaySubmission(defaultSchema, nil, nil) {
+		t.Fatal("before_payment schema must not need post-pay submission")
+	}
+	if got := ItemManualFormStatus(defaultSchema, nil, nil); got != StatusNotRequired {
+		t.Fatalf("expected not_required for before_payment, got %q", got)
+	}
+
+	afterSchema := jsonmap.JSON{
+		"collect_timing": "after_payment",
+		"fields": []interface{}{
+			map[string]interface{}{
+				"key":                 "target_account_email",
+				"type":                "email",
+				"required":            true,
+				"suggest_order_email": false,
+			},
+			map[string]interface{}{
+				"key":      "fulfillment_note",
+				"type":     "textarea",
+				"required": false,
+				"max_len":  300,
+			},
+		},
+	}
+	normalized, err := NormalizeSchema(afterSchema)
+	if err != nil {
+		t.Fatalf("NormalizeSchema after_payment failed: %v", err)
+	}
+	if got := CollectTiming(normalized); got != CollectTimingAfterPayment {
+		t.Fatalf("expected after_payment, got %q", got)
+	}
+	if !IsAfterPayment(normalized) {
+		t.Fatal("expected IsAfterPayment=true")
+	}
+	fields := normalized["fields"].([]jsonmap.JSON)
+	if v, ok := fields[0]["suggest_order_email"].(bool); !ok || v {
+		t.Fatalf("expected suggest_order_email=false preserved, got %#v", fields[0]["suggest_order_email"])
+	}
+	// 内存规范化后的 schema 必须能直接二次校验与 NeedsPostPaySubmission 判定
+	if !NeedsPostPaySubmission(normalized, jsonmap.JSON{}, jsonmap.JSON{}) {
+		t.Fatal("expected NeedsPostPaySubmission=true before submission")
+	}
+	if got := ItemManualFormStatus(normalized, jsonmap.JSON{}, jsonmap.JSON{}); got != StatusPendingBuyer {
+		t.Fatalf("expected pending_buyer, got %q", got)
+	}
+	// 有提交时间戳标记即不再待填
+	if NeedsPostPaySubmission(normalized, jsonmap.JSON{}, jsonmap.JSON{SKUSnapshotSubmittedAtKey: "2026-12-21T00:00:00Z"}) {
+		t.Fatal("expected NeedsPostPaySubmission=false when manual_form_submitted_at is present")
+	}
+	if !HasSubmittedMarker(jsonmap.JSON{SKUSnapshotSubmittedAtKey: "2026-12-21T00:00:00Z"}) {
+		t.Fatal("expected HasSubmittedMarker=true")
+	}
+	if HasSubmittedMarker(jsonmap.JSON{SKUSnapshotSubmittedAtKey: "   "}) {
+		t.Fatal("blank submitted_at must not count as submitted marker")
+	}
+	// 无标记但提交值已有效通过校验时，不再待填
+	_, normalizedSub, err := ValidateAndNormalize(normalized, jsonmap.JSON{"target_account_email": "buyer@example.com"})
+	if err != nil {
+		t.Fatalf("ValidateAndNormalize on normalized schema failed: %v", err)
+	}
+	if NeedsPostPaySubmission(normalized, normalizedSub, jsonmap.JSON{}) {
+		t.Fatal("expected NeedsPostPaySubmission=false when valid submission exists")
+	}
+	if got := ItemManualFormStatus(normalized, normalizedSub, jsonmap.JSON{}); got != StatusSubmitted {
+		t.Fatalf("expected submitted, got %q", got)
+	}
+
+	// 非法 collect_timing 与非 bool suggest_order_email 必须拒绝
+	if _, err := NormalizeSchema(jsonmap.JSON{
+		"collect_timing": "during_payment",
+		"fields":         []interface{}{},
+	}); !errors.Is(err, ErrSchemaInvalid) {
+		t.Fatalf("expected ErrSchemaInvalid for invalid collect_timing, got %v", err)
+	}
+	if _, err := NormalizeSchema(jsonmap.JSON{
+		"fields": []interface{}{
+			map[string]interface{}{
+				"key":                 "email",
+				"type":                "email",
+				"suggest_order_email": "yes",
+			},
+		},
+	}); !errors.Is(err, ErrSchemaInvalid) {
+		t.Fatalf("expected ErrSchemaInvalid for non-bool suggest_order_email, got %v", err)
+	}
+
+	// ResolveOrderManualFormStatus 聚合校验
+	if got := ResolveOrderManualFormStatus(true, []string{StatusNotRequired, StatusPendingBuyer}); got != StatusPendingBuyer {
+		t.Fatalf("expected pending_buyer in awaiting window, got %q", got)
+	}
+	if got := ResolveOrderManualFormStatus(false, []string{StatusPendingBuyer}); got != StatusNotRequired {
+		t.Fatalf("expected not_required outside awaiting window, got %q", got)
+	}
+	if got := ResolveOrderManualFormStatus(true, []string{StatusNotRequired, StatusSubmitted}); got != StatusSubmitted {
+		t.Fatalf("expected submitted, got %q", got)
+	}
+}

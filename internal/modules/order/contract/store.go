@@ -3,6 +3,7 @@ package contract
 import (
 	"time"
 
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
 
@@ -52,6 +53,7 @@ type Store interface {
 	CountPendingMemberByRiskIP(riskIP string) (int64, error)
 	SumPendingGuestQuantityByRiskIP(riskIP string, productIDs []uint) (map[uint]int64, error)
 	UpdateFields(id uint, updates map[string]interface{}) error
+	UpdateOrderItemManualForm(itemID uint, submission jsonmap.JSON, skuSnapshot jsonmap.JSON, updatedAt time.Time) error
 	UpdateChildrenStatus(parentID uint, targetStatus string, now time.Time) (int64, error)
 	UpdateFieldsWhereWalletPaid(id uint, updates map[string]interface{}) (int64, error)
 	GetByIDForUpdate(id uint) (*orderdomain.Order, error)
@@ -104,4 +106,7 @@ type Transaction interface {
 	ResellerAccounting() resellercontract.AccountingLedgerStore
 	ListPendingPaymentsByOrderIDs(orderIDs []uint) ([]CanceledPaymentSnapshot, error)
 	ExpirePendingPaymentsByOrderIDs(orderIDs []uint, expiredAt time.Time) (int64, error)
+	HasFulfillmentByOrderIDs(orderIDs []uint) (bool, error)
+	HasProcurementByOrderIDs(orderIDs []uint) (bool, error)
+	RecordPaidFulfillment(orderID uint, now time.Time) error
 }

@@ -36,6 +36,7 @@ type UserOrderQuery interface {
 	GetOrderByUserOrderNoForTenant(tenant reseller.TenantContext, orderNo string, userID uint) (*orderdomain.Order, error)
 	GetAnyOrderByUserOrderNoForTenant(tenant reseller.TenantContext, orderNo string, userID uint) (*orderdomain.Order, error)
 	CancelOrder(orderID uint, userID uint) (*orderdomain.Order, error)
+	SubmitPostPayManualForm(input SubmitManualFormInput) (*orderdomain.Order, error)
 }
 
 // AvailablePaymentChannelFilter 可用支付渠道过滤。
@@ -165,9 +166,69 @@ func (h *UserHandler) GetOrderByOrderNo(c *gin.Context) {
 	}
 
 	orderDetail := orderpresenter.NewOrderDetailTruncated(order)
+	enrichOrderWithBuyerEmail(h.users, uid, &orderDetail)
 	enrichOrderWithAllowedChannels(h.payments, order, &orderDetail)
 	enrichOrderWithRefundRecords(h.refunds, order, &orderDetail)
 	response.Success(c, orderDetail)
+}
+
+// SubmitManualForm 会员付款后提交人工交付表单。
+func (h *UserHandler) SubmitManualForm(c *gin.Context) {
+	uid, ok := ginutil.GetUserID(c)
+	if !ok {
+		return
+	}
+
+	orderNo := strings.TrimSpace(c.Param("order_no"))
+	if orderNo == "" {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.order_item_invalid", nil)
+		return
+	}
+
+	var req SubmitManualFormRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+
+	found, err := h.orders.GetOrderByUserOrderNoForTenant(tenantFromRequest(c), orderNo, uid)
+	if err != nil {
+		if errors.Is(err, ErrOrderNotFound) {
+			ginutil.RespondError(c, response.CodeNotFound, "error.order_not_found", nil)
+			return
+		}
+		ginutil.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+		return
+	}
+
+	updated, err := h.orders.SubmitPostPayManualForm(SubmitManualFormInput{
+		OrderID:        found.ID,
+		ManualFormData: req.ManualFormData,
+		Source:         "member",
+	})
+	if err != nil {
+		respondSubmitManualFormError(c, err, false)
+		return
+	}
+
+	orderDetail := orderpresenter.NewOrderDetailTruncated(updated)
+	enrichOrderWithBuyerEmail(h.users, uid, &orderDetail)
+	enrichOrderWithAllowedChannels(h.payments, updated, &orderDetail)
+	enrichOrderWithRefundRecords(h.refunds, updated, &orderDetail)
+	response.Success(c, orderDetail)
+}
+
+func enrichOrderWithBuyerEmail(users UserLookup, userID uint, detail *orderpresenter.OrderDetail) {
+	if users == nil || userID == 0 || detail == nil {
+		return
+	}
+	user, err := users.GetByID(userID)
+	if err != nil || user == nil {
+		return
+	}
+	if email := strings.TrimSpace(user.Email); email != "" {
+		detail.BuyerEmail = email
+	}
 }
 
 // DownloadFulfillment 下载订单交付内容（登录用户）

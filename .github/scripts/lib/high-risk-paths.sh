@@ -29,7 +29,9 @@ is_high_risk_path() {
     internal/constants/constants.go | internal/app/bootstrap.go | internal/app/paid_fulfillment_service.go | internal/app/queue_fallback_service.go | internal/app/radar_notify_service.go | \
       internal/shared/fulfillmentterms/* | internal/shared/asyncfallback/* | \
       internal/modules/procurement/application/* | internal/modules/procurement/contract/* | \
+      internal/modules/procurement/domain/* | internal/modules/procurement/infrastructure/orderreader/reader.go | \
       internal/modules/procurement/infrastructure/paymentguard/* | internal/modules/procurement/infrastructure/queueadapter/enqueuer.go | \
+      internal/modules/catalog/product/manualform/* | \
       internal/modules/notification/infrastructure/asyncqueue/dispatch.go | \
       frontend/user/src/composables/usePayment.ts | \
       frontend/user/src/i18n/locales/en-US.json | \
@@ -38,6 +40,7 @@ is_high_risk_path() {
       frontend/user/tests/moinCashEmbed.test.ts | \
       frontend/user/tests/offerPaymentCatalog.test.ts | \
       frontend/user/tests/paymentDevice.test.ts | \
+      frontend/user/tests/postPayManualForm.test.ts | \
       frontend/user/tests/subscriptionAuthorization.test.ts | \
       internal/app/container/services_integration.go | \
       internal/architecture/catalog_module_structure_test.go | \
@@ -55,7 +58,7 @@ is_high_risk_path() {
       internal/modules/catalog/mapping/integrationtest/admin_http_test.go | \
       internal/modules/catalog/product/transport/http/public_view.go | \
       internal/app/container/bootstrap.go | internal/app/container/bootstrap_test.go | \
-      internal/app/container/container.go | internal/app/container/repositories.go | internal/app/container/services_application.go | \
+      internal/app/container/container.go | internal/app/container/repositories.go | internal/app/container/services_application.go | internal/app/container/services_wiring.go | \
       internal/modules/diagnostics/* | internal/modules/radarsubscription/* | \
       internal/modules/notification/infrastructure/smtp/radar_reset_template.go | \
       internal/modules/opsbridge/* | internal/modules/apipublic/* | internal/modules/usersession/* | \
@@ -75,6 +78,9 @@ is_high_risk_path() {
       frontend/user/src/api/radar.ts | frontend/user/src/api/wallet.ts | frontend/user/src/api/redemption.ts | frontend/user/src/api/types.ts | frontend/user/src/api/index.ts | \
       frontend/user/src/style.css | frontend/user/src/components/ui/select/SelectContent.vue | \
       frontend/user/src/components/checkout/CheckoutManualForm.vue | \
+      frontend/user/src/components/order/PostPayManualFormPanel.vue | \
+      frontend/user/src/utils/postPayManualForm.ts | \
+      frontend/user/src/views/Checkout.vue | \
       frontend/user/src/composables/useCheckout.ts | \
       frontend/user/src/composables/useProductDetail.ts | \
       frontend/user/src/composables/useCart.ts | \

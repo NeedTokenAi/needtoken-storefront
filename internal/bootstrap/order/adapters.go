@@ -72,6 +72,17 @@ func (a orderAdminQueryAdapter) UpdateOrderStatus(orderID uint, status string) (
 	return order, mapOrderTransportError(err)
 }
 
+func (a orderAdminQueryAdapter) SubmitPostPayManualForm(input ordertransport.SubmitManualFormInput) (*orderdomain.Order, error) {
+	order, err := a.orders.SubmitPostPayManualForm(orderapp.SubmitPostPayManualFormInput{
+		OrderID:        input.OrderID,
+		ManualFormData: input.ManualFormData,
+		Source:         input.Source,
+		Operator:       input.Operator,
+		Reason:         input.Reason,
+	})
+	return order, mapOrderTransportError(err)
+}
+
 type orderAdminUserAdapter struct {
 	users usercontract.Store
 }
@@ -171,6 +182,17 @@ func (a orderUserQueryAdapter) CancelOrder(orderID uint, userID uint) (*orderdom
 	return order, mapOrderTransportError(err)
 }
 
+func (a orderUserQueryAdapter) SubmitPostPayManualForm(input ordertransport.SubmitManualFormInput) (*orderdomain.Order, error) {
+	order, err := a.orders.SubmitPostPayManualForm(orderapp.SubmitPostPayManualFormInput{
+		OrderID:        input.OrderID,
+		ManualFormData: input.ManualFormData,
+		Source:         input.Source,
+		Operator:       input.Operator,
+		Reason:         input.Reason,
+	})
+	return order, mapOrderTransportError(err)
+}
+
 type orderUserPaymentChannelAdapter struct {
 	payments *paymentapp.PaymentService
 }
@@ -224,6 +246,17 @@ func (a orderGuestQueryAdapter) GetOrderByGuestOrderNoForTenant(tenant reseller.
 
 func (a orderGuestQueryAdapter) GetAnyOrderByGuestOrderNoForTenant(tenant reseller.TenantContext, orderNo, email, password string) (*orderdomain.Order, error) {
 	order, err := a.orders.GetAnyOrderByGuestOrderNoForTenant(tenant, orderNo, email, password)
+	return order, mapOrderTransportError(err)
+}
+
+func (a orderGuestQueryAdapter) SubmitPostPayManualForm(input ordertransport.SubmitManualFormInput) (*orderdomain.Order, error) {
+	order, err := a.orders.SubmitPostPayManualForm(orderapp.SubmitPostPayManualFormInput{
+		OrderID:        input.OrderID,
+		ManualFormData: input.ManualFormData,
+		Source:         input.Source,
+		Operator:       input.Operator,
+		Reason:         input.Reason,
+	})
 	return order, mapOrderTransportError(err)
 }
 
@@ -537,6 +570,11 @@ func mapOrderTransportError(err error) error {
 		{orderrefund.ErrRefundOperationInvalid, ordertransport.ErrRefundOperationInvalid},
 		{orderapp.ErrOrderNotFound, ordertransport.ErrOrderNotFound},
 		{orderapp.ErrOrderStatusInvalid, ordertransport.ErrOrderStatusInvalid},
+		{orderapp.ErrOrderNotPaid, ordertransport.ErrOrderNotPaid},
+		{orderapp.ErrManualFormLocked, ordertransport.ErrManualFormLocked},
+		{orderapp.ErrManualFormAlreadyDispatched, ordertransport.ErrManualFormAlreadyDispatched},
+		{orderapp.ErrManualFormAlreadySubmitted, ordertransport.ErrManualFormAlreadySubmitted},
+		{orderapp.ErrManualFormNotRequired, ordertransport.ErrManualFormNotRequired},
 		{orderapp.ErrOrderFetchFailed, ordertransport.ErrOrderFetchFailed},
 		{orderapp.ErrGuestOrderNotFound, ordertransport.ErrGuestOrderNotFound},
 		{orderapp.ErrOrderCancelNotAllowed, ordertransport.ErrOrderCancelNotAllowed},

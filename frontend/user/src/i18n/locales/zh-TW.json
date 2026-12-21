@@ -1,4 +1,27 @@
 {
+  "postPayManualForm": {
+    "title": "最後一步：填寫儲值帳號資訊",
+    "subtitle": "提交後將立即進入代充履約流程，支援一鍵複用下單聯絡信箱。",
+    "statusBadge": "已付款 · 待填表",
+    "stepsAriaLabel": "代充履約進度步驟",
+    "steps": {
+      "paid": "1. 付款完成",
+      "fillInfo": "2. 填寫儲值帳號資訊",
+      "fulfill": "3. 自動 / 人工代充"
+    },
+    "useOrderEmailOption": "使用下單聯絡信箱",
+    "recommendedBadge": "預設推薦",
+    "useOtherEmailOption": "更換為其他儲值信箱",
+    "useOtherEmailHint": "如為其他帳號儲值，可在此填寫目標信箱",
+    "customEmailPlaceholder": "請輸入需要儲值的目標帳號信箱",
+    "neverSharePasswordHint": "請僅填寫目標帳號信箱，切勿填寫帳號密碼或驗證碼。",
+    "lockNotice": "資訊提交後即鎖定並秒級推單，如需修改請聯絡客服處理。",
+    "submitAction": "提交並開始儲值",
+    "submittingAction": "正在提交…",
+    "submittedTitle": "儲值帳號資訊已提交並鎖定",
+    "submittedDescription": "系統已為您推送至履約佇列；若該方案需進一步帳號授權，下方將自動顯示下一步指引。",
+    "submitFailed": "提交失敗，請檢查表單內容後重試。"
+  },
   "subscriptionAuthorization": {
     "title": "訂閱辦理授權",
     "description": "訂單 {order} 的授權僅用於本次指定帳號與方案",
@@ -1415,6 +1438,7 @@
       "password": "訂單密碼：請自行設置一個複雜密碼並妥善保管，該密碼用於您在購買之後，通過“遊客查單”菜單，查詢您所購買的商品"
     },
     "manualFormTitle": "交付資訊填寫",
+    "postPayManualFormHint": "付款後填寫儲值帳號信箱，支援一鍵複用下單信箱",
     "manualFormTip": "人工交付資訊按商品收集：同一商品購買多個 SKU 時僅需填寫一次。",
     "manualFormAppliesToSkuCount": "適用於已選 {count} 個 SKU",
     "manualFormSelectPlaceholder": "請選擇",
@@ -5108,6 +5132,7 @@
       "contactEmailLabel": "聯絡信箱",
       "contactEmailPlaceholder": "name{'@'}example.com",
       "contactEmailHint": "訂單進度、交付憑證與售後通知均發送至此信箱，替他人購買也請填寫本人信箱。",
+      "postPayManualFormHint": "付款後填寫儲值帳號信箱，支援一鍵複用下單信箱",
       "contactEmailRequired": "請先填寫有效的聯絡信箱。",
       "haveAccountLogin": "已有帳號？登入",
       "customPasswordToggle": "自訂查單密碼（預設自動產生）",

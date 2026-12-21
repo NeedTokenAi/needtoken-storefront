@@ -54,6 +54,7 @@
         </div>
       </div>
 
+      <PostPayManualFormPanel :order="order" :guest-auth="auth" @submitted="handleManualFormSubmitted" />
       <SubscriptionAuthorizationPanel :order="order" :guest-auth="auth" />
 
       <VaultOrderBody
@@ -68,6 +69,7 @@
 </template>
 
 <script setup lang="ts">
+import PostPayManualFormPanel from "../../components/order/PostPayManualFormPanel.vue"
 import SubscriptionAuthorizationPanel from "../../components/SubscriptionAuthorizationPanel.vue"
 import OrderAfterSalesPanel from "../../components/OrderAfterSalesPanel.vue"
 import { useI18n } from 'vue-i18n'
@@ -81,7 +83,7 @@ import { useGuestOrderDetail } from '../../composables/useGuestOrderDetail'
 const { t } = useI18n()
 
 const {
-  order, authError, auth, viewState, handleAuthSubmit, clearAuth,
+  order, authError, auth, viewState, handleAuthSubmit, handleManualFormSubmitted, clearAuth,
   fulfillmentDownloading, handleDownloadFulfillment,
   statusLabel, statusVariant, formatDate, formatMoney,
 } = useGuestOrderDetail()

@@ -10,6 +10,7 @@ func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
 	authorized.GET("/orders", handler.AdminListOrders)
 	authorized.GET("/orders/:id", handler.AdminGetOrder)
 	authorized.PATCH("/orders/:id", handler.AdminUpdateOrderStatus)
+	authorized.POST("/orders/:id/manual-form", handler.AdminSubmitManualForm)
 }
 
 // RegisterAdminRefundRoutes 注册后台退款只读路由。
@@ -58,6 +59,14 @@ func RegisterUserCancelRoute(user gin.IRoutes, handler *UserHandler) {
 	user.POST("/orders/:order_no/cancel", handler.CancelOrder)
 }
 
+// RegisterUserManualFormRoute 注册前台用户付款后提交交付表单路由。
+func RegisterUserManualFormRoute(user gin.IRoutes, handler *UserHandler) {
+	if user == nil || handler == nil {
+		panic("order user manual form route: required dependency is nil")
+	}
+	user.POST("/orders/:order_no/manual-form", handler.SubmitManualForm)
+}
+
 // RegisterGuestReadRoutes 注册前台游客订单只读路由。
 func RegisterGuestReadRoutes(guest gin.IRoutes, handler *GuestHandler) {
 	if guest == nil || handler == nil {
@@ -66,6 +75,14 @@ func RegisterGuestReadRoutes(guest gin.IRoutes, handler *GuestHandler) {
 	guest.GET("/orders", handler.ListGuestOrders)
 	guest.GET("/orders/:order_no", handler.GetGuestOrderByOrderNo)
 	guest.GET("/orders/:order_no/fulfillment/download", handler.DownloadGuestFulfillment)
+}
+
+// RegisterGuestManualFormRoute 注册前台游客付款后提交交付表单路由。
+func RegisterGuestManualFormRoute(guest gin.IRoutes, handler *GuestHandler) {
+	if guest == nil || handler == nil {
+		panic("order guest manual form route: required dependency is nil")
+	}
+	guest.POST("/orders/:order_no/manual-form", handler.SubmitGuestManualForm)
 }
 
 // RegisterUserPreviewRoute 注册前台用户订单预览路由。

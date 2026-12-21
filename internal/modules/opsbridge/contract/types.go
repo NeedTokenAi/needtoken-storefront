@@ -6,6 +6,7 @@ import (
 
 	productcontract "github.com/dujiao-next/internal/modules/catalog/product/contract"
 	usersessioncontract "github.com/dujiao-next/internal/modules/usersession/contract"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 )
 
 var (
@@ -114,18 +115,21 @@ type Reservation struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 type OrderItemSummary struct {
-	ID              uint              `json:"id"`
-	OrderID         uint              `json:"order_id,omitempty"`
-	ProductID       uint              `json:"product_id"`
-	CategoryID      uint              `json:"category_id,omitempty"`
-	SKUID           uint              `json:"sku_id,omitempty"`
-	SKUCode         string            `json:"sku_code,omitempty"`
-	Title           map[string]string `json:"title,omitempty"`
-	FulfillmentType string            `json:"fulfillment_type,omitempty"`
-	Quantity        int               `json:"quantity"`
-	UnitPrice       string            `json:"unit_price,omitempty"`
-	TotalPrice      string            `json:"total_price,omitempty"`
-	Tags            []string          `json:"tags,omitempty"`
+	ID                   uint              `json:"id"`
+	OrderID              uint              `json:"order_id,omitempty"`
+	ProductID            uint              `json:"product_id"`
+	CategoryID           uint              `json:"category_id,omitempty"`
+	SKUID                uint              `json:"sku_id,omitempty"`
+	SKUCode              string            `json:"sku_code,omitempty"`
+	Title                map[string]string `json:"title,omitempty"`
+	FulfillmentType      string            `json:"fulfillment_type,omitempty"`
+	Quantity             int               `json:"quantity"`
+	UnitPrice            string            `json:"unit_price,omitempty"`
+	TotalPrice           string            `json:"total_price,omitempty"`
+	Tags                 []string          `json:"tags,omitempty"`
+	ManualFormStatus     string            `json:"manual_form_status,omitempty"`
+	ManualFormSchema     jsonmap.JSON      `json:"manual_form_schema,omitempty"`
+	ManualFormSubmission jsonmap.JSON      `json:"manual_form_submission,omitempty"`
 }
 type Order struct {
 	Reservations       []Reservation      `json:"reservations"`
@@ -145,6 +149,7 @@ type Order struct {
 	UserAgent          string             `json:"user_agent,omitempty"`
 	ClientFingerprint  string             `json:"client_fingerprint,omitempty"`
 	Status             string             `json:"status"`
+	ManualFormStatus   string             `json:"manual_form_status,omitempty"`
 	Currency           string             `json:"currency"`
 	OriginalAmount     string             `json:"original_amount,omitempty"`
 	DiscountAmount     string             `json:"discount_amount,omitempty"`
@@ -166,19 +171,20 @@ type Order struct {
 	UpdatedAt          time.Time          `json:"updated_at"`
 }
 type OrdersFilter struct {
-	Page            int
-	PageSize        int
-	Status          string
-	OrderNo         string
-	Keyword         string
-	CategoryID      uint
-	FulfillmentType string
-	BuyerType       string
-	PaymentChannel  string
-	ClientIP        string
-	ExceptionOnly   bool
-	CreatedFrom     *time.Time
-	CreatedTo       *time.Time
+	Page             int
+	PageSize         int
+	Status           string
+	OrderNo          string
+	Keyword          string
+	CategoryID       uint
+	FulfillmentType  string
+	ManualFormStatus string
+	BuyerType        string
+	PaymentChannel   string
+	ClientIP         string
+	ExceptionOnly    bool
+	CreatedFrom      *time.Time
+	CreatedTo        *time.Time
 }
 type PendingUnifiedOp struct {
 	OpID      string    `json:"op_id"`
@@ -975,9 +981,24 @@ type OrderEnricher interface {
 	LookupBuyers(userIDs []uint) (map[uint]OrderBuyerInfo, error)
 }
 
+type SubmitOrderManualFormInput struct {
+	ManualFormData map[string]jsonmap.JSON `json:"manual_form_data"`
+	Operator       string                  `json:"operator,omitempty"`
+	Reason         string                  `json:"reason,omitempty"`
+}
+
+type SubmitOrderManualFormResult struct {
+	Source           string    `json:"source"`
+	CollectedAt      time.Time `json:"collected_at"`
+	OrderNo          string    `json:"order_no"`
+	OrderStatus      string    `json:"order_status"`
+	ManualFormStatus string    `json:"manual_form_status"`
+}
+
 type OrderActionStore interface {
 	ManualConfirmPayment(orderNo string, input ManualConfirmPaymentInput) (*ManualConfirmPaymentResult, error)
 	ManualFulfillOrder(orderNo string, input ManualFulfillOrderInput) (*ManualFulfillOrderResult, error)
+	SubmitOrderManualForm(orderNo string, input SubmitOrderManualFormInput) (*SubmitOrderManualFormResult, error)
 	UpdateOrderStatus(orderNo string, input UpdateOrderStatusInput) (*UpdateOrderStatusResult, error)
 	RetryProcurement(id uint) (*RetryProcurementResult, error)
 }
@@ -1228,6 +1249,7 @@ type Bridge interface {
 	OrdersFiltered(filter OrdersFilter) (*OrdersResult, error)
 	ManualConfirmPayment(orderNo string, input ManualConfirmPaymentInput) (*ManualConfirmPaymentResult, error)
 	ManualFulfillOrder(orderNo string, input ManualFulfillOrderInput) (*ManualFulfillOrderResult, error)
+	SubmitOrderManualForm(orderNo string, input SubmitOrderManualFormInput) (*SubmitOrderManualFormResult, error)
 	UpdateOrderStatus(orderNo string, input UpdateOrderStatusInput) (*UpdateOrderStatusResult, error)
 	RetryProcurement(id uint) (*RetryProcurementResult, error)
 	Users(page, pageSize int, keyword, status string) (*UsersResult, error)

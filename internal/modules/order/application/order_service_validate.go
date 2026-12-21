@@ -288,15 +288,31 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 
 		manualSchemaSnapshot := jsonmap.JSON{}
 		manualSubmission := jsonmap.JSON{}
+		manualFormSubmittedAt := ""
 		if !input.SkipManualFormCheck && (fulfillmentType == constants.FulfillmentTypeManual ||
 			(fulfillmentType == constants.FulfillmentTypeUpstream && len(product.ManualFormSchemaJSON) > 0)) {
-			submission := resolveManualFormSubmission(manualFormData, product.ID, sku.ID)
-			normalizedSchema, normalizedSubmission, err := manualform.ValidateAndNormalize(product.ManualFormSchemaJSON, submission)
+			normalizedSchema, err := manualform.NormalizeSchema(product.ManualFormSchemaJSON)
 			if err != nil {
 				return nil, err
 			}
 			manualSchemaSnapshot = normalizedSchema
-			manualSubmission = normalizedSubmission
+			submission := resolveManualFormSubmission(manualFormData, product.ID, sku.ID)
+			if manualform.IsAfterPayment(normalizedSchema) {
+				if len(submission) > 0 {
+					_, normalizedSubmission, err := manualform.ValidateAndNormalize(normalizedSchema, submission)
+					if err != nil {
+						return nil, err
+					}
+					manualSubmission = normalizedSubmission
+					manualFormSubmittedAt = now.UTC().Format(time.RFC3339)
+				}
+			} else {
+				_, normalizedSubmission, err := manualform.ValidateAndNormalize(normalizedSchema, submission)
+				if err != nil {
+					return nil, err
+				}
+				manualSubmission = normalizedSubmission
+			}
 		}
 		planCheckout, err := s.prepareAPIPlanCheckout(input, product, sku, item.Quantity)
 		if err != nil {
@@ -352,6 +368,9 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 			InstructionsJSON:             product.InstructionsJSON,
 			CreatedAt:                    now,
 			UpdatedAt:                    now,
+		}
+		if manualFormSubmittedAt != "" {
+			orderItem.SKUSnapshotJSON[manualform.SKUSnapshotSubmittedAtKey] = manualFormSubmittedAt
 		}
 		if requiresOnlinePayment {
 			orderItem.SKUSnapshotJSON["requires_online_payment"] = true

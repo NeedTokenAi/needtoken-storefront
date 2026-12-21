@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/modules/catalog/product/manualform"
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	orderriskdomain "github.com/dujiao-next/internal/modules/orderrisk/domain"
 	"github.com/dujiao-next/internal/persistence/gormutil"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -551,6 +553,44 @@ func (r *Store) ListAdmin(filter ordercontract.ListFilter) ([]orderdomain.Order,
 		query = query.Where("created_at <= ?", *filter.CreatedTo)
 	}
 
+	orderClause := resolveAdminOrderSort(filter.SortBy, filter.SortOrder)
+	if targetManualFormStatus := strings.ToLower(strings.TrimSpace(filter.ManualFormStatus)); targetManualFormStatus != "" {
+		if targetManualFormStatus == manualform.StatusPendingBuyer {
+			query = query.Where("orders.paid_at IS NOT NULL AND orders.status IN ?", []string{constants.OrderStatusPaid, constants.OrderStatusFulfilling})
+		}
+		var candidates []orderdomain.Order
+		if err := r.withChildren(query.Session(&gorm.Session{})).Order(orderClause).Find(&candidates).Error; err != nil {
+			return nil, 0, err
+		}
+		filtered := make([]orderdomain.Order, 0, len(candidates))
+		for _, candidate := range candidates {
+			if computeOrderManualFormStatus(&candidate) == targetManualFormStatus {
+				filtered = append(filtered, candidate)
+			}
+		}
+		total := int64(len(filtered))
+		if filter.Page <= 0 && filter.PageSize <= 0 {
+			return filtered, total, nil
+		}
+		page := filter.Page
+		if page < 1 {
+			page = 1
+		}
+		pageSize := filter.PageSize
+		if pageSize <= 0 {
+			pageSize = 20
+		}
+		start := (page - 1) * pageSize
+		if start >= len(filtered) {
+			return []orderdomain.Order{}, total, nil
+		}
+		end := start + pageSize
+		if end > len(filtered) {
+			end = len(filtered)
+		}
+		return filtered[start:end], total, nil
+	}
+
 	var total int64
 	if err := query.Session(&gorm.Session{}).Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -559,11 +599,43 @@ func (r *Store) ListAdmin(filter ordercontract.ListFilter) ([]orderdomain.Order,
 	dataQuery := gormutil.ApplyPagination(query.Session(&gorm.Session{}), filter.Page, filter.PageSize)
 	dataQuery = r.withChildren(dataQuery)
 
-	orderClause := resolveAdminOrderSort(filter.SortBy, filter.SortOrder)
 	if err := dataQuery.Order(orderClause).Find(&orders).Error; err != nil {
 		return nil, 0, err
 	}
 	return orders, total, nil
+}
+
+func computeOrderManualFormStatus(order *orderdomain.Order) string {
+	if order == nil {
+		return manualform.StatusNotRequired
+	}
+	statuses := make([]string, 0)
+	if len(order.Children) > 0 {
+		for _, child := range order.Children {
+			for _, item := range child.Items {
+				statuses = append(statuses, manualform.ItemManualFormStatus(
+					item.ManualFormSchemaSnapshotJSON,
+					item.ManualFormSubmissionJSON,
+					item.SKUSnapshotJSON,
+				))
+			}
+		}
+	} else {
+		for _, item := range order.Items {
+			statuses = append(statuses, manualform.ItemManualFormStatus(
+				item.ManualFormSchemaSnapshotJSON,
+				item.ManualFormSubmissionJSON,
+				item.SKUSnapshotJSON,
+			))
+		}
+	}
+	awaitingWindow := (order.PaidAt != nil || order.Status == constants.OrderStatusPaid || order.Status == constants.OrderStatusFulfilling) &&
+		order.Status != constants.OrderStatusPendingPayment &&
+		order.Status != constants.OrderStatusCanceled &&
+		order.Status != constants.OrderStatusRefunded &&
+		order.Status != constants.OrderStatusDelivered &&
+		order.Status != constants.OrderStatusCompleted
+	return manualform.ResolveOrderManualFormStatus(awaitingWindow, statuses)
 }
 
 // resolveAdminOrderSort 解析排序参数，返回安全的 ORDER BY 子句。
@@ -863,6 +935,20 @@ func (r *Store) UpdateFields(id uint, updates map[string]interface{}) error {
 		return nil
 	}
 	return r.db.Model(&orderdomain.Order{}).Where("orders.deleted_at IS NULL AND id = ?", id).Updates(updates).Error
+}
+
+// UpdateOrderItemManualForm 在事务内更新指定订单项的人工交付表单提交值与 SKU 快照（含 submitted_at 标记）。
+func (r *Store) UpdateOrderItemManualForm(itemID uint, submission jsonmap.JSON, skuSnapshot jsonmap.JSON, updatedAt time.Time) error {
+	if itemID == 0 {
+		return nil
+	}
+	return r.db.Model(&orderdomain.OrderItem{}).
+		Where("deleted_at IS NULL AND id = ?", itemID).
+		Updates(map[string]interface{}{
+			"manual_form_submission_json": submission,
+			"sku_snapshot_json":           skuSnapshot,
+			"updated_at":                  updatedAt,
+		}).Error
 }
 
 // UpdateChildrenStatus 把所有非目标状态的子订单批量更新为 targetStatus,返回受影响行数。

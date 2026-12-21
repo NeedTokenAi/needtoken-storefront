@@ -107,6 +107,15 @@ export function useGuestOrderDetail() {
 
   const debouncedLoadOrder = debounceAsync(loadOrder, 300)
 
+  const handleManualFormSubmitted = (updatedOrder: any) => {
+    if (updatedOrder) {
+      order.value = updatedOrder
+      schedulePollIfPending()
+    } else {
+      void loadOrder(true)
+    }
+  }
+
   const persistAuth = () => {
     saveGuestOrderAuth({
       email: auth.value.email,
@@ -156,6 +165,7 @@ export function useGuestOrderDetail() {
     showAuthForm,
     viewState,
     handleAuthSubmit,
+    handleManualFormSubmitted,
     clearAuth,
     fulfillmentDownloading,
     handleDownloadFulfillment,

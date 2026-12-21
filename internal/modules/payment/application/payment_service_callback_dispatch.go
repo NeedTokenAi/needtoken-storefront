@@ -98,7 +98,7 @@ func (s *PaymentService) enqueueOrderPaidAsync(order *orderdomain.Order, payment
 	}
 	if len(order.Children) > 0 {
 		for _, child := range order.Children {
-			if child.Status == constants.OrderStatusFulfilling && hasManualFulfillmentItems(&child) {
+			if child.Status == constants.OrderStatusFulfilling && !orderapp.HasPendingPostPayManualForm(&child) && hasManualFulfillmentItems(&child) {
 				s.enqueueManualFulfillmentPendingAsync(&child, order, log)
 			}
 			if shouldAutoFulfill(&child) {
@@ -109,7 +109,7 @@ func (s *PaymentService) enqueueOrderPaidAsync(order *orderdomain.Order, payment
 		s.enqueueDownstreamCallbackAsync(order, log)
 		return
 	}
-	if order.Status == constants.OrderStatusFulfilling && hasManualFulfillmentItems(order) {
+	if order.Status == constants.OrderStatusFulfilling && !orderapp.HasPendingPostPayManualForm(order) && hasManualFulfillmentItems(order) {
 		s.enqueueManualFulfillmentPendingAsync(order, nil, log)
 	}
 	if shouldAutoFulfill(order) {
@@ -119,13 +119,35 @@ func (s *PaymentService) enqueueOrderPaidAsync(order *orderdomain.Order, payment
 	s.enqueueDownstreamCallbackAsync(order, log)
 }
 
-// enqueueProcurementAsync 如果订单包含上游交付类型商品，创建采购单
+// enqueueProcurementAsync 如果订单包含上游交付类型商品，创建采购单（按子订单粒度跳过待填表子单）
 func (s *PaymentService) enqueueProcurementAsync(order *orderdomain.Order, log *zap.SugaredLogger) {
 	if s.procurementSvc == nil || order == nil {
 		return
 	}
+	if !orderapp.HasReadyUpstreamItems(order) {
+		return
+	}
 	if s.Guard.DeferProcurement(order) {
 		// The durable resident outbox confirms this exact paid hold first.
+		return
+	}
+	if len(order.Children) > 0 && orderapp.HasPendingPostPayManualForm(order) {
+		for i := range order.Children {
+			child := &order.Children[i]
+			if !orderapp.HasReadyUpstreamItems(child) {
+				continue
+			}
+			if err := s.procurementSvc.CreateForOrder(child.ID); err != nil {
+				if !errors.Is(err, procurementcontract.ErrExists) {
+					log.Warnw("payment_enqueue_procurement_failed",
+						"order_id", order.ID,
+						"child_order_id", child.ID,
+						"order_no", child.OrderNo,
+						"error", err,
+					)
+				}
+			}
+		}
 		return
 	}
 	if err := s.procurementSvc.CreateForOrder(order.ID); err != nil {

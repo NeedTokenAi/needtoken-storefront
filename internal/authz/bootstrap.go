@@ -108,6 +108,7 @@ func BuiltinRoleSeeds() []RoleSeed {
 			Policies: []Policy{
 				{Object: "/admin/orders", Action: "GET"},
 				{Object: "/admin/orders/:id", Action: "GET"},
+				{Object: "/admin/orders/:id/manual-form", Action: "POST"},
 				{Object: "/admin/orders/:id/fulfillment/download", Action: "GET"},
 				{Object: "/admin/order-refunds", Action: "GET"},
 				{Object: "/admin/order-refunds/:id", Action: "GET"},

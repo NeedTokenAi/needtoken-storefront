@@ -56,6 +56,7 @@
         <InvoiceRequestNotice v-if="invoiceEnabled" :order="order" />
         <ApiAccountLinkBanner v-if="invoiceEnabled" :next-path="`/orders/${order.order_no}`" only-when-action-needed />
         <AssetVaultClaimPanel :order="order" />
+        <PostPayManualFormPanel :order="order" @submitted="handleManualFormSubmitted" />
         <SubscriptionAuthorizationPanel :order="order" />
         <div class="theme-float rounded-[22px] bg-card p-5 md:p-6">
           <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -435,6 +436,7 @@
 </template>
 
 <script setup lang="ts">
+import PostPayManualFormPanel from "../components/order/PostPayManualFormPanel.vue"
 import SubscriptionAuthorizationPanel from "../components/SubscriptionAuthorizationPanel.vue"
 import AssetVaultClaimPanel from "../components/AssetVaultClaimPanel.vue"
 import OrderAfterSalesPanel from "../components/OrderAfterSalesPanel.vue"
@@ -456,7 +458,7 @@ const { t } = useI18n()
 const invoiceEnabled = computed(() => getActiveTemplate() === 'needtoken')
 
 const {
-  loading, order, debouncedLoadOrder, cancelOrder,
+  loading, order, debouncedLoadOrder, handleManualFormSubmitted, cancelOrder,
   statusLabel, statusVariant, fulfillmentTypeLabelText, fulfillmentStatusLabelText,
   formatDate, getLocalizedText, formatMoney, formatDiscountMoney, hasDiscountAmount, hasAmount,
   refundReasonText, showRefundRecordsCard, refundRecords, showTimeCard,

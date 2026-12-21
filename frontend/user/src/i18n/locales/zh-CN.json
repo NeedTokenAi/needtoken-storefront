@@ -1,4 +1,27 @@
 {
+  "postPayManualForm": {
+    "title": "最后一步：填写充值账号信息",
+    "subtitle": "提交后将立即进入代充履约流程，支持一键复用下单联系邮箱。",
+    "statusBadge": "已付款 · 待填表",
+    "stepsAriaLabel": "代充履约进度步骤",
+    "steps": {
+      "paid": "1. 付款完成",
+      "fillInfo": "2. 填写充值账号信息",
+      "fulfill": "3. 自动 / 人工代充"
+    },
+    "useOrderEmailOption": "使用下单联系邮箱",
+    "recommendedBadge": "默认推荐",
+    "useOtherEmailOption": "更换为其他充值邮箱",
+    "useOtherEmailHint": "如为其他账号充值，可在此填写目标邮箱",
+    "customEmailPlaceholder": "请输入需要充值的目标账号邮箱",
+    "neverSharePasswordHint": "请仅填写目标账号邮箱，切勿填写账号密码或验证码。",
+    "lockNotice": "信息提交后即锁定并秒级推单，如需修改请联系客服处理。",
+    "submitAction": "提交并开始充值",
+    "submittingAction": "正在提交…",
+    "submittedTitle": "充值账号信息已提交并锁定",
+    "submittedDescription": "系统已为您推送至履约队列；若该套餐需进一步账号授权，下方将自动展示下一步指引。",
+    "submitFailed": "提交失败，请检查表单内容后重试。"
+  },
   "subscriptionAuthorization": {
     "title": "订阅办理授权",
     "description": "订单 {order} 的授权仅用于本次指定账号与套餐",
@@ -1363,6 +1386,7 @@
       "password": "订单密码：请自行设置一个复杂密码并妥善保管，该密码用于您在购买之后，通过“游客查单”菜单，查询您所购买的商品"
     },
     "manualFormTitle": "交付信息填写",
+    "postPayManualFormHint": "付款后填写充值账号邮箱，支持一键复用下单邮箱",
     "manualFormTip": "人工交付信息按商品收集：同一商品购买多个 SKU 时仅需填写一次。",
     "manualFormAppliesToSkuCount": "适用于已选 {count} 个 SKU",
     "manualFormSelectPlaceholder": "请选择",
@@ -5108,6 +5132,7 @@
       "contactEmailLabel": "联系邮箱",
       "contactEmailPlaceholder": "name{'@'}example.com",
       "contactEmailHint": "订单进度、交付凭证与售后通知均发送至此邮箱，替他人购买也请填写本人邮箱。",
+      "postPayManualFormHint": "付款后填写充值账号邮箱，支持一键复用下单邮箱",
       "contactEmailRequired": "请先填写有效的联系邮箱。",
       "haveAccountLogin": "已有账号？登录",
       "customPasswordToggle": "自定义查单密码（默认自动生成）",

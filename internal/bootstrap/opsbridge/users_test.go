@@ -8,6 +8,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	"github.com/dujiao-next/internal/modules/catalog/product/manualform"
 	productgormstore "github.com/dujiao-next/internal/modules/catalog/product/store/gormstore"
 	fulfillmentapp "github.com/dujiao-next/internal/modules/fulfillment/application"
 	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
@@ -18,6 +19,7 @@ import (
 	userstore "github.com/dujiao-next/internal/modules/identity/user/infrastructure/gormstore"
 	opsapp "github.com/dujiao-next/internal/modules/opsbridge/application"
 	opscontract "github.com/dujiao-next/internal/modules/opsbridge/contract"
+	orderapp "github.com/dujiao-next/internal/modules/order/application"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	orderstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
@@ -504,5 +506,110 @@ func TestOpsBridgeRadarSubscribersAggregationAndExclusion(t *testing.T) {
 	})
 	if err != nil || incRes.Excluded || incRes.Reason != "" {
 		t.Fatalf("unexpected re-include result: %+v err=%v", incRes, err)
+	}
+}
+
+func TestOpsBridgePostPayManualFormFilterAndSubmit(t *testing.T) {
+	dsn := fmt.Sprintf("file:opsbridge_postpay_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+		DisableForeignKeyConstraintWhenMigrating: true,
+	})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	raw, _ := db.DB()
+	raw.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = raw.Close() })
+	if err := db.AutoMigrate(
+		&productdomain.Product{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&orderdomain.OrderRefundRecord{},
+		&paymentdomain.Payment{},
+		&paymentdomain.PaidFulfillmentEvent{},
+		&paymentdomain.CheckoutReservation{},
+		&fulfillmentdomain.Fulfillment{},
+		&procurementdomain.Order{},
+	); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	schema := jsonmap.JSON{
+		"collect_timing": manualform.CollectTimingAfterPayment,
+		"fields": []interface{}{
+			map[string]interface{}{
+				"key":                 "target_account_email",
+				"type":                "email",
+				"required":            true,
+				"suggest_order_email": true,
+			},
+		},
+	}
+	paidOrder := orderdomain.Order{
+		OrderNo:     "DJ-OPS-POSTPAY-001",
+		GuestEmail:  "ops-buyer@example.com",
+		Status:      constants.OrderStatusPaid,
+		Currency:    "CNY",
+		TotalAmount: money.FromDecimal(decimal.NewFromInt(120)),
+		PaidAt:      &now,
+		Items: []orderdomain.OrderItem{{
+			ProductID:                    42,
+			SKUID:                        101,
+			Quantity:                     1,
+			TitleJSON:                    jsonmap.JSON{"zh-CN": "Gemini Pro"},
+			FulfillmentType:              constants.FulfillmentTypeManual,
+			ManualFormSchemaSnapshotJSON: schema,
+			ManualFormSubmissionJSON:     jsonmap.JSON{},
+			SKUSnapshotJSON:              jsonmap.JSON{"sku_code": "gemini-1m"},
+		}},
+	}
+	if err := db.Create(&paidOrder).Error; err != nil {
+		t.Fatalf("seed paid order: %v", err)
+	}
+
+	oStore := orderstore.New(db, "opsbridge-secret-32-bytes-long-key")
+	pStore := paymentstore.New(db, "opsbridge-secret-32-bytes-long-key")
+	procStore := procurementstore.New(db)
+	orderSvc := orderapp.NewOrderService(orderapp.OrderServiceOptions{
+		OrderStore: oStore,
+	})
+	svc := opsapp.New(oStore, pStore, procStore).WithOrderActions(&orderActionStoreAdapter{
+		orders:       oStore,
+		payments:     pStore,
+		orderService: orderSvc,
+	})
+
+	pending, err := svc.OrdersFiltered(opscontract.OrdersFilter{
+		Page:             1,
+		PageSize:         20,
+		ManualFormStatus: manualform.StatusPendingBuyer,
+	})
+	if err != nil || pending.Total != 1 || len(pending.Orders) != 1 {
+		t.Fatalf("expected 1 pending_buyer order, got res=%+v err=%v", pending, err)
+	}
+
+	res, err := svc.SubmitOrderManualForm(paidOrder.OrderNo, opscontract.SubmitOrderManualFormInput{
+		ManualFormData: map[string]jsonmap.JSON{
+			"42": {"target_account_email": "ops-buyer@example.com"},
+		},
+		Operator: "ops-admin-1",
+		Reason:   "客服协助填写",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOrderManualForm failed: %v", err)
+	}
+	if res.OrderStatus != constants.OrderStatusFulfilling || res.ManualFormStatus != manualform.StatusSubmitted {
+		t.Fatalf("unexpected ops submit result: %+v", res)
+	}
+
+	if _, err := svc.SubmitOrderManualForm(paidOrder.OrderNo, opscontract.SubmitOrderManualFormInput{
+		ManualFormData: map[string]jsonmap.JSON{
+			"42": {"target_account_email": "tampered@example.com"},
+		},
+		Operator: "ops-admin-1",
+		Reason:   "尝试修改",
+	}); err == nil {
+		t.Fatal("expected conflict error on tampered OPS submit")
 	}
 }

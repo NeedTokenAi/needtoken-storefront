@@ -37,25 +37,27 @@ import (
 
 // OrderService 订单服务
 type OrderService struct {
-	orderStore              ordercontract.Store
-	userRepo                usercontract.Store
-	productRepo             productcontract.Repository
-	productSKURepo          productcontract.SKURepository
-	couponRepo              couponcontract.Repository
-	couponUsageRepo         couponcontract.UsageRepository
-	promotionRepo           promotioncontract.Repository
-	queueClient             ordercontract.Queue
-	settingService          *settingsapp.Service
-	defaultEmailConfig      config.EmailConfig
-	walletService           *walletapp.Service
-	affiliateSvc            AffiliateOrderLifecycle
-	memberLevelService      OrderMemberLevelService
-	resellerPricingResolver *ResellerPricingResolver
-	resellerAccounting      resellerAccountingTransactions
-	riskControlSvc          orderriskcontract.Controller
-	productMappingService   upstreamStockEnsurer
-	gatewayPaymentCanceler  GatewayPaymentCanceler
-	expireMinutes           int
+	orderStore                ordercontract.Store
+	userRepo                  usercontract.Store
+	productRepo               productcontract.Repository
+	productSKURepo            productcontract.SKURepository
+	couponRepo                couponcontract.Repository
+	couponUsageRepo           couponcontract.UsageRepository
+	promotionRepo             promotioncontract.Repository
+	queueClient               ordercontract.Queue
+	settingService            *settingsapp.Service
+	defaultEmailConfig        config.EmailConfig
+	walletService             *walletapp.Service
+	affiliateSvc              AffiliateOrderLifecycle
+	memberLevelService        OrderMemberLevelService
+	resellerPricingResolver   *ResellerPricingResolver
+	resellerAccounting        resellerAccountingTransactions
+	riskControlSvc            orderriskcontract.Controller
+	productMappingService     upstreamStockEnsurer
+	gatewayPaymentCanceler    GatewayPaymentCanceler
+	procurementCreator        PostPayProcurementCreator
+	manualFulfillmentNotifier PostPayManualNotificationEnqueuer
+	expireMinutes             int
 }
 
 type OrderMemberLevelService interface {
@@ -90,6 +92,16 @@ type upstreamStockEnsurer interface {
 // GatewayPaymentCanceler 是订单取消/超时关单事务提交后在事务外异步取消上游支付会话的最小端口。
 type GatewayPaymentCanceler interface {
 	CancelOrderGatewayPayments(payments []ordercontract.CanceledPaymentSnapshot, reason string)
+}
+
+// PostPayProcurementCreator 是付款后交付表单提交后在事务外触发上游采购单创建的最小端口。
+type PostPayProcurementCreator interface {
+	CreateForOrder(orderID uint) error
+}
+
+// PostPayManualNotificationEnqueuer 是付款后交付表单提交后在事务外触发待人工交付通知的最小端口。
+type PostPayManualNotificationEnqueuer interface {
+	EnqueueManualFulfillmentPending(order *orderdomain.Order, parent *orderdomain.Order)
 }
 
 // OrderServiceOptions 订单服务构造参数
@@ -131,6 +143,22 @@ func (s *OrderService) SetGatewayPaymentCanceler(canceler GatewayPaymentCanceler
 		return
 	}
 	s.gatewayPaymentCanceler = canceler
+}
+
+// SetProcurementCreator 注入采购单创建器（用于付款后交付表单提交后秒级推单到上游）。
+func (s *OrderService) SetProcurementCreator(creator PostPayProcurementCreator) {
+	if s == nil {
+		return
+	}
+	s.procurementCreator = creator
+}
+
+// SetManualFulfillmentNotifier 注入待人工交付通知入队器（用于付款后表单提交后提醒客服处理）。
+func (s *OrderService) SetManualFulfillmentNotifier(notifier PostPayManualNotificationEnqueuer) {
+	if s == nil {
+		return
+	}
+	s.manualFulfillmentNotifier = notifier
 }
 
 // NewOrderService 创建订单服务

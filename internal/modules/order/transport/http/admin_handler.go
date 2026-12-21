@@ -3,9 +3,13 @@ package orderhttp
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/i18n"
+	"github.com/dujiao-next/internal/modules/catalog/product/manualform"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
@@ -18,16 +22,38 @@ import (
 
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 
 	"github.com/gin-gonic/gin"
 )
 
 var (
-	ErrOrderNotFound         = errors.New("order not found")
-	ErrOrderStatusInvalid    = errors.New("order status invalid")
-	ErrGuestOrderNotFound    = errors.New("guest order not found")
-	ErrOrderCancelNotAllowed = errors.New("order cancel not allowed")
+	ErrOrderNotFound               = errors.New("order not found")
+	ErrOrderStatusInvalid          = errors.New("order status invalid")
+	ErrOrderNotPaid                = errors.New("order not paid")
+	ErrManualFormLocked            = errors.New("manual form locked")
+	ErrManualFormAlreadyDispatched = errors.New("manual form already dispatched")
+	ErrManualFormAlreadySubmitted  = errors.New("manual form already submitted")
+	ErrManualFormNotRequired       = errors.New("manual form not required")
+	ErrGuestOrderNotFound          = errors.New("guest order not found")
+	ErrOrderCancelNotAllowed       = errors.New("order cancel not allowed")
 )
+
+// SubmitManualFormRequest 付款后交付表单提交请求体。
+type SubmitManualFormRequest struct {
+	ManualFormData map[string]jsonmap.JSON `json:"manual_form_data"`
+	Operator       string                  `json:"operator,omitempty"`
+	Reason         string                  `json:"reason,omitempty"`
+}
+
+// SubmitManualFormInput 付款后交付表单提交业务入参。
+type SubmitManualFormInput struct {
+	OrderID        uint
+	ManualFormData map[string]jsonmap.JSON
+	Source         string
+	Operator       string
+	Reason         string
+}
 
 // OrderListFilter 管理端订单列表过滤。
 type OrderListFilter struct {
@@ -50,6 +76,7 @@ type OrderQuery interface {
 	ListOrdersForAdmin(filter OrderListFilter) ([]orderdomain.Order, int64, error)
 	GetOrderForAdmin(orderID uint) (*orderdomain.Order, error)
 	UpdateOrderStatus(orderID uint, status string) (*orderdomain.Order, error)
+	SubmitPostPayManualForm(input SubmitManualFormInput) (*orderdomain.Order, error)
 }
 
 // UserDirectory 用户目录端口。
@@ -446,4 +473,75 @@ func (h *AdminHandler) AdminUpdateOrderStatus(c *gin.Context) {
 	}
 
 	response.Success(c, order)
+}
+
+// AdminSubmitManualForm 后台管理员代补提交付款后交付表单。
+func (h *AdminHandler) AdminSubmitManualForm(c *gin.Context) {
+	orderID, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.order_item_invalid", nil)
+		return
+	}
+
+	var req SubmitManualFormRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+
+	operator := strings.TrimSpace(req.Operator)
+	if operator == "" {
+		if adminID, ok := ginutil.GetAdminID(c); ok && adminID > 0 {
+			operator = "admin:" + strconv.FormatUint(uint64(adminID), 10)
+		}
+	}
+
+	order, err := h.orders.SubmitPostPayManualForm(SubmitManualFormInput{
+		OrderID:        orderID,
+		ManualFormData: req.ManualFormData,
+		Source:         "admin",
+		Operator:       operator,
+		Reason:         strings.TrimSpace(req.Reason),
+	})
+	if err != nil {
+		respondSubmitManualFormError(c, err, false)
+		return
+	}
+	response.Success(c, order)
+}
+
+func respondSubmitManualFormError(c *gin.Context, err error, guest bool) {
+	locale := i18n.ResolveLocale(c)
+	switch {
+	case errors.Is(err, ErrGuestOrderNotFound):
+		ginutil.RespondError(c, response.CodeNotFound, "error.guest_order_not_found", nil)
+	case errors.Is(err, ErrOrderNotFound):
+		if guest {
+			ginutil.RespondError(c, response.CodeNotFound, "error.guest_order_not_found", nil)
+			return
+		}
+		ginutil.RespondError(c, response.CodeNotFound, "error.order_not_found", nil)
+	case errors.Is(err, ErrOrderNotPaid):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.order_not_paid", nil)
+	case errors.Is(err, ErrManualFormNotRequired):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.manual_form_not_required", nil)
+	case errors.Is(err, ErrManualFormLocked):
+		response.ErrorWithHTTPStatus(c, http.StatusConflict, response.CodeConflict, i18n.T(locale, "error.manual_form_locked"))
+	case errors.Is(err, ErrManualFormAlreadyDispatched):
+		response.ErrorWithHTTPStatus(c, http.StatusConflict, response.CodeConflict, i18n.T(locale, "error.manual_form_already_dispatched"))
+	case errors.Is(err, ErrManualFormAlreadySubmitted):
+		response.ErrorWithHTTPStatus(c, http.StatusConflict, response.CodeConflict, i18n.T(locale, "error.manual_form_already_submitted"))
+	case errors.Is(err, manualform.ErrSchemaInvalid):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.manual_form_schema_invalid", nil)
+	case errors.Is(err, manualform.ErrRequiredMissing):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.manual_form_required_missing", nil)
+	case errors.Is(err, manualform.ErrFieldInvalid):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.manual_form_field_invalid", nil)
+	case errors.Is(err, manualform.ErrTypeInvalid):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.manual_form_type_invalid", nil)
+	case errors.Is(err, manualform.ErrOptionInvalid):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.manual_form_option_invalid", nil)
+	default:
+		ginutil.RespondError(c, response.CodeInternal, "error.order_update_failed", err)
+	}
 }

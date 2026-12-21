@@ -50,6 +50,8 @@ export const userOrderAPI = {
     stats: (params?: any) => userApi.get('/orders/stats', { params }),
     detail: (orderNo: string, options?: any) => userApi.get(`/orders/${encodeURIComponent(orderNo)}`, options),
     cancel: (orderNo: string) => userApi.post(`/orders/${encodeURIComponent(orderNo)}/cancel`),
+    submitManualForm: (orderNo: string, manualFormData: Record<string, Record<string, any>>) =>
+        userApi.post(`/orders/${encodeURIComponent(orderNo)}/manual-form`, { manual_form_data: manualFormData }, { silentBusinessError: true }),
     subscriptionAuthorization: (orderNo: string) => userApi.get(`/orders/${encodeURIComponent(orderNo)}/subscription-authorization`, { silentBusinessError: true }),
     openSubscriptionAuthorization: (orderNo: string, data: any) => userApi.post(`/orders/${encodeURIComponent(orderNo)}/subscription-authorization/session`, data, { silentBusinessError: true }),
     assetClaimStatus: (orderNo: string) => userApi.get(`/orders/${encodeURIComponent(orderNo)}/asset-claim`, { silentBusinessError: true }),
@@ -105,6 +107,10 @@ export const guestOrderAPI = {
     detail: (orderNo: string, params: GuestAuthInput, options?: any) => {
         const request = withGuestAuth(params, options)
         return userApi.get(`/guest/orders/${encodeURIComponent(orderNo)}`, { ...request.options, params: request.payload })
+    },
+    submitManualForm: (orderNo: string, auth: GuestAuthInput, manualFormData: Record<string, Record<string, any>>) => {
+        const request = withGuestAuth(auth, { silentBusinessError: true })
+        return userApi.post(`/guest/orders/${encodeURIComponent(orderNo)}/manual-form`, { manual_form_data: manualFormData }, request.options)
     },
     downloadFulfillment: (orderNo: string, params: GuestAuthInput) => {
         const request = withGuestAuth(params, { blob: true })

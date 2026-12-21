@@ -16,6 +16,7 @@ import (
 	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
 	productcontract "github.com/dujiao-next/internal/modules/catalog/product/contract"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	"github.com/dujiao-next/internal/modules/catalog/product/manualform"
 	couponcontract "github.com/dujiao-next/internal/modules/coupon/contract"
 	coupondomain "github.com/dujiao-next/internal/modules/coupon/domain"
 	giftcardcontract "github.com/dujiao-next/internal/modules/giftcard/contract"
@@ -212,21 +213,22 @@ func (s *Service) OrdersFiltered(filter opscontract.OrdersFilter) (*opscontract.
 		pageSize = 100
 	}
 	rows, total, err := s.orders.ListAdmin(ordercontract.ListFilter{
-		Page:            page,
-		PageSize:        pageSize,
-		Status:          strings.TrimSpace(filter.Status),
-		OrderNo:         strings.TrimSpace(filter.OrderNo),
-		Keyword:         strings.TrimSpace(filter.Keyword),
-		CategoryID:      filter.CategoryID,
-		FulfillmentType: strings.TrimSpace(filter.FulfillmentType),
-		BuyerType:       strings.TrimSpace(filter.BuyerType),
-		PaymentChannel:  strings.TrimSpace(filter.PaymentChannel),
-		ClientIP:        strings.TrimSpace(filter.ClientIP),
-		ExceptionOnly:   filter.ExceptionOnly,
-		CreatedFrom:     filter.CreatedFrom,
-		CreatedTo:       filter.CreatedTo,
-		SortBy:          "id",
-		SortOrder:       "desc",
+		Page:             page,
+		PageSize:         pageSize,
+		Status:           strings.TrimSpace(filter.Status),
+		OrderNo:          strings.TrimSpace(filter.OrderNo),
+		Keyword:          strings.TrimSpace(filter.Keyword),
+		CategoryID:       filter.CategoryID,
+		FulfillmentType:  strings.TrimSpace(filter.FulfillmentType),
+		ManualFormStatus: strings.TrimSpace(filter.ManualFormStatus),
+		BuyerType:        strings.TrimSpace(filter.BuyerType),
+		PaymentChannel:   strings.TrimSpace(filter.PaymentChannel),
+		ClientIP:         strings.TrimSpace(filter.ClientIP),
+		ExceptionOnly:    filter.ExceptionOnly,
+		CreatedFrom:      filter.CreatedFrom,
+		CreatedTo:        filter.CreatedTo,
+		SortBy:           "id",
+		SortOrder:        "desc",
 	})
 	if err != nil {
 		return nil, err
@@ -337,6 +339,8 @@ func (s *Service) OrdersFiltered(filter opscontract.OrdersFilter) (*opscontract.
 		if row.Fulfillment != nil {
 			out.FulfillmentStatus = row.Fulfillment.Status
 		}
+		awaitingBuyerWindow := isOrderAwaitingManualFormWindow(&row)
+		ownItemStatuses := make([]string, 0, len(row.Items))
 		for _, item := range row.Items {
 			skuCode := ""
 			if item.SKUSnapshotJSON != nil {
@@ -344,21 +348,39 @@ func (s *Service) OrdersFiltered(filter opscontract.OrdersFilter) (*opscontract.
 					skuCode = strings.TrimSpace(fmt.Sprint(raw))
 				}
 			}
+			itemFormStatus := manualform.ItemManualFormStatus(
+				item.ManualFormSchemaSnapshotJSON,
+				item.ManualFormSubmissionJSON,
+				item.SKUSnapshotJSON,
+			)
+			if itemFormStatus == manualform.StatusPendingBuyer && !awaitingBuyerWindow {
+				itemFormStatus = manualform.StatusNotRequired
+			}
+			ownItemStatuses = append(ownItemStatuses, itemFormStatus)
+			var schemaOut jsonmap.JSON
+			if manualform.HasFields(item.ManualFormSchemaSnapshotJSON) {
+				schemaOut = item.ManualFormSchemaSnapshotJSON
+			}
+			submissionOut := sanitizeManualFormSubmissionForOps(item.ManualFormSchemaSnapshotJSON, item.ManualFormSubmissionJSON)
 			out.Items = append(out.Items, opscontract.OrderItemSummary{
-				ID:              item.ID,
-				OrderID:         item.OrderID,
-				ProductID:       item.ProductID,
-				CategoryID:      productCategoryByID[item.ProductID],
-				SKUID:           item.SKUID,
-				SKUCode:         skuCode,
-				Title:           stringMap(item.TitleJSON),
-				FulfillmentType: item.FulfillmentType,
-				Quantity:        item.Quantity,
-				UnitPrice:       item.UnitPrice.String(),
-				TotalPrice:      item.TotalPrice.String(),
-				Tags:            append([]string(nil), item.Tags...),
+				ID:                   item.ID,
+				OrderID:              item.OrderID,
+				ProductID:            item.ProductID,
+				CategoryID:           productCategoryByID[item.ProductID],
+				SKUID:                item.SKUID,
+				SKUCode:              skuCode,
+				Title:                stringMap(item.TitleJSON),
+				FulfillmentType:      item.FulfillmentType,
+				Quantity:             item.Quantity,
+				UnitPrice:            item.UnitPrice.String(),
+				TotalPrice:           item.TotalPrice.String(),
+				Tags:                 append([]string(nil), item.Tags...),
+				ManualFormStatus:     itemFormStatus,
+				ManualFormSchema:     schemaOut,
+				ManualFormSubmission: submissionOut,
 			})
 		}
+		out.ManualFormStatus = manualform.ResolveOrderManualFormStatus(awaitingBuyerWindow, ownItemStatuses)
 
 		exceptionSet := map[string]struct{}{}
 		addException := func(reason string) {
@@ -459,12 +481,14 @@ func (s *Service) OrdersFiltered(filter opscontract.OrdersFilter) (*opscontract.
 		if out.Procurement != nil {
 			out.Procurements = append(out.Procurements, *out.Procurement)
 		}
+		childStatuses := make([]string, 0, len(row.Children))
 		for _, child := range row.Children {
 			mapped, err := mapOrder(child)
 			if err != nil {
 				return opscontract.Order{}, err
 			}
 			out.Children = append(out.Children, mapped)
+			childStatuses = append(childStatuses, mapped.ManualFormStatus)
 			if len(out.Items) == 0 || row.ParentID == nil {
 				out.Items = append(out.Items, mapped.Items...)
 			}
@@ -473,6 +497,9 @@ func (s *Service) OrdersFiltered(filter opscontract.OrdersFilter) (*opscontract.
 			for _, reason := range mapped.ExceptionReasons {
 				addException(reason)
 			}
+		}
+		if len(childStatuses) > 0 {
+			out.ManualFormStatus = manualform.ResolveOrderManualFormStatus(awaitingBuyerWindow, childStatuses)
 		}
 		out.HasException = len(out.ExceptionReasons) > 0
 		return out, nil
@@ -575,6 +602,101 @@ func (s *Service) ManualFulfillOrder(orderNo string, input opscontract.ManualFul
 		return nil, opscontract.ErrInvalidInput
 	}
 	return s.orderActions.ManualFulfillOrder(orderNo, input)
+}
+
+func (s *Service) SubmitOrderManualForm(orderNo string, input opscontract.SubmitOrderManualFormInput) (*opscontract.SubmitOrderManualFormResult, error) {
+	if s.orderActions == nil {
+		return nil, opscontract.ErrNotConfigured
+	}
+	orderNo = strings.TrimSpace(orderNo)
+	if orderNo == "" {
+		return nil, opscontract.ErrInvalidInput
+	}
+	return s.orderActions.SubmitOrderManualForm(orderNo, input)
+}
+
+func isOrderAwaitingManualFormWindow(order *orderdomain.Order) bool {
+	if order == nil {
+		return false
+	}
+	return (order.PaidAt != nil || order.Status == constants.OrderStatusPaid || order.Status == constants.OrderStatusFulfilling) &&
+		order.Status != constants.OrderStatusPendingPayment &&
+		order.Status != constants.OrderStatusCanceled &&
+		order.Status != constants.OrderStatusRefunded &&
+		order.Status != constants.OrderStatusDelivered &&
+		order.Status != constants.OrderStatusCompleted
+}
+
+// sanitizeManualFormSubmissionForOps 仅按已冻结 schema 声明字段透出非敏感交付信息，
+// 强制剥离未声明键与包含 token/secret/password/cookie/session/credential/private_key 的凭证字段。
+func sanitizeManualFormSubmissionForOps(schema jsonmap.JSON, submission jsonmap.JSON) jsonmap.JSON {
+	if len(submission) == 0 || !manualform.HasFields(schema) {
+		return nil
+	}
+	allowedKeys := extractManualFormFieldKeys(schema)
+	if len(allowedKeys) == 0 {
+		return nil
+	}
+	clean := make(jsonmap.JSON, len(submission))
+	for k, v := range submission {
+		if _, declared := allowedKeys[k]; !declared {
+			continue
+		}
+		if isSensitiveManualFormKey(k) {
+			continue
+		}
+		clean[k] = v
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	return clean
+}
+
+func extractManualFormFieldKeys(schema jsonmap.JSON) map[string]struct{} {
+	keys := map[string]struct{}{}
+	if len(schema) == 0 {
+		return keys
+	}
+	rawFields, ok := schema["fields"]
+	if !ok || rawFields == nil {
+		return keys
+	}
+	addField := func(m map[string]interface{}) {
+		if raw, exists := m["key"]; exists {
+			if k, ok := raw.(string); ok {
+				if trimmed := strings.TrimSpace(k); trimmed != "" {
+					keys[trimmed] = struct{}{}
+				}
+			}
+		}
+	}
+	switch list := rawFields.(type) {
+	case []interface{}:
+		for _, item := range list {
+			switch typed := item.(type) {
+			case map[string]interface{}:
+				addField(typed)
+			case jsonmap.JSON:
+				addField(map[string]interface{}(typed))
+			}
+		}
+	case []jsonmap.JSON:
+		for _, item := range list {
+			addField(map[string]interface{}(item))
+		}
+	}
+	return keys
+}
+
+func isSensitiveManualFormKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	for _, token := range []string{"token", "secret", "password", "passwd", "cookie", "session", "credential", "private_key", "auth_code"} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) UpdateOrderStatus(orderNo string, input opscontract.UpdateOrderStatusInput) (*opscontract.UpdateOrderStatusResult, error) {

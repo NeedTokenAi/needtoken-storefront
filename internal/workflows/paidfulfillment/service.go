@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/logger"
+	orderapp "github.com/dujiao-next/internal/modules/order/application"
+	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
@@ -101,28 +103,39 @@ func (s *Service) RecoverPaidFulfillment() error {
 				)
 				err = s.procurements.CreateForOrder(event.OrderID)
 			} else {
-				if s.reservations != nil {
+				var orderSnapshot *orderdomain.Order
+				var reqCount int
+				loadErr := s.payments.WithinTransaction(func(tx paymentcontract.Transaction) error {
+					order, e := tx.Orders().GetByIDForUpdateWithChildren(event.OrderID)
+					if e != nil {
+						return e
+					}
+					orderSnapshot = order
+					if order == nil {
+						return nil
+					}
+					reqs, e := paymentcontract.CheckoutRequirements(order)
+					if e != nil {
+						return e
+					}
+					reqCount = len(reqs)
+					return nil
+				})
+				if loadErr != nil {
+					err = loadErr
+				} else if s.reservations != nil {
 					err = s.reservations.ConfirmPaidOrder(context.Background(), event.OrderID)
-				} else {
+				} else if reqCount > 0 {
 					// A missed integration must fail closed for an explicitly scarce
 					// order rather than turn an absent confirmer into permission.
-					err = s.payments.WithinTransaction(func(tx paymentcontract.Transaction) error {
-						order, e := tx.Orders().GetByIDForUpdateWithChildren(event.OrderID)
-						if e != nil {
-							return e
-						}
-						reqs, e := paymentcontract.CheckoutRequirements(order)
-						if e != nil {
-							return e
-						}
-						if len(reqs) > 0 {
-							return paymentcontract.ErrReservationUnavailable
-						}
-						return nil
-					})
+					err = paymentcontract.ErrReservationUnavailable
 				}
 				if err == nil {
-					err = s.procurements.CreateForOrder(event.OrderID)
+					// 若全单所有 upstream 子单仍在等待买家付款后填表，则跳过推单并收敛本次 outbox，
+					// 待买家提交表单时再原子重激活 outbox 并秒级推单，避免后台轮询空转。
+					if orderSnapshot == nil || orderapp.HasReadyUpstreamItems(orderSnapshot) {
+						err = s.procurements.CreateForOrder(event.OrderID)
+					}
 				}
 			}
 
