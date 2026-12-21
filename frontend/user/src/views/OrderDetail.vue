@@ -121,6 +121,14 @@
                         <div class="text-xs text-muted-foreground mt-1">
                           {{ t('orderDetail.itemFulfillmentLabel') }}：{{ fulfillmentTypeLabelText(item.fulfillment_type) }}
                         </div>
+                        <div v-if="orderItemRegionTag(item, child.currency || order.currency)" class="mt-2">
+                          <span
+                            class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300 tabular-nums"
+                            data-order-item-region-tag
+                          >
+                            {{ orderItemRegionTag(item, child.currency || order.currency)?.text }}
+                          </span>
+                        </div>
                         <div v-if="item.tags && item.tags.length" class="mt-2 flex flex-wrap gap-2">
                           <Badge v-for="(tag, index) in item.tags" :key="index" variant="neutral" size="sm" class="rounded-full">{{ tag }}</Badge>
                         </div>
@@ -149,6 +157,10 @@
                       <div v-if="hasDiscountAmount(item.member_discount_amount)">
                         {{ t('orderDetail.memberDiscountLabel') }}：{{ formatDiscountMoney(item.member_discount_amount,
                         order.currency) }}
+                      </div>
+                      <div v-if="hasDiscountAmount(item.region_discount_amount)" class="text-emerald-600 dark:text-emerald-400">
+                        {{ t('orderDetail.regionDiscountLabel') }}：{{ formatDiscountMoney(item.region_discount_amount,
+                        child.currency || order.currency) }}
                       </div>
                       <div v-if="hasItemDiscount(item)" class="font-medium text-rose-600 dark:text-rose-300">
                         {{ t('orderDetail.itemDiscountTotalLabel') }}：{{ formatItemDiscountTotal(item, order.currency) }}
@@ -289,6 +301,14 @@
                   <div class="text-xs text-muted-foreground mt-1">
                     {{ t('orderDetail.itemFulfillmentLabel') }}：{{ fulfillmentTypeLabelText(item.fulfillment_type) }}
                   </div>
+                  <div v-if="orderItemRegionTag(item, order.currency)" class="mt-2">
+                    <span
+                      class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300 tabular-nums"
+                      data-order-item-region-tag
+                    >
+                      {{ orderItemRegionTag(item, order.currency)?.text }}
+                    </span>
+                  </div>
                   <div v-if="item.tags && item.tags.length" class="mt-2 flex flex-wrap gap-2">
                     <Badge v-for="(tag, index) in item.tags" :key="index" variant="neutral" size="sm" class="rounded-full">{{ tag }}</Badge>
                   </div>
@@ -318,6 +338,10 @@
                 </div>
                 <div v-if="hasDiscountAmount(item.member_discount_amount)">
                   {{ t('orderDetail.memberDiscountLabel') }}：{{ formatDiscountMoney(item.member_discount_amount,
+                  order.currency) }}
+                </div>
+                <div v-if="hasDiscountAmount(item.region_discount_amount)" class="text-emerald-600 dark:text-emerald-400">
+                  {{ t('orderDetail.regionDiscountLabel') }}：{{ formatDiscountMoney(item.region_discount_amount,
                   order.currency) }}
                 </div>
                 <div v-if="hasItemDiscount(item)" class="font-medium text-rose-600 dark:text-rose-300">
@@ -377,6 +401,11 @@
             <div v-if="hasDiscountAmount(order.wholesale_discount_amount)" class="border border-emerald-200 bg-emerald-50/50 dark:border-emerald-800 dark:bg-emerald-950/30 rounded-xl p-4">
               <div class="text-xs text-emerald-700 dark:text-emerald-400">{{ t('orderDetail.amountWholesaleDiscount') }}</div>
               <div class="text-emerald-700 dark:text-emerald-400 tabular-nums mt-1">{{ formatDiscountMoney(order.wholesale_discount_amount,
+                order.currency) }}</div>
+            </div>
+            <div v-if="hasDiscountAmount(order.region_discount_amount)" class="border border-emerald-200 bg-emerald-50/50 dark:border-emerald-800 dark:bg-emerald-950/30 rounded-xl p-4" data-order-amount-region-discount>
+              <div class="text-xs text-emerald-700 dark:text-emerald-400">{{ t('orderDetail.amountRegionDiscount') }}</div>
+              <div class="text-emerald-700 dark:text-emerald-400 font-semibold tabular-nums mt-1">{{ formatDiscountMoney(order.region_discount_amount,
                 order.currency) }}</div>
             </div>
           </div>
@@ -462,7 +491,7 @@ const {
   statusLabel, statusVariant, fulfillmentTypeLabelText, fulfillmentStatusLabelText,
   formatDate, getLocalizedText, formatMoney, formatDiscountMoney, hasDiscountAmount, hasAmount,
   refundReasonText, showRefundRecordsCard, refundRecords, showTimeCard,
-  orderItemImage, orderItemSkuText, manualSubmissionRows,
+  orderItemImage, orderItemSkuText, orderItemRegionTag, manualSubmissionRows,
   hasItemDiscount, formatItemDiscountTotal, formatItemPaidAmount, resolvedChildStatus,
   fulfillmentDeliveryLines, instructionBlocks, isFulfillmentTruncated,
   fulfillmentCopied, handleCopyFulfillment, fulfillmentDownloading, handleDownloadFulfillment,

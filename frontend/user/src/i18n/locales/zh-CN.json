@@ -219,7 +219,11 @@
     "accountOrEmailInvalid": "请输入有效邮箱或 3~32 位字母开头的登录账号名"
   },
   "error": {
-    "email_invalid": "邮箱格式不正确"
+    "email_invalid": "邮箱格式不正确",
+    "region_discounts_invalid": "地区优惠配置不合法",
+    "region_discount_invalid": "所选地区优惠不存在或未启用",
+    "region_discount_required": "请先选择可用的商品地区",
+    "region_discount_coupon_not_stackable": "当前地区优惠不可与优惠码叠加，取消地区优惠后可使用"
   },
   "nav": {
     "home": "首页",
@@ -1405,6 +1409,7 @@
     "previewPromotion": "活动价",
     "previewWholesale": "批发价",
     "previewMemberDiscount": "会员优惠",
+    "previewRegionDiscount": "地区优惠",
     "previewTotal": "应付金额（预估）",
     "previewLoading": "正在计算优惠...",
     "totalPriceLabel": "小计",
@@ -1922,6 +1927,7 @@
     "amountRefunded": "已退款金额",
     "amountMemberDiscount": "会员优惠",
     "amountWholesaleDiscount": "批发价优惠",
+    "amountRegionDiscount": "地区优惠",
     "refundRecordsTitle": "退款记录",
     "refundRecordsEmpty": "暂无退款记录",
     "refundRecordTime": "退款时间",
@@ -1937,6 +1943,8 @@
     "promotionDiscountLabel": "活动价分摊",
     "wholesaleDiscountLabel": "批发价分摊",
     "memberDiscountLabel": "会员优惠分摊",
+    "regionDiscountLabel": "地区优惠",
+    "itemRegionLabel": "地区",
     "itemDiscountTotalLabel": "共减",
     "itemPaidAmountLabel": "实付金额",
     "quantityLabel": "数量",
@@ -5112,6 +5120,11 @@
       "secureHint": "下单后直达安全收银台 · 支付与交付状态全程可查",
       "submitOrder": "提交订单",
       "networkLabel": "网络",
+      "regionLabel": "地区",
+      "regionCouponNotStackable": "已享地区直减优惠，不可与优惠码同时使用",
+      "regionCouponNotStackableOptional": "当前地区优惠不可与优惠码叠加，取消地区优惠后可使用",
+      "regionClearAction": "取消地区优惠",
+      "regionTagLabel": "{label} {amount}",
       "sandboxBadge": "沙箱测试",
       "paymentModePrefix": "方式",
       "paymentFeeSuffix": "含渠道手续费 {fee}",

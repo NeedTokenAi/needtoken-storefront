@@ -23,6 +23,10 @@
         <span class="text-muted-foreground">{{ t('orderDetail.amountMemberDiscount') }}</span>
         <span class="font-medium text-warning">{{ formatDiscountMoney(order.member_discount_amount, order.currency) }}</span>
       </div>
+      <div v-if="hasDiscountAmount(order.region_discount_amount)" class="flex items-center justify-between gap-4" data-payment-region-discount>
+        <span class="text-muted-foreground">{{ t('orderDetail.amountRegionDiscount') }}</span>
+        <span class="font-medium text-emerald-600 dark:text-emerald-400 tabular-nums">{{ formatDiscountMoney(order.region_discount_amount, order.currency) }}</span>
+      </div>
       <div v-if="customerFeeApplied" class="flex items-center justify-between gap-4 text-warning">
         <span>{{ t('payment.feeAmountLabel') }}</span>
         <span class="font-semibold">{{ customerFeeAmountDisplay }}</span>

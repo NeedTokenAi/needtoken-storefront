@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
+import type { ProductRegionDiscountsConfig } from '../api/types'
+import { normalizeRegionCode, parseRegionDiscountsConfig } from '../templates/needtoken/lib/regionDiscounts'
 
 export interface CartItem {
     productId: number
@@ -31,6 +33,8 @@ export interface CartItem {
     fulfillmentType?: string
     manualFormSchema?: any
     paymentChannelIds?: number[]
+    regionCode?: string
+    regionDiscounts?: ProductRegionDiscountsConfig | null
 }
 
 const normalizeSkuId = (value: unknown) => {
@@ -113,6 +117,8 @@ const loadCartItems = (): CartItem[] => {
                     skuStockSnapshotAt: normalizeOptionalString(row.skuStockSnapshotAt ?? row.sku_stock_snapshot_at),
                     minPurchaseQuantity: normalizeOptionalLimitNumber(row.minPurchaseQuantity ?? row.min_purchase_quantity),
                     maxPurchaseQuantity: normalizeOptionalLimitNumber(row.maxPurchaseQuantity ?? row.max_purchase_quantity),
+                    regionCode: normalizeRegionCode(row.regionCode ?? row.region_code) || undefined,
+                    regionDiscounts: parseRegionDiscountsConfig(row.regionDiscounts ?? row.region_discounts) || undefined,
                 } as CartItem
             })
             .filter(Boolean) as CartItem[]
@@ -151,6 +157,8 @@ export const useCartStore = defineStore('cart', () => {
             skuStockSnapshotAt: normalizeOptionalString(item.skuStockSnapshotAt) || new Date().toISOString(),
             minPurchaseQuantity: normalizeOptionalLimitNumber(item.minPurchaseQuantity),
             maxPurchaseQuantity: normalizeOptionalLimitNumber(item.maxPurchaseQuantity),
+            regionCode: normalizeRegionCode(item.regionCode) || undefined,
+            regionDiscounts: parseRegionDiscountsConfig(item.regionDiscounts) || undefined,
         }
         const qty = clampCartQuantity(quantity, normalizedItem.maxPurchaseQuantity, normalizedItem.minPurchaseQuantity)
         const identity = cartIdentity(normalizedItem)
@@ -167,6 +175,8 @@ export const useCartStore = defineStore('cart', () => {
             existing.purchaseType = normalizedItem.purchaseType
             existing.fulfillmentType = normalizedItem.fulfillmentType
             existing.manualFormSchema = normalizedItem.manualFormSchema
+            existing.regionCode = normalizedItem.regionCode
+            existing.regionDiscounts = normalizedItem.regionDiscounts
             existing.skuId = normalizedItem.skuId
             existing.skuCode = normalizedItem.skuCode
             existing.skuSpecValues = normalizedItem.skuSpecValues
@@ -223,6 +233,8 @@ export const useCartStore = defineStore('cart', () => {
         target.skuStockSnapshotAt = normalizeOptionalString(target.skuStockSnapshotAt)
         target.minPurchaseQuantity = normalizeOptionalLimitNumber(target.minPurchaseQuantity)
         target.maxPurchaseQuantity = normalizeOptionalLimitNumber(target.maxPurchaseQuantity)
+        target.regionCode = normalizeRegionCode(target.regionCode) || undefined
+        target.regionDiscounts = parseRegionDiscountsConfig(target.regionDiscounts) || undefined
         persist()
     }
 

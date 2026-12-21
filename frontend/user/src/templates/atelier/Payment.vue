@@ -229,6 +229,10 @@
                     <span class="text-muted-foreground">{{ t('orderDetail.amountTotal') }}</span>
                     <span class="font-semibold tabular-nums text-foreground">{{ formatMoney(order.total_amount, order.currency) }}</span>
                   </div>
+                  <div v-if="hasDiscountAmount(order.region_discount_amount)" class="flex items-center justify-between gap-4" data-payment-region-discount>
+                    <span class="text-muted-foreground">{{ t('orderDetail.amountRegionDiscount') }}</span>
+                    <span class="font-medium tabular-nums text-emerald-600 dark:text-emerald-400">{{ formatDiscountMoney(order.region_discount_amount, order.currency) }}</span>
+                  </div>
                   <div v-if="showBalanceOption && useBalance" class="flex items-center justify-between gap-4">
                     <span class="text-muted-foreground">{{ t('payment.walletDeductLabel') }}</span>
                     <span class="font-medium tabular-nums text-foreground">{{ expectedWalletPaidDisplay }}</span>
@@ -268,6 +272,12 @@
                   {{ formatDiscountMoney(order.wholesale_discount_amount, order.currency) }}
                 </div>
               </div>
+              <div v-if="hasDiscountAmount(order.region_discount_amount)" class="rounded-[12px] bg-success-soft p-3 text-success" data-payment-region-discount-card>
+                <div class="text-xs">{{ t('orderDetail.amountRegionDiscount') }}</div>
+                <div class="mt-1 font-semibold tabular-nums">
+                  {{ formatDiscountMoney(order.region_discount_amount, order.currency) }}
+                </div>
+              </div>
             </div>
           </section>
 
@@ -286,6 +296,14 @@
                   </div>
                   <div v-if="orderItemSkuText(item)" class="mt-0.5 text-xs text-muted-foreground">
                     {{ t('orderDetail.itemSkuLabel') }}：{{ orderItemSkuText(item) }}
+                  </div>
+                  <div v-if="orderItemRegionTag(item, order.currency)" class="mt-1.5">
+                    <span
+                      class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300 tabular-nums"
+                      data-payment-item-region-tag
+                    >
+                      {{ orderItemRegionTag(item, order.currency)?.text }}
+                    </span>
                   </div>
                 </div>
                 <div class="text-[15px] font-bold tabular-nums text-foreground">
@@ -478,7 +496,7 @@ const {
   customerFeeApplied, customerFeeAmountDisplay, payableAmountDisplay, walletBalanceDisplay,
   expectedWalletPaidDisplay, expectedOnlinePayDisplay, expectedOnlinePayCents, requiresOnlineChannel,
   paymentWalletPaidDisplay, paymentOnlinePayDisplay, isChannelDisabledForAmount, channelAmountLimitHint, canSubmitPayment,
-  formatDate, statusLabel, formatMoney, hasDiscountAmount, formatDiscountMoney, getLocalizedText, orderItemSkuText, fulfillmentTypeLabelText,
+  formatDate, statusLabel, formatMoney, hasDiscountAmount, formatDiscountMoney, getLocalizedText, orderItemSkuText, orderItemRegionTag, fulfillmentTypeLabelText,
   handleCopyPayLink, handleCopyWalletAddress, handleOpenPayLink, restoreCachedPayment, handleChangePaymentMethod,
   handlePayment, handleGuestAuthSubmit, handleRefresh,
 } = usePayment()

@@ -1,5 +1,13 @@
 import { requiresOnlinePayment } from '../utils/subscriptionAuthorization'
 import { isAfterPaymentManualFormSchema } from '../utils/postPayManualForm'
+import {
+  computeRegionDiscountPreview,
+  findEnabledRegionDiscountOption,
+  isRegionCouponStackBlocked,
+  localizeRegionDiscountError,
+  normalizeRegionCode,
+  parseRegionDiscountsConfig,
+} from '../templates/needtoken/lib/regionDiscounts'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -285,6 +293,11 @@ export function useCheckout(options: {
   const previewPromotion = computed(() => preview.value?.promotion_discount_amount ?? '0')
   const previewWholesale = computed(() => preview.value?.wholesale_discount_amount ?? '0')
   const previewMemberDiscount = computed(() => preview.value?.member_discount_amount ?? '0')
+  const previewRegionDiscount = computed(() => preview.value?.region_discount_amount ?? '0')
+  const previewRegionCode = computed(() => {
+    const items = Array.isArray(preview.value?.items) ? preview.value.items : []
+    return normalizeRegionCode(items[0]?.region_code)
+  })
   const previewTotal = computed(() => preview.value?.total_amount ?? totalAmount.value)
   const checkoutItemCurrency = computed(() => previewCurrency.value)
 
@@ -292,7 +305,12 @@ export function useCheckout(options: {
     const map = new Map<string, any>()
     const items = Array.isArray(preview.value?.items) ? preview.value.items : []
     for (const item of items) {
-      map.set(`${item.product_id}:${normalizeSkuId(item.sku_id)}`, item)
+      const baseKey = `${item.product_id}:${normalizeSkuId(item.sku_id)}`
+      const regionKey = `${baseKey}:${normalizeRegionCode(item.region_code)}`
+      map.set(regionKey, item)
+      if (!map.has(baseKey)) {
+        map.set(baseKey, item)
+      }
     }
     return map
   })
@@ -644,10 +662,28 @@ export function useCheckout(options: {
     guestTurnstileToken.value = ''
   }
 
+  const missingRequiredRegion = computed(() => (
+    !isResellerTenant.value &&
+    cartItems.value.some((item) => {
+      const cfg = parseRegionDiscountsConfig(item.regionDiscounts)
+      if (!cfg || cfg.mode !== 'required') return false
+      return !findEnabledRegionDiscountOption(cfg, item.regionCode)
+    })
+  ))
+
+  const hasNonStackableRegionDiscount = computed(() => (
+    !isResellerTenant.value &&
+    cartItems.value.some((item) =>
+      isRegionCouponStackBlocked(parseRegionDiscountsConfig(item.regionDiscounts), item.regionCode),
+    )
+  ))
+
   const canSubmit = computed(() => {
     if (syncingStock.value) return false
     if (submitting.value) return false
     if (cartItems.value.length === 0) return false
+    if (missingRequiredRegion.value) return false
+    if (hasNonStackableRegionDiscount.value && normalizedCouponCode.value !== '') return false
     if (!manualFormValidation.value.valid) return false
     if (cartItems.value.some((item) => itemStockExceeded(item))) return false
     if (cartItems.value.some((item) => itemMinNotMet(item))) return false
@@ -671,6 +707,8 @@ export function useCheckout(options: {
     if (invoiceEnabled.value && !invoiceStore.ready) return t('needtoken.invoice.blocked')
     if (syncingStock.value) return t('checkout.stockSyncing')
     if (cartItems.value.length === 0) return t('checkout.errors.emptyCart')
+    if (missingRequiredRegion.value) return t('error.region_discount_required')
+    if (hasNonStackableRegionDiscount.value && normalizedCouponCode.value) return t('error.region_discount_coupon_not_stackable')
     if (!manualFormValidation.value.valid) {
       return manualFormValidation.value.firstError || t('checkout.errors.manualFormInvalid')
     }
@@ -718,12 +756,16 @@ export function useCheckout(options: {
     return null
   })
 
-  const buildItemsPayload = () => cartItems.value.map(item => ({
-    product_id: item.productId,
-    sku_id: normalizeSkuId(item.skuId) || undefined,
-    quantity: item.quantity,
-    fulfillment_type: item.fulfillmentType || undefined,
-  }))
+  const buildItemsPayload = () => cartItems.value.map(item => {
+    const regionCode = normalizeRegionCode(item.regionCode)
+    return {
+      product_id: item.productId,
+      sku_id: normalizeSkuId(item.skuId) || undefined,
+      quantity: item.quantity,
+      fulfillment_type: item.fulfillmentType || undefined,
+      ...(regionCode ? { region_code: regionCode } : {}),
+    }
+  })
 
   const buildOrderPayload = () => ({
     coupon_code: normalizedCouponCode.value || undefined,
@@ -791,6 +833,20 @@ export function useCheckout(options: {
       couponRefreshing.value = false
       return
     }
+    if (missingRequiredRegion.value) {
+      preview.value = null
+      orderPaymentChannels.value = []
+      previewError.value = ''
+      couponRefreshing.value = false
+      return
+    }
+    if (hasNonStackableRegionDiscount.value && normalizedCouponCode.value) {
+      preview.value = null
+      orderPaymentChannels.value = []
+      previewError.value = t('error.region_discount_coupon_not_stackable')
+      couponRefreshing.value = false
+      return
+    }
     if (isGuestCheckout.value && (!guestEmail.value.trim() || !effectiveGuestPassword.value || !guestEmailValid.value || !guestPasswordValid.value)) {
       preview.value = null
       orderPaymentChannels.value = []
@@ -843,7 +899,7 @@ export function useCheckout(options: {
       if (requestId !== previewRequestId.value) return
       preview.value = null
       orderPaymentChannels.value = []
-      previewError.value = err.message || t('checkout.previewFailed')
+      previewError.value = localizeRegionDiscountError(err?.message, t) || t('checkout.previewFailed')
     } finally {
       if (requestId === previewRequestId.value) {
         previewLoading.value = false
@@ -1002,7 +1058,7 @@ export function useCheckout(options: {
       paymentTarget.value = paymentRoute
       await openCreatedPayment()
     } catch (err: any) {
-      error.value = err.message || t('checkout.errors.submitFailed')
+      error.value = localizeRegionDiscountError(err?.message, t) || t('checkout.errors.submitFailed')
       if (guestCaptchaEnabled.value && captchaProvider.value === 'image') {
         guestImageCaptchaRef.value?.refresh()
       }
@@ -1132,7 +1188,10 @@ export function useCheckout(options: {
     return matchedPriceCents * qty
   }
 
-  const checkoutItemPreview = (item: CartItem) => previewItemsByKey.value.get(cartItemKey(item))
+  const checkoutItemPreview = (item: CartItem) => (
+    previewItemsByKey.value.get(`${cartItemKey(item)}:${normalizeRegionCode(item.regionCode)}`)
+    ?? previewItemsByKey.value.get(cartItemKey(item))
+  )
 
   const checkoutItemOriginalCents = (item: CartItem) => {
     const previewItem = checkoutItemPreview(item)
@@ -1149,8 +1208,22 @@ export function useCheckout(options: {
       return Math.max(0, previewPayableCents - couponDiscountCents)
     }
     const wholesaleSubtotal = cartItemWholesaleSubtotalCents(item)
-    if (wholesaleSubtotal !== null) return wholesaleSubtotal
-    return checkoutItemOriginalCents(item)
+    const baseSubtotalCents = wholesaleSubtotal !== null ? wholesaleSubtotal : checkoutItemOriginalCents(item)
+    if (baseSubtotalCents !== null && !isResellerTenant.value) {
+      const qty = parseInteger(item.quantity) || 1
+      const unitCents = Math.max(1, Math.round(baseSubtotalCents / Math.max(1, qty)))
+      const cfg = parseRegionDiscountsConfig(item.regionDiscounts)
+      const opt = findEnabledRegionDiscountOption(cfg, item.regionCode)
+      const localPreview = computeRegionDiscountPreview({
+        unitPrice: centsToAmount(unitCents),
+        quantity: qty,
+        option: opt,
+      })
+      if (localPreview?.hasDiscount) {
+        return amountToCents(localPreview.payableTotal)
+      }
+    }
+    return baseSubtotalCents
   }
 
   const pricePartsFromCents = (cents: number | null) => {
@@ -1269,6 +1342,9 @@ export function useCheckout(options: {
     previewPromotion,
     previewWholesale,
     previewMemberDiscount,
+    previewRegionDiscount,
+    previewRegionCode,
+    hasNonStackableRegionDiscount,
     previewTotal,
     previewLoading,
     couponRefreshing,

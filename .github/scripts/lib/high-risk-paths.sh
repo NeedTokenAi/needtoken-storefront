@@ -44,6 +44,7 @@ is_high_risk_path() {
       frontend/user/tests/offerPaymentCatalog.test.ts | \
       frontend/user/tests/paymentDevice.test.ts | \
       frontend/user/tests/postPayManualForm.test.ts | \
+      frontend/user/tests/regionDiscounts.test.ts | \
       frontend/user/tests/subscriptionAuthorization.test.ts | \
       internal/app/container/services_integration.go | \
       internal/architecture/catalog_module_structure_test.go | \
@@ -105,11 +106,17 @@ is_high_risk_path() {
       frontend/user/src/utils/playgroundRequest.ts | \
       frontend/user/src/composables/useOrderDetail.ts | \
       frontend/user/src/composables/useGuestOrderDetail.ts | \
+      frontend/user/src/composables/useOrderDisplayHelpers.ts | \
       frontend/user/src/views/OrderDetail.vue | frontend/user/src/views/GuestOrderDetail.vue | \
       frontend/user/src/views/Payment.vue | frontend/user/src/utils/guestOrderAuth.ts | \
       frontend/user/src/components/GuestAutoPasswordBanner.vue | \
+      frontend/user/src/components/payment/PaymentAmountBreakdown.vue | \
       frontend/user/src/templates/vault/OrderDetail.vue | frontend/user/src/templates/vault/GuestOrderDetail.vue | \
+      frontend/user/src/templates/vault/Payment.vue | frontend/user/src/templates/vault/Checkout.vue | \
+      frontend/user/src/templates/vault/components/VaultOrderBody.vue | frontend/user/src/templates/vault/components/VaultOrderItem.vue | \
       frontend/user/src/templates/atelier/OrderDetail.vue | frontend/user/src/templates/atelier/GuestOrderDetail.vue | \
+      frontend/user/src/templates/atelier/Payment.vue | frontend/user/src/templates/atelier/Checkout.vue | \
+      frontend/user/src/templates/atelier/components/AtelierOrderBody.vue | \
       frontend/user/src/views/PersonalCenter.vue | frontend/user/src/views/personal/GiftCardPanel.vue | \
       frontend/user/src/views/personal/WalletPanel.vue | \
       frontend/user/src/views/RechargeOrderDetail.vue | \

@@ -219,7 +219,11 @@
     "accountOrEmailInvalid": "Enter a valid email or a 3–32 character username starting with a letter"
   },
   "error": {
-    "email_invalid": "Invalid email format"
+    "email_invalid": "Invalid email format",
+    "region_discounts_invalid": "Invalid region discount configuration",
+    "region_discount_invalid": "Selected region discount is unavailable or invalid",
+    "region_discount_required": "Please select a region before checkout",
+    "region_discount_coupon_not_stackable": "Current region discount cannot be combined with a coupon. Deselect the region discount to use a coupon."
   },
   "nav": {
     "home": "Home",
@@ -1457,6 +1461,7 @@
     "previewPromotion": "Promotion",
     "previewWholesale": "Wholesale",
     "previewMemberDiscount": "Member Discount",
+    "previewRegionDiscount": "Region discount",
     "previewTotal": "Amount due (estimated)",
     "previewLoading": "Calculating discounts...",
     "totalPriceLabel": "Subtotal",
@@ -1974,6 +1979,7 @@
     "amountRefunded": "Refunded amount",
     "amountMemberDiscount": "Member Discount",
     "amountWholesaleDiscount": "Wholesale discount",
+    "amountRegionDiscount": "Region discount",
     "refundRecordsTitle": "Refund Records",
     "refundRecordsEmpty": "No refund records",
     "refundRecordTime": "Refund time",
@@ -1989,6 +1995,8 @@
     "promotionDiscountLabel": "Promotion discount",
     "wholesaleDiscountLabel": "Wholesale discount",
     "memberDiscountLabel": "Member discount",
+    "regionDiscountLabel": "Region discount",
+    "itemRegionLabel": "Region",
     "itemDiscountTotalLabel": "Total saved",
     "itemPaidAmountLabel": "Paid amount",
     "quantityLabel": "Qty",
@@ -5112,6 +5120,11 @@
       "secureHint": "Opens secure checkout immediately · Live order & delivery tracking",
       "submitOrder": "Submit order",
       "networkLabel": "Network",
+      "regionLabel": "Region",
+      "regionCouponNotStackable": "Region discount is active and cannot be combined with a promo code",
+      "regionCouponNotStackableOptional": "This region discount cannot be stacked with a promo code. Clear it to apply a code.",
+      "regionClearAction": "Clear region discount",
+      "regionTagLabel": "{label} {amount}",
       "sandboxBadge": "Sandbox",
       "paymentModePrefix": "Method",
       "paymentFeeSuffix": "includes {fee} gateway fee",

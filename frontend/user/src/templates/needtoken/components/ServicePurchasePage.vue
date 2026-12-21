@@ -239,7 +239,11 @@
           :purchase-warning="purchaseWarning"
           :login-redirect-target="loginRedirectTarget"
           :fulfillment-kind="fulfillmentPreviewKind"
+          :region-discounts="regionDiscountsConfig"
+          :selected-region-code="selectedRegionCode"
           @select-sku="selectSku"
+          @select-region="selectRegion"
+          @clear-region="clearRegionSelection"
           @update:quantity="quantity = $event"
           @quantity-input="handleQuantityInput"
           @open-support="openSupport"
@@ -381,7 +385,8 @@ const {
   getLocalizedText,
   hasSkuPromotionPrice, getSkuPromotionPriceAmount, hasPromotionRules, getPromotionRules,
   formatPromotionRule, normalizeSkuId,
-  loading, product, relatedPosts, selectedSkuId, quantity, purchaseWarning, activeSkus, selectedSku,
+  loading, product, relatedPosts, selectedSkuId, selectedRegionCode, quantity, purchaseWarning, activeSkus, selectedSku,
+  regionDiscountsConfig, selectRegion, clearRegionSelection,
   selectedSkuMemberPrice, hasMemberPrice, hasSelectedSkuWholesalePrice, selectedSkuWholesaleFinalPrice,
   selectedSkuWholesaleRules, selectedSkuPromotionFinalPrice, showSelectedSkuMemberBadge,
   isSkuPurchasable, skuStockText, quantityEffectiveLimit, quantityEffectiveMin, handleQuantityInput,
@@ -567,7 +572,7 @@ const selectSku = (sku: any) => {
 
 // 一屏一体核心联动：只要处于可购且非会员拦截状态，自动实时同步单品草稿到 buyNowStore
 watch(
-  () => [product.value?.id, selectedSkuId.value, quantity.value, canOrder.value, requiresLogin.value, checkoutLocked.value],
+  () => [product.value?.id, selectedSkuId.value, selectedRegionCode.value, quantity.value, canOrder.value, requiresLogin.value, checkoutLocked.value],
   () => {
     if (checkoutLocked.value) return
     if (product.value && !requiresLogin.value && canOrder.value) {

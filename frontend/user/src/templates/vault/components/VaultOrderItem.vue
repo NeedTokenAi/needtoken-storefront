@@ -17,6 +17,14 @@
         <div class="mt-0.5 text-[12.5px] text-muted-foreground">{{ t('orderDetail.quantityLabel') }}：{{ item.quantity }}</div>
         <div v-if="orderItemSkuText(item)" class="mt-0.5 text-[12.5px] text-muted-foreground">{{ t('orderDetail.itemSkuLabel') }}：{{ orderItemSkuText(item) }}</div>
         <div class="mt-0.5 text-[12.5px] text-muted-foreground">{{ t('orderDetail.itemFulfillmentLabel') }}：{{ fulfillmentTypeLabelText(item.fulfillment_type) }}</div>
+        <div v-if="orderItemRegionTag(item, currency)" class="mt-1.5">
+          <span
+            class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300 tabular-nums"
+            data-order-item-region-tag
+          >
+            {{ orderItemRegionTag(item, currency)?.text }}
+          </span>
+        </div>
         <div v-if="item.tags && item.tags.length" class="mt-2 flex flex-wrap gap-1.5">
           <Badge v-for="(tag, index) in item.tags" :key="index" variant="neutral" size="sm" class="rounded-full">{{ tag }}</Badge>
         </div>
@@ -35,6 +43,7 @@
       <div v-if="hasDiscountAmount(item.promotion_discount_amount)" class="text-destructive">{{ t('orderDetail.promotionDiscountLabel') }}：{{ formatDiscountMoney(item.promotion_discount_amount, currency) }}</div>
       <div v-if="hasDiscountAmount(item.wholesale_discount_amount)" class="text-destructive">{{ t('orderDetail.wholesaleDiscountLabel') }}：{{ formatDiscountMoney(item.wholesale_discount_amount, currency) }}</div>
       <div v-if="hasDiscountAmount(item.member_discount_amount)" class="text-destructive">{{ t('orderDetail.memberDiscountLabel') }}：{{ formatDiscountMoney(item.member_discount_amount, currency) }}</div>
+      <div v-if="hasDiscountAmount(item.region_discount_amount)" class="text-emerald-600 dark:text-emerald-400">{{ t('orderDetail.regionDiscountLabel') }}：{{ formatDiscountMoney(item.region_discount_amount, currency) }}</div>
       <div v-if="hasItemDiscount(item)" class="font-bold text-destructive">{{ t('orderDetail.itemDiscountTotalLabel') }}：{{ formatItemDiscountTotal(item, currency) }}</div>
       <div class="mt-0.5 font-bold text-foreground">{{ t('orderDetail.itemPaidAmountLabel') }}：{{ formatItemPaidAmount(item, currency) }}</div>
     </div>
@@ -56,7 +65,7 @@ defineProps<{
 const { t } = useI18n()
 
 const {
-  getLocalizedText, orderItemImage, orderItemSkuText, fulfillmentTypeLabelText, manualSubmissionRows,
+  getLocalizedText, orderItemImage, orderItemSkuText, orderItemRegionTag, fulfillmentTypeLabelText, manualSubmissionRows,
   formatMoney, hasDiscountAmount, formatDiscountMoney, hasItemDiscount, formatItemDiscountTotal, formatItemPaidAmount,
 } = useOrderDisplayHelpers(ref<any>(null))
 </script>

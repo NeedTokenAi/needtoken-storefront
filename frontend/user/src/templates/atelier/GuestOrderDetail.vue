@@ -91,6 +91,7 @@
           :show-time-card="showTimeCard"
           :order-item-image="orderItemImage"
           :order-item-sku-text="orderItemSkuText"
+          :order-item-region-tag="orderItemRegionTag"
           :manual-submission-rows="manualSubmissionRows"
           :has-item-discount="hasItemDiscount"
           :format-item-discount-total="formatItemDiscountTotal"
@@ -131,7 +132,7 @@ const {
   statusLabel, statusVariant, fulfillmentTypeLabelText, fulfillmentStatusLabelText,
   formatDate, getLocalizedText, formatMoney, formatDiscountMoney, hasDiscountAmount,
   refundReasonText, showRefundRecordsCard, refundRecords, showTimeCard,
-  orderItemImage, orderItemSkuText, manualSubmissionRows,
+  orderItemImage, orderItemSkuText, orderItemRegionTag, manualSubmissionRows,
   hasItemDiscount, formatItemDiscountTotal, formatItemPaidAmount, resolvedChildStatus,
   fulfillmentDeliveryLines, instructionBlocks, isFulfillmentTruncated,
   fulfillmentCopied, handleCopyFulfillment,

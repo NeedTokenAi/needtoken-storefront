@@ -140,6 +140,7 @@
             <span v-if="hasKnownPrice" class="nt-offer-price-unit">
               {{ quantity > 1 ? t('needtoken.offerPage.totalUnitSuffix', { count: quantity }) : `/ ${unitSuffixText}` }}
             </span>
+            <s v-if="displayOriginalText" class="nt-offer-price-original" data-offer-original-price>{{ displayOriginalText }}</s>
           </div>
 
           <div v-if="showQuantityStepper && canOrder" class="nt-offer-qty" data-offer-quantity-control>
@@ -172,7 +173,13 @@
         </div>
 
         <div v-if="hasDiscountMeta || isConverted || quantity > 1" class="nt-offer-price-meta">
-          <s v-if="displayOriginalText" class="nt-offer-price-original">{{ displayOriginalText }}</s>
+          <span
+            v-if="activeRegionDiscountTagText"
+            class="nt-offer-price-tag is-region"
+            data-offer-region-discount-tag
+          >
+            {{ activeRegionDiscountTagText }}
+          </span>
           <span v-if="showMemberBadge" class="nt-offer-price-tag">{{ t('products.memberPriceTag') }}</span>
           <span v-else-if="hasWholesaleActive" class="nt-offer-price-tag">{{ t('products.wholesaleTag') }}</span>
           <span v-if="discountSavedText" class="nt-offer-price-tag">{{ discountSavedText }}</span>
@@ -304,12 +311,13 @@
                 />
               </div>
 
-              <!-- 第二行（复刻图 3 浅灰圆角容器）：多链加密货币展示网络胶囊，单网络大类仅极简说明一行 -->
+              <!-- 第二行（复刻图 3 浅灰圆角容器）：多链加密货币展示网络胶囊，单网络大类仅极简说明一行；下方以 1px 分隔线衔接地区优惠胶囊行 -->
               <div
                 class="nt-offer-pay-panel"
                 :class="{
                   'is-warn': Boolean(activeChannelWarnText),
                   'has-network-row': Boolean(activePayGroup?.showNetworkRow),
+                  'has-region-row': hasRegionOptions,
                 }"
                 role="tabpanel"
               >
@@ -349,20 +357,6 @@
                       </button>
                     </div>
                   </div>
-                  <div
-                    v-if="activeChannelWarnText || activeOptionFeeText || activePayOption?.isSandbox"
-                    class="nt-offer-pay-submeta"
-                  >
-                    <span v-if="activeChannelWarnText" class="nt-offer-pay-submeta-text is-warn">
-                      {{ activeChannelWarnText }}
-                    </span>
-                    <span v-else-if="activeOptionFeeText" class="nt-offer-pay-submeta-text">
-                      {{ t('needtoken.offerPage.paymentFeeSuffix', { fee: activeOptionFeeText }) }}
-                    </span>
-                    <span v-if="activePayOption?.isSandbox" class="nt-offer-sandbox-pill" data-offer-sandbox-badge>
-                      {{ t('needtoken.offerPage.sandboxBadge') }}
-                    </span>
-                  </div>
                 </template>
 
                 <Transition v-else name="nt-fade-shift" mode="out-in">
@@ -374,6 +368,50 @@
                     </span>
                   </div>
                 </Transition>
+
+                <!-- 复刻图 3：1px hairline 分隔线自然衔接「地区」优惠胶囊行 -->
+                <div v-if="hasRegionOptions" class="nt-offer-region-row" data-offer-region-row>
+                  <span class="nt-offer-region-label">{{ t('needtoken.offerPage.regionLabel') }}</span>
+                  <div
+                    ref="regionPillsEl"
+                    class="nt-offer-region-pills"
+                    :role="isRegionRequired ? 'radiogroup' : 'group'"
+                    :aria-label="t('needtoken.offerPage.regionLabel')"
+                  >
+                    <button
+                      v-for="(opt, rIdx) in enabledRegionOptions"
+                      :key="opt.region_code"
+                      type="button"
+                      :role="isRegionRequired ? 'radio' : undefined"
+                      class="nt-offer-region-pill"
+                      :class="{ 'is-selected': normalizedSelectedRegionCode === opt.region_code }"
+                      :aria-checked="isRegionRequired ? normalizedSelectedRegionCode === opt.region_code : undefined"
+                      :aria-pressed="!isRegionRequired ? normalizedSelectedRegionCode === opt.region_code : undefined"
+                      :data-region-option="opt.region_code"
+                      :data-region-selected="normalizedSelectedRegionCode === opt.region_code ? 'true' : undefined"
+                      @click="handleSelectRegion(opt.region_code)"
+                      @keydown="onRegionPillKeydown($event, rIdx)"
+                    >
+                      <span class="nt-offer-region-name">{{ regionOptionLabel(opt) }}</span>
+                      <span v-if="regionOptionDiscountText(opt)" class="nt-offer-region-off">{{ regionOptionDiscountText(opt) }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="activePayGroup?.showNetworkRow && (activeChannelWarnText || activeOptionFeeText || activePayOption?.isSandbox)"
+                  class="nt-offer-pay-submeta"
+                >
+                  <span v-if="activeChannelWarnText" class="nt-offer-pay-submeta-text is-warn">
+                    {{ activeChannelWarnText }}
+                  </span>
+                  <span v-else-if="activeOptionFeeText" class="nt-offer-pay-submeta-text">
+                    {{ t('needtoken.offerPage.paymentFeeSuffix', { fee: activeOptionFeeText }) }}
+                  </span>
+                  <span v-if="activePayOption?.isSandbox" class="nt-offer-sandbox-pill" data-offer-sandbox-badge>
+                    {{ t('needtoken.offerPage.sandboxBadge') }}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -390,6 +428,40 @@
             <Check :size="14" aria-hidden="true" />
             <span>{{ t('checkout.walletCoversAll') }}</span>
           </p>
+
+          <!-- 无在线渠道卡片时（如钱包全额支付/仅余额支付/暂无在线渠道）独立展示紧凑地区优惠块 -->
+          <div
+            v-if="hasRegionOptions && (walletOnlyPayment || !requiresOnlineChannel || paymentGroups.length === 0)"
+            class="nt-offer-pay-panel is-region-only"
+          >
+            <div class="nt-offer-region-row is-standalone" data-offer-region-row>
+              <span class="nt-offer-region-label">{{ t('needtoken.offerPage.regionLabel') }}</span>
+              <div
+                ref="regionPillsEl"
+                class="nt-offer-region-pills"
+                :role="isRegionRequired ? 'radiogroup' : 'group'"
+                :aria-label="t('needtoken.offerPage.regionLabel')"
+              >
+                <button
+                  v-for="(opt, rIdx) in enabledRegionOptions"
+                  :key="opt.region_code"
+                  type="button"
+                  :role="isRegionRequired ? 'radio' : undefined"
+                  class="nt-offer-region-pill"
+                  :class="{ 'is-selected': normalizedSelectedRegionCode === opt.region_code }"
+                  :aria-checked="isRegionRequired ? normalizedSelectedRegionCode === opt.region_code : undefined"
+                  :aria-pressed="!isRegionRequired ? normalizedSelectedRegionCode === opt.region_code : undefined"
+                  :data-region-option="opt.region_code"
+                  :data-region-selected="normalizedSelectedRegionCode === opt.region_code ? 'true' : undefined"
+                  @click="handleSelectRegion(opt.region_code)"
+                  @keydown="onRegionPillKeydown($event, rIdx)"
+                >
+                  <span class="nt-offer-region-name">{{ regionOptionLabel(opt) }}</span>
+                  <span v-if="regionOptionDiscountText(opt)" class="nt-offer-region-off">{{ regionOptionDiscountText(opt) }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- 联系方式区（游客极简单邮箱 + 折叠可选自定义密码；已登录极简账号胶囊） -->
@@ -524,26 +596,45 @@
               </button>
             </div>
 
-            <div v-if="voucherTab === 'coupon' || !voucherUi.allowGiftCard" class="nt-offer-coupon-row" role="tabpanel" data-voucher-panel="coupon">
-              <input
-                v-model="couponDraft"
-                type="text"
-                class="nt-offer-input nt-offer-input--sm"
-                :placeholder="t('checkout.couponPlaceholder')"
-                :aria-label="t('checkout.couponTitle')"
-                @keydown.enter.prevent="applyCouponDraft"
-              />
-              <button
-                type="button"
-                class="nt-offer-voucher-apply"
-                :disabled="couponRefreshing || !couponDraft.trim()"
-                @click="applyCouponDraft"
+            <div v-if="voucherTab === 'coupon' || !voucherUi.allowGiftCard" class="nt-offer-coupon-panel" role="tabpanel" data-voucher-panel="coupon">
+              <div class="nt-offer-coupon-row">
+                <input
+                  v-model="couponDraft"
+                  type="text"
+                  class="nt-offer-input nt-offer-input--sm"
+                  :placeholder="t('checkout.couponPlaceholder')"
+                  :aria-label="t('checkout.couponTitle')"
+                  @keydown.enter.prevent="applyCouponDraft"
+                />
+                <button
+                  type="button"
+                  class="nt-offer-voucher-apply"
+                  :disabled="couponRefreshing || !couponDraft.trim()"
+                  @click="applyCouponDraft"
+                >
+                  {{ t('needtoken.checkoutVouchers.applyAction') }}
+                </button>
+                <button v-if="couponCode.trim()" type="button" class="nt-offer-voucher-clear" @click="clearCoupon">
+                  {{ t('needtoken.checkoutVouchers.clearAction') }}
+                </button>
+              </div>
+              <div
+                v-if="regionCouponBlocked"
+                class="nt-offer-region-coupon-hint"
+                role="status"
+                data-offer-region-coupon-hint
               >
-                {{ t('needtoken.checkoutVouchers.applyAction') }}
-              </button>
-              <button v-if="couponCode.trim()" type="button" class="nt-offer-voucher-clear" @click="clearCoupon">
-                {{ t('needtoken.checkoutVouchers.clearAction') }}
-              </button>
+                <span>{{ t(isRegionRequired ? 'needtoken.offerPage.regionCouponNotStackable' : 'needtoken.offerPage.regionCouponNotStackableOptional') }}</span>
+                <button
+                  v-if="!isRegionRequired"
+                  type="button"
+                  class="nt-offer-region-clear-btn"
+                  data-offer-region-clear
+                  @click="emit('clearRegion')"
+                >
+                  {{ t('needtoken.offerPage.regionClearAction') }}
+                </button>
+              </div>
             </div>
 
             <div v-else class="nt-offer-giftcard" role="tabpanel" data-voucher-panel="giftcard">
@@ -685,6 +776,8 @@ import {
   type CaptchaPayload,
   type GiftCardPreviewResult,
   type GiftCardRedeemResult,
+  type ProductRegionDiscountOption,
+  type ProductRegionDiscountsConfig,
 } from '../../../api'
 import GuestAutoPasswordBanner from '../../../components/GuestAutoPasswordBanner.vue'
 import ImageCaptcha from '../../../components/captcha/ImageCaptcha.vue'
@@ -731,6 +824,14 @@ import {
   shouldShowOfferQuantityStepper,
   type OfferSkuLayoutMode,
 } from '../lib/offerCardPresentation'
+import {
+  computeRegionDiscountPreview,
+  findEnabledRegionDiscountOption,
+  formatRegionDiscountBadgeAmount,
+  isRegionCouponStackBlocked,
+  normalizeRegionCode,
+  resolveRegionDiscountLabel,
+} from '../lib/regionDiscounts'
 import { shouldShowCheckoutWalletBox } from '../lib/walletVisibility'
 import DisplayCurrencySelector from './DisplayCurrencySelector.vue'
 import ApiAccountLinkBanner from './ApiAccountLinkBanner.vue'
@@ -757,10 +858,14 @@ const props = defineProps<{
   purchaseWarning: string
   loginRedirectTarget: string | Record<string, any>
   fulfillmentKind: FulfillmentPreviewKind
+  regionDiscounts?: ProductRegionDiscountsConfig | null
+  selectedRegionCode?: string
 }>()
 
 const emit = defineEmits<{
   selectSku: [sku: any]
+  selectRegion: [regionCode: string]
+  clearRegion: []
   'update:quantity': [qty: number]
   quantityInput: [event: Event]
   openSupport: []
@@ -775,7 +880,7 @@ const appStore = useAppStore()
 const telegramMiniAppStore = useTelegramMiniAppStore()
 const userProfileStore = useUserProfileStore()
 const invoiceStore = useInvoiceRequestStore()
-const { format, formatSettlement, isConverted } = useDisplayCurrency()
+const { currency: displayCurrency, settlementCurrency, rate: displayCurrencyRate, format, formatSettlement, isConverted } = useDisplayCurrency()
 
 interface EmbeddedCheckoutSession {
   orderNo: string
@@ -1041,7 +1146,7 @@ const {
   guestEmail, guestPassword, guestEmailValid, guestPasswordValid,
   guestCaptchaEnabled, captchaProvider, guestCaptchaPayload, guestTurnstileToken, guestTurnstileSiteKey,
   guestImageCaptchaRef, guestTurnstileRef, handleGuestCaptchaConfigStale,
-  hasPreview, previewCurrency, previewOriginal, previewCoupon, previewTotal,
+  hasPreview, previewCurrency, previewOriginal, previewCoupon, previewRegionDiscount, previewRegionCode, previewTotal,
   previewLoading, couponRefreshing, checkoutAlert,
   showBalanceOption, walletLoading, walletBalance, useBalance, walletOnlyPayment, loadWalletBalance,
   expectedWalletPaidDisplay, expectedOnlinePayDisplay, expectedOnlinePayCents,
@@ -1098,10 +1203,43 @@ const showQuantityStepper = computed(() => shouldShowOfferQuantityStepper(props.
 const fallbackTotalAmount = computed(() => computeFallbackTotalAmount(props.currentUnitPrice, props.quantity))
 const fallbackOriginalTotal = computed(() => computeFallbackTotalAmount(props.originalUnitPrice, props.quantity))
 
+const enabledRegionOptions = computed<ProductRegionDiscountOption[]>(() => (
+  isResellerTenant.value ? [] : (props.regionDiscounts?.options ?? [])
+))
+const hasRegionOptions = computed(() => enabledRegionOptions.value.length > 0)
+const isRegionRequired = computed(() => props.regionDiscounts?.mode === 'required')
+const normalizedSelectedRegionCode = computed(() => normalizeRegionCode(props.selectedRegionCode))
+const selectedRegionOption = computed(() => (
+  isResellerTenant.value
+    ? null
+    : findEnabledRegionDiscountOption(props.regionDiscounts, normalizedSelectedRegionCode.value)
+))
+const regionCouponBlocked = computed(() => (
+  !isResellerTenant.value &&
+  isRegionCouponStackBlocked(props.regionDiscounts, normalizedSelectedRegionCode.value)
+))
+
+const localRegionPreview = computed(() => (
+  computeRegionDiscountPreview({
+    unitPrice: props.currentUnitPrice,
+    quantity: props.quantity,
+    option: selectedRegionOption.value,
+  })
+))
+
+const isServerPreviewFreshForRegion = computed(() => (
+  hasPreview.value &&
+  !previewLoading.value &&
+  previewRegionCode.value === normalizedSelectedRegionCode.value
+))
+
 const effectiveTotalAmount = computed(() => {
   if (!isKnownPurchasePrice(props.currentUnitPrice)) return null
-  if (hasPreview.value && amountToCents(previewTotal.value) !== null) {
+  if (isServerPreviewFreshForRegion.value && amountToCents(previewTotal.value) !== null) {
     return previewTotal.value
+  }
+  if (localRegionPreview.value) {
+    return localRegionPreview.value.payableTotal
   }
   return fallbackTotalAmount.value
 })
@@ -1124,15 +1262,60 @@ const settlementAmountText = computed(() => (
   hasKnownPrice.value ? formatSettlement(effectiveTotalAmount.value) : ''
 ))
 const unitSuffixText = computed(() => props.priceSuffix || t('needtoken.offerPage.defaultUnit'))
-const priceAnimKey = computed(() => `${props.selectedSkuId}-${props.quantity}-${effectiveTotalAmount.value ?? ''}-${locale.value}`)
+const priceAnimKey = computed(() => `${props.selectedSkuId}-${normalizedSelectedRegionCode.value}-${props.quantity}-${effectiveTotalAmount.value ?? ''}-${locale.value}`)
+
+const regionOptionLabel = (opt: ProductRegionDiscountOption) => (
+  resolveRegionDiscountLabel(opt.label, locale.value, opt.region_code)
+)
+
+const regionOptionDiscountText = (opt: ProductRegionDiscountOption) => (
+  formatRegionDiscountBadgeAmount(opt.discount_amount, {
+    settlementCurrency: settlementCurrency.value,
+    displayCurrency: displayCurrency.value,
+    rate: displayCurrencyRate.value,
+    locale: locale.value,
+  })
+)
+
+const activeRegionDiscountAmount = computed(() => {
+  if (!selectedRegionOption.value) return '0.00'
+  if (isServerPreviewFreshForRegion.value) {
+    const serverCents = amountToCents(previewRegionDiscount.value)
+    if (serverCents !== null && serverCents > 0) return previewRegionDiscount.value
+  }
+  return localRegionPreview.value?.totalDiscount ?? '0.00'
+})
+
+const activeRegionDiscountTagText = computed(() => {
+  const opt = selectedRegionOption.value
+  if (!opt) return ''
+  const offText = formatRegionDiscountBadgeAmount(activeRegionDiscountAmount.value, {
+    settlementCurrency: settlementCurrency.value,
+    displayCurrency: displayCurrency.value,
+    rate: displayCurrencyRate.value,
+    locale: locale.value,
+  })
+  if (!offText) return ''
+  return t('needtoken.offerPage.regionTagLabel', {
+    label: regionOptionLabel(opt),
+    amount: offText,
+  })
+})
 
 const displayOriginalText = computed(() => {
   const currentCents = amountToCents(effectiveTotalAmount.value)
-  const previewOrigCents = hasPreview.value ? amountToCents(previewOriginal.value) : null
+  if (currentCents === null) return ''
+  const previewOrigCents = isServerPreviewFreshForRegion.value ? amountToCents(previewOriginal.value) : null
   const fallbackOrigCents = amountToCents(fallbackOriginalTotal.value)
-  const origCents = previewOrigCents !== null && previewOrigCents > (currentCents ?? 0)
-    ? previewOrigCents
-    : (props.hasSelectedDiscount && fallbackOrigCents !== null && fallbackOrigCents > (currentCents ?? 0) ? fallbackOrigCents : null)
+  const localOrigCents = amountToCents(localRegionPreview.value?.originalTotal)
+  let origCents: number | null = null
+  if (previewOrigCents !== null && previewOrigCents > currentCents) {
+    origCents = previewOrigCents
+  } else if (fallbackOrigCents !== null && fallbackOrigCents > currentCents) {
+    origCents = fallbackOrigCents
+  } else if (localOrigCents !== null && localOrigCents > currentCents) {
+    origCents = localOrigCents
+  }
   if (origCents === null) return ''
   return formatDisplayMoney((origCents / 100).toFixed(2))
 })
@@ -1145,7 +1328,34 @@ const discountSavedText = computed(() => {
   return ''
 })
 
-const hasDiscountMeta = computed(() => Boolean(displayOriginalText.value || props.showMemberBadge || props.hasWholesaleActive || discountSavedText.value))
+const hasDiscountMeta = computed(() => Boolean(activeRegionDiscountTagText.value || props.showMemberBadge || props.hasWholesaleActive || discountSavedText.value))
+
+const regionPillsEl = ref<HTMLElement | null>(null)
+
+function handleSelectRegion(regionCode: string) {
+  emit('selectRegion', regionCode)
+}
+
+function onRegionPillKeydown(event: KeyboardEvent, currentIndex: number) {
+  const list = enabledRegionOptions.value
+  if (list.length <= 1) return
+  let nextIdx = -1
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIdx = (currentIndex + 1) % list.length
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIdx = (currentIndex - 1 + list.length) % list.length
+  else if (event.key === 'Home') nextIdx = 0
+  else if (event.key === 'End') nextIdx = list.length - 1
+  if (nextIdx < 0) return
+  event.preventDefault()
+  const target = list[nextIdx]
+  if (target) {
+    if (isRegionRequired.value) {
+      handleSelectRegion(target.region_code)
+    }
+    void nextTick(() => {
+      regionPillsEl.value?.querySelectorAll<HTMLButtonElement>('button')[nextIdx]?.focus()
+    })
+  }
+}
 
 // 多 SKU 滑动分段指示器
 const skuRailEl = ref<HTMLElement | null>(null)
@@ -1525,6 +1735,7 @@ const visibleAlertLevel = computed(() => {
 })
 
 const mobileSubtext = computed(() => {
+  if (activeRegionDiscountTagText.value) return activeRegionDiscountTagText.value
   if (voucherAppliedBadge.value) return voucherAppliedBadge.value
   const label = activePayDisplayName.value
   if (label && requiresOnlineChannel.value) return `${label} · ×${props.quantity}`
@@ -1835,17 +2046,27 @@ void giftCardTurnstileRef
   color: var(--ui-text-muted);
 }
 .nt-offer-price-original {
+  margin-left: 3px;
+  color: var(--ui-text-muted);
+  font-size: 14px;
+  font-weight: 480;
   font-variant-numeric: tabular-nums;
+  text-decoration-thickness: 1.25px;
+  opacity: 0.78;
 }
 .nt-offer-price-tag {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 1.5px 8px;
   border-radius: 999px;
   background: var(--ui-accent-soft);
   color: var(--ui-accent);
   font-size: 11px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.nt-offer-price-tag.is-region {
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 26%, transparent);
 }
 .nt-offer-price-note {
   font-variant-numeric: tabular-nums;
@@ -2077,6 +2298,7 @@ void giftCardTurnstileRef
 }
 .nt-offer-network-label {
   flex: none;
+  min-width: 2.25em;
   color: var(--ui-text-muted);
   font-size: 12.5px;
   font-weight: 500;
@@ -2129,6 +2351,88 @@ void giftCardTurnstileRef
   flex: none;
   border-radius: 999px;
   object-fit: contain;
+}
+
+/* 地区优惠胶囊行（复刻图 3：与网络行共享灰卡，以 1px hairline 自然衔接） */
+.nt-offer-pay-panel.is-region-only {
+  padding: 10px 12px;
+}
+.nt-offer-region-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 9px;
+  border-top: 1px solid var(--nt-offer-divider);
+}
+.nt-offer-region-row.is-standalone {
+  padding-top: 0;
+  border-top: 0;
+}
+.nt-offer-region-label {
+  flex: none;
+  min-width: 2.25em;
+  color: var(--ui-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.nt-offer-region-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.nt-offer-region-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease),
+    border-color var(--nt-motion-fast, 120ms) var(--nt-motion-ease),
+    color var(--nt-motion-fast, 120ms) var(--nt-motion-ease);
+}
+.nt-offer-region-pill:hover:not(:disabled):not(.is-selected) {
+  background: color-mix(in srgb, var(--ui-bg-elevated) 72%, transparent);
+  color: var(--ui-text-primary);
+}
+.nt-offer-region-pill:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+}
+.nt-offer-region-pill.is-selected {
+  border-color: color-mix(in srgb, var(--ui-accent) 40%, transparent);
+  background: color-mix(in srgb, var(--ui-accent) 11%, var(--ui-bg-elevated));
+  color: var(--ui-text-primary);
+  font-weight: 650;
+}
+:global(.dark) .nt-offer-region-pill.is-selected {
+  border-color: color-mix(in srgb, var(--ui-accent) 48%, transparent);
+  background: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-bg-elevated));
+}
+.nt-offer-region-name {
+  color: inherit;
+}
+.nt-offer-region-off {
+  color: color-mix(in srgb, var(--ui-accent) 84%, var(--ui-text-secondary));
+  font-size: 12.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.nt-offer-region-pill.is-selected .nt-offer-region-off {
+  color: var(--ui-accent);
+  font-weight: 700;
 }
 
 .nt-offer-pay-submeta {
@@ -2498,10 +2802,42 @@ void giftCardTurnstileRef
   font-weight: 600;
 }
 
+.nt-offer-coupon-panel {
+  display: grid;
+  gap: 7px;
+}
 .nt-offer-coupon-row {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+.nt-offer-region-coupon-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-bg-elevated));
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, transparent);
+  color: var(--ui-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.nt-offer-region-clear-btn {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.nt-offer-region-clear-btn:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .nt-offer-voucher-apply,
 .nt-offer-voucher-clear {
@@ -2674,6 +3010,9 @@ void giftCardTurnstileRef
 @media (forced-colors: active) {
   .nt-offer-pay-tab[aria-selected="true"] {
     border-bottom: 3px solid Highlight;
+  }
+  .nt-offer-region-pill.is-selected {
+    border-color: Highlight;
   }
   .nt-offer-input:focus-visible,
   .nt-offer-qty:focus-within {
