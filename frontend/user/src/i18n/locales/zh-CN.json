@@ -308,8 +308,10 @@
     "quickLinks": "快速链接",
     "contact": "联系我们",
     "rights": "保留所有权利",
-    "terms": "服务条款",
+    "terms": "条款与细则",
     "privacy": "隐私政策",
+    "userAgreement": "用户注册协议",
+    "refundPolicy": "退款政策",
     "email": "邮箱",
     "supportUrl": "在线客服"
   },
@@ -1296,7 +1298,7 @@
         "emailRequired": "请先输入邮箱",
         "sendCodeFailed": "验证码发送失败",
         "registerFailed": "注册失败，请检查输入",
-        "agreementRequired": "请先阅读并同意隐私政策和服务条款",
+        "agreementRequired": "请先阅读并同意条款与细则、用户注册协议、隐私政策和退款政策",
         "emailDomainNotAllowed": "当前邮箱后缀不允许注册，请使用：{domains}",
         "emailDomainUnavailable": "当前未配置允许注册的邮箱后缀，请联系管理员",
         "inviteCodeRequired": "请输入邀请码"
@@ -3514,7 +3516,30 @@
       "submitRegister": "创建账号并登录",
       "deviceSecurityHint": "受信任设备 30 天免二次验证",
       "orWithEmail": "或使用账号密码",
-      "telegramShort": "使用 Telegram 账号登录"
+      "telegramShort": "使用 Telegram 账号登录",
+      "consentPrefix": "我已阅读并同意 ",
+      "consentComma": "、",
+      "consentAnd": " 与 ",
+      "consentQuoteOpen": "《",
+      "consentQuoteClose": "》",
+      "consentSuffix": "",
+      "consentRequired": "请先勾选同意上述四项政策条款，再继续登录或注册。",
+      "consentOverlayGoogle": "请先勾选同意政策条款后再使用 Google 登录",
+      "consentOverlayTelegram": "请先勾选同意政策条款后再使用 Telegram 登录"
+    },
+    "legal": {
+      "eyebrow": "合规与政策中心",
+      "navLabel": "法律政策切换",
+      "supportTitle": "需要订单核查或合规协助？",
+      "supportDescription": "如对 {brand} 的服务条款、数据隐私或退款进度有任何疑问，欢迎随时联系我们的支持团队。",
+      "helpCenter": "帮助中心",
+      "memberOrders": "我的订单",
+      "subtitles": {
+        "terms": "明确服务类型、下单结算、交付查单与双方权利义务。",
+        "privacy": "说明个人信息保护边界与不存储银行卡号及 CVV 安全码的支付安全承诺。",
+        "userAgreement": "规范账号注册、第三方快捷登录、安全保管与合规使用准则。",
+        "refund": "透明列明全额与按规退款条件、申请方式及银行卡原路退回到账周期。"
+      }
     },
     "homeLibrary": {
       "eyebrow": "产品库",

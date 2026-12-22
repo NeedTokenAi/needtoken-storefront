@@ -308,8 +308,10 @@
     "quickLinks": "Quick Links",
     "contact": "Contact Us",
     "rights": "All rights reserved",
-    "terms": "Terms of Service",
+    "terms": "Terms & Conditions",
     "privacy": "Privacy Policy",
+    "userAgreement": "User Registration Agreement",
+    "refundPolicy": "Refund Policy",
     "email": "Email",
     "supportUrl": "Support"
   },
@@ -1348,7 +1350,7 @@
         "emailRequired": "Please enter email first",
         "sendCodeFailed": "Failed to send code",
         "registerFailed": "Registration failed, please check input",
-        "agreementRequired": "Please read and agree to the Privacy Policy and Terms of Service first",
+        "agreementRequired": "Please read and agree to the Terms & Conditions, User Registration Agreement, Privacy Policy, and Refund Policy first",
         "emailDomainNotAllowed": "This email domain cannot register. Please use: {domains}",
         "emailDomainUnavailable": "No email domains are currently allowed. Please contact the administrator.",
         "inviteCodeRequired": "Please enter an invite code"
@@ -3514,7 +3516,30 @@
       "submitRegister": "Create account & sign in",
       "deviceSecurityHint": "Trusted devices stay verified for 30 days",
       "orWithEmail": "or with password",
-      "telegramShort": "Sign in with Telegram"
+      "telegramShort": "Sign in with Telegram",
+      "consentPrefix": "I have read and agree to the ",
+      "consentComma": ", ",
+      "consentAnd": ", and ",
+      "consentQuoteOpen": "",
+      "consentQuoteClose": "",
+      "consentSuffix": ".",
+      "consentRequired": "Please agree to the four policies above before signing in or creating an account.",
+      "consentOverlayGoogle": "Agree to the policies above before signing in with Google",
+      "consentOverlayTelegram": "Agree to the policies above before signing in with Telegram"
+    },
+    "legal": {
+      "eyebrow": "Legal & Compliance Center",
+      "navLabel": "Legal policy navigation",
+      "supportTitle": "Need order verification or compliance assistance?",
+      "supportDescription": "If you have questions about {brand}'s terms, data privacy, or refund status, our support team is ready to help.",
+      "helpCenter": "Help Center",
+      "memberOrders": "My Orders",
+      "subtitles": {
+        "terms": "Digital service scope, checkout currency, delivery lookup, and customer rights.",
+        "privacy": "Data collection boundaries and our strict commitment never to store full card numbers or CVV codes.",
+        "userAgreement": "Eligibility, email and social sign-in rules, account security, and acceptable use.",
+        "refund": "Clear eligibility for full or prorated original-method refunds, review SLA, and card settlement timelines."
+      }
     },
     "homeLibrary": {
       "eyebrow": "Product library",

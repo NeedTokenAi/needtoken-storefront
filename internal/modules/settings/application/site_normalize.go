@@ -51,7 +51,7 @@ func normalizeSiteSetting(value map[string]interface{}) jsonmap.JSON {
 	normalized["needtoken_pricing"] = normalizeNeedtokenPricing(value["needtoken_pricing"], normalizeSiteCurrency(value[constants.SettingFieldSiteCurrency]))
 	normalized["needtoken_display"] = normalizeNeedtokenDisplay(value["needtoken_display"])
 	normalized["seo"] = normalizeSiteLocalizedBlock(value["seo"], []string{"title", "keywords", "description"})
-	normalized["legal"] = normalizeSiteLocalizedBlock(value["legal"], []string{"terms", "privacy"})
+	normalized["legal"] = normalizeSiteLocalizedBlock(value["legal"], []string{"terms", "privacy", "user_agreement", "refund"})
 	normalized["about"] = normalizeSiteAbout(value["about"])
 	normalized["scripts"] = normalizeSiteScripts(value["scripts"])
 	normalized["footer_links"] = normalizeSiteFooterLinks(value["footer_links"])
