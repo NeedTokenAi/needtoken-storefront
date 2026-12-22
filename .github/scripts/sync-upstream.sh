@@ -9,7 +9,7 @@ MODULE_NAME=${NEEDTOKEN_MODULE:-storefront}
 UPSTREAM_REPO=${UPSTREAM_REPO:-dujiao-next/dujiao-next}
 SYNC_AUTH_MODE=${SYNC_AUTH_MODE:-github_token}
 CI_DISPATCH_WORKFLOW=${CI_DISPATCH_WORKFLOW:-ci.yml}
-CI_SUMMARY_TEXT=${CI_SUMMARY_TEXT:-ci（installer / api / release-config / fullstack）与 ops-impact-check}
+CI_SUMMARY_TEXT=${CI_SUMMARY_TEXT:-ci（installer-and-release-config / api / fullstack）与 ops-impact-check}
 MAX_AUTO_MERGE_FILES=${UPSTREAM_AUTO_MERGE_MAX_FILES:-300}
 REPORT_PATH=${SYNC_REPORT_PATH:-upstream-sync-report.json}
 

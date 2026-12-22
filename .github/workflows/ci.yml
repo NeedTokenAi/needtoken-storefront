@@ -1,11 +1,19 @@
 name: ci
 
 on:
-  push:
+  pull_request:
     branches:
       - main
-      - dev
-  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'AGENTS.md'
+      - '.agents/**'
   # 上游同步若没有 SYNC_GITHUB_TOKEN，会用 workflow_dispatch 触发本工作流，
   # 让 sync/upstream/* 上的提交跑检查。默认 GITHUB_TOKEN 开的 PR 不会触发 pull_request。
   workflow_dispatch:
@@ -14,12 +22,112 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  installer:
-    name: Verify installer
+  changes:
+    name: Detect changed paths
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      config_and_installer: ${{ steps.filter.outputs.config_and_installer }}
+
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'sync/upstream/')
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect changed scopes
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          # workflow_dispatch 与上游同步 PR 强制全跑，确保自动合并门禁所需检查零遗漏。
+          if [[ "$EVENT_NAME" == "workflow_dispatch" || "$HEAD_REF" == sync/upstream/* ]]; then
+            {
+              echo "backend=true"
+              echo "frontend=true"
+              echo "config_and_installer=true"
+            } >> "$GITHUB_OUTPUT"
+            echo "Full CI run triggered (event=${EVENT_NAME}, head_ref=${HEAD_REF})"
+            exit 0
+          fi
+
+          changed_files=""
+          if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            changed_files="$(git -c core.quotepath=false diff --name-only --no-renames HEAD^1 HEAD)"
+          elif [[ -n "$BASE_SHA" && -n "$HEAD_SHA" ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" "$HEAD_SHA"
+            changed_files="$(git -c core.quotepath=false diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA")"
+          fi
+
+          if [[ -z "$changed_files" ]]; then
+            # Fail-closed：无法确定变更列表时全量执行。
+            {
+              echo "backend=true"
+              echo "frontend=true"
+              echo "config_and_installer=true"
+            } >> "$GITHUB_OUTPUT"
+            echo "Changed file list empty; falling back to full CI run."
+            exit 0
+          fi
+
+          backend=false
+          frontend=false
+          config_and_installer=false
+
+          while IFS= read -r file; do
+            [[ -n "$file" ]] || continue
+            case "$file" in
+              cmd/* | internal/* | pkg/* | go.mod | go.sum | *.go | Dockerfile | Dockerfile.* | .dockerignore | config.yml.example | .github/workflows/ci.yml | .github/scripts/*)
+                backend=true
+                ;;
+            esac
+            case "$file" in
+              frontend/* | internal/web/* | internal/modules/adproxy/* | Dockerfile | Dockerfile.* | .dockerignore | .github/workflows/ci.yml)
+                frontend=true
+                ;;
+            esac
+            case "$file" in
+              scripts/* | cloudflare/* | .goreleaser.yaml | .goreleaser*.yaml | go.mod | go.sum | Dockerfile | Dockerfile.* | .dockerignore | config.yml.example | .github/*)
+                config_and_installer=true
+                ;;
+            esac
+          done <<< "$changed_files"
+
+          # 兜底：若命中未被 paths-ignore 过滤但未归类的其他文件，至少执行轻量校验避免空跑。
+          if [[ "$backend" == "false" && "$frontend" == "false" && "$config_and_installer" == "false" ]]; then
+            config_and_installer=true
+          fi
+
+          {
+            echo "backend=${backend}"
+            echo "frontend=${frontend}"
+            echo "config_and_installer=${config_and_installer}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Detected scopes: backend=${backend}, frontend=${frontend}, config_and_installer=${config_and_installer}"
+          echo "Changed files:"
+          printf '%s\n' "$changed_files" | sed 's/^/  - /'
+
+  installer-and-release-config:
+    name: Verify installer and release config
+    needs: [changes]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false) &&
+      needs.changes.outputs.config_and_installer == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -61,10 +169,30 @@ jobs:
           assert './scripts/dujiao-next-manager.sh' in files, files
           PY
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # 发布配置只在打 tag 时才会被 GoReleaser 读取，普通 CI 覆盖不到。
+      # 而配置解析失败是在构建开始前就中止的，等到 tag 那一刻才发现代价最高，
+      # 所以这里用与 release.yml 完全相同的 distribution/version 提前验一次。
+      - name: Check .goreleaser.yaml
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: latest
+          args: check
+
   api:
     name: Verify API
+    needs: [changes]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false) &&
+      needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16.15-alpine3.24
@@ -136,35 +264,14 @@ jobs:
       - name: Build server
         run: go build ./cmd/server
 
-  # 发布配置只在打 tag 时才会被 GoReleaser 读取，普通 CI 覆盖不到。
-  # 而配置解析失败是在构建开始前就中止的，等到 tag 那一刻才发现代价最高，
-  # 所以这里用与 release.yml 完全相同的 distribution/version 提前验一次。
-  release-config:
-    name: Verify release config
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Check .goreleaser.yaml
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: latest
-          args: check
-
   fullstack:
     name: Verify fullstack build
+    needs: [changes]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false) &&
+      needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
