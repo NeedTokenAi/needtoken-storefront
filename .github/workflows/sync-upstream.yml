@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: sync-upstream-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   sync:
     name: Sync upstream
@@ -69,7 +73,7 @@ jobs:
           UPSTREAM_REPO: dujiao-next/dujiao-next
           UPSTREAM_AUTO_MERGE_MAX_FILES: ${{ vars.UPSTREAM_AUTO_MERGE_MAX_FILES || '300' }}
           CI_DISPATCH_WORKFLOW: ci.yml
-          CI_SUMMARY_TEXT: ci（Verify installer / Verify API / Verify release config / Verify fullstack build）与 ops-impact-check
+          CI_SUMMARY_TEXT: ci（Verify installer and release config / Verify API / Verify fullstack build）与 ops-impact-check
           AI_GATEWAY_URL: ${{ vars.AI_GATEWAY_URL || secrets.AI_GATEWAY_URL }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           CF_AIG_TOKEN: ${{ secrets.CF_AIG_TOKEN }}

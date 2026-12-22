@@ -1,16 +1,27 @@
 name: goreleaser
 
+# NeedToken 生产构建与发布由 Cloudflare Workers Builds 监听 main 自动完成，
+# 已移除上游 push tags ('v*') 触发器并禁用发布 Job，避免误打 Tag 触发 GoReleaser 与 Docker Hub 推送。
+# Disabled in NeedToken fork: production releases are built and published by Cloudflare Workers Builds on main.
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   goreleaser:
+    # NeedToken 生产发布走 Cloudflare Workers Builds，禁用上游 GoReleaser 发布 Job。
+    # Disabled: NeedToken deploys via Cloudflare Workers Builds instead of upstream tag releases.
+    if: false
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,7 +53,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   docker:
+    # NeedToken 生产发布走 Cloudflare Workers Builds，禁用上游 Docker Hub 多架构推送 Job。
+    # Disabled: NeedToken deploys via Cloudflare Workers Builds instead of pushing to Docker Hub.
+    if: false
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:

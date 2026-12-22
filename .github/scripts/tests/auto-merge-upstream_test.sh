@@ -123,12 +123,12 @@ EOF
 EOF
   printf '{"status":"identical"}\n' >"$tmp/compare.json"
   printf '{"changed_files":2}\n' >"$tmp/pr_detail.json"
-  printf '[{"filename":"README.md"},{"filename":"frontend/user/src/App.vue"}]\n' >"$tmp/files.json"
+  printf '[{"filename":"README.md"},{"filename":"frontend/user/src/views/Home.vue"}]\n' >"$tmp/files.json"
   cat >"$tmp/check_runs.json" <<'EOF'
 {"check_runs":[
-  {"id":10,"name":"Verify installer","status":"completed","conclusion":"success"},
+  {"id":9,"name":"Detect changed paths","status":"completed","conclusion":"success"},
+  {"id":10,"name":"Verify installer and release config","status":"completed","conclusion":"success"},
   {"id":11,"name":"Verify API","status":"completed","conclusion":"success"},
-  {"id":12,"name":"Verify release config","status":"completed","conclusion":"success"},
   {"id":13,"name":"Verify fullstack build","status":"completed","conclusion":"success"}
 ]}
 EOF
@@ -142,7 +142,7 @@ run_gate() {
     GITHUB_REPOSITORY="NeedTokenAi/needtoken-storefront" \
     HEAD_BRANCH="$HEAD_BRANCH" \
     HEAD_SHA="$HEAD_SHA" \
-    REQUIRED_CHECKS=$'Verify installer\nVerify API\nVerify release config\nVerify fullstack build' \
+    REQUIRED_CHECKS=$'Verify installer and release config\nVerify API\nVerify fullstack build' \
     MOCK_LOG="$tmp/gh.log" \
     MOCK_PR_LIST="$tmp/pr_list.json" \
     MOCK_COMMIT="$tmp/commit.json" \
@@ -200,9 +200,9 @@ fi
 reset_mocks
 cat >"$tmp/check_runs.json" <<'EOF'
 {"check_runs":[
-  {"id":10,"name":"Verify installer","status":"completed","conclusion":"success"},
+  {"id":9,"name":"Detect changed paths","status":"completed","conclusion":"success"},
+  {"id":10,"name":"Verify installer and release config","status":"completed","conclusion":"success"},
   {"id":11,"name":"Verify API","status":"in_progress","conclusion":null},
-  {"id":12,"name":"Verify release config","status":"completed","conclusion":"success"},
   {"id":13,"name":"Verify fullstack build","status":"completed","conclusion":"success"}
 ]}
 EOF
@@ -214,9 +214,9 @@ fi
 reset_mocks
 cat >"$tmp/check_runs.json" <<'EOF'
 {"check_runs":[
-  {"id":10,"name":"Verify installer","status":"completed","conclusion":"success"},
+  {"id":9,"name":"Detect changed paths","status":"completed","conclusion":"success"},
+  {"id":10,"name":"Verify installer and release config","status":"completed","conclusion":"success"},
   {"id":11,"name":"Verify API","status":"completed","conclusion":"failure"},
-  {"id":12,"name":"Verify release config","status":"completed","conclusion":"success"},
   {"id":13,"name":"Verify fullstack build","status":"completed","conclusion":"success"}
 ]}
 EOF
