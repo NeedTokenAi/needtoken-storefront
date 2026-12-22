@@ -73,8 +73,10 @@
         <div class="nt-footer-legal-actions">
           <ProviderStatusStrip />
           <div class="nt-footer-legal-links">
-            <RouterLink to="/privacy">{{ t('footer.privacy') }}</RouterLink>
             <RouterLink to="/terms">{{ t('footer.terms') }}</RouterLink>
+            <RouterLink to="/privacy">{{ t('footer.privacy') }}</RouterLink>
+            <RouterLink to="/user-agreement">{{ t('footer.userAgreement') }}</RouterLink>
+            <RouterLink to="/refund-policy">{{ t('footer.refundPolicy') }}</RouterLink>
           </div>
         </div>
       </div>

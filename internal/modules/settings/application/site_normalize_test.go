@@ -1097,3 +1097,143 @@ func TestNeedtokenDisplayDefaultValidationAndPublicProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateSiteSettingNormalizedLegalFields(t *testing.T) {
+	repo := newMockSettingRepo()
+	svc := NewService(repo)
+
+	stored, err := svc.Update(constants.SettingKeySiteConfig, map[string]interface{}{
+		"legal": map[string]interface{}{
+			"terms": map[string]interface{}{
+				"zh-CN": "  <p>条款与细则</p>  ",
+				"zh-TW": "  <p>條款與細則</p>  ",
+				"en-US": "  <p>Terms &amp; Conditions</p>  ",
+				"ja-JP": "should-be-dropped",
+			},
+			"privacy": map[string]interface{}{
+				"zh-CN": "  <p>隐私政策</p>  ",
+				"en-US": "  <p>Privacy Policy</p>  ",
+			},
+			"user_agreement": map[string]interface{}{
+				"zh-CN": "  <p>用户注册协议</p>  ",
+				"zh-TW": "  <p>使用者註冊協議</p>  ",
+				"en-US": "  <p>User Registration Agreement</p>  ",
+			},
+			"refund": map[string]interface{}{
+				"zh-CN": "  <p>退款政策</p>  ",
+				"zh-TW": 12345,
+				"en-US": "  <p>Refund Policy</p>  ",
+			},
+			"unknown_policy": map[string]interface{}{
+				"zh-CN": "must-not-persist",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("update legal config failed: %v", err)
+	}
+
+	legal, ok := stored["legal"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("invalid legal payload type: %T", stored["legal"])
+	}
+	if len(legal) != 4 {
+		t.Fatalf("expected 4 legal keys, got %d (%#v)", len(legal), legal)
+	}
+	if _, exists := legal["unknown_policy"]; exists {
+		t.Fatalf("unexpected unknown_policy key kept in normalized legal block")
+	}
+
+	expected := map[string]map[string]string{
+		"terms": {
+			"zh-CN": "<p>条款与细则</p>",
+			"zh-TW": "<p>條款與細則</p>",
+			"en-US": "<p>Terms &amp; Conditions</p>",
+		},
+		"privacy": {
+			"zh-CN": "<p>隐私政策</p>",
+			"zh-TW": "",
+			"en-US": "<p>Privacy Policy</p>",
+		},
+		"user_agreement": {
+			"zh-CN": "<p>用户注册协议</p>",
+			"zh-TW": "<p>使用者註冊協議</p>",
+			"en-US": "<p>User Registration Agreement</p>",
+		},
+		"refund": {
+			"zh-CN": "<p>退款政策</p>",
+			"zh-TW": "",
+			"en-US": "<p>Refund Policy</p>",
+		},
+	}
+
+	assertLegalMap := func(t *testing.T, label string, block map[string]interface{}, want map[string]map[string]string) {
+		t.Helper()
+		for field, langs := range want {
+			gotField, ok := block[field].(map[string]interface{})
+			if !ok {
+				t.Fatalf("%s: legal.%s type = %T", label, field, block[field])
+			}
+			if len(gotField) != len(settingSupportedLanguages) {
+				t.Fatalf("%s: legal.%s has unexpected language count: %#v", label, field, gotField)
+			}
+			for lang, wantVal := range langs {
+				if gotField[lang] != wantVal {
+					t.Fatalf("%s: legal.%s[%s] = %#v, want %q", label, field, lang, gotField[lang], wantVal)
+				}
+			}
+		}
+	}
+
+	assertLegalMap(t, "Update", legal, expected)
+
+	// Round-trip read via GetConfig must preserve all four legal fields.
+	cfg, err := svc.GetConfig(nil)
+	if err != nil {
+		t.Fatalf("GetConfig after legal update failed: %v", err)
+	}
+	storedLegal, ok := cfg["legal"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("GetConfig legal type = %T", cfg["legal"])
+	}
+	assertLegalMap(t, "GetConfig", storedLegal, expected)
+
+	// Updating another site_config field while passing stored legal back keeps all four fields intact.
+	nextPayload := map[string]interface{}{}
+	for k, v := range cfg {
+		nextPayload[k] = v
+	}
+	nextPayload["brand"] = map[string]interface{}{"site_name": "NeedToken.AI"}
+	updatedAgain, err := svc.Update(constants.SettingKeySiteConfig, nextPayload)
+	if err != nil {
+		t.Fatalf("second Update failed: %v", err)
+	}
+	updatedLegal, ok := updatedAgain["legal"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("second Update legal type = %T", updatedAgain["legal"])
+	}
+	assertLegalMap(t, "SecondUpdate", updatedLegal, expected)
+
+	// Clearing individual legal fields persists empty strings so storefront defaults can take over.
+	cleared, err := svc.Update(constants.SettingKeySiteConfig, map[string]interface{}{
+		"legal": map[string]interface{}{
+			"terms":          map[string]interface{}{"zh-CN": "   "},
+			"privacy":        map[string]interface{}{},
+			"user_agreement": map[string]interface{}{"zh-CN": "<p>保留注册协议</p>"},
+			"refund":         map[string]interface{}{"en-US": ""},
+		},
+	})
+	if err != nil {
+		t.Fatalf("clear legal fields failed: %v", err)
+	}
+	clearedLegal, ok := cleared["legal"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("cleared legal type = %T", cleared["legal"])
+	}
+	assertLegalMap(t, "Cleared", clearedLegal, map[string]map[string]string{
+		"terms":          {"zh-CN": "", "zh-TW": "", "en-US": ""},
+		"privacy":        {"zh-CN": "", "zh-TW": "", "en-US": ""},
+		"user_agreement": {"zh-CN": "<p>保留注册协议</p>", "zh-TW": "", "en-US": ""},
+		"refund":         {"zh-CN": "", "zh-TW": "", "en-US": ""},
+	})
+}

@@ -8,9 +8,10 @@ import { useRegister } from '../../../composables/useRegister'
 import { authReturnPath } from '../../../utils/authReturnPath'
 import ImageCaptcha from '../../../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../../../components/captcha/TurnstileCaptcha.vue'
+import { createAuthConsentController, type AuthConsentStage } from '../lib/authConsent'
 
 export type AuthEntryMode = 'login' | 'register'
-export type AuthEntryStage = 'login' | 'login_email_verify' | 'totp' | 'register_email' | 'register_complete' | 'register_direct'
+export type AuthEntryStage = AuthConsentStage
 
 export function useEmailEntry(initialMode: AuthEntryMode = 'login') {
   const app = useAppStore(), route = useRoute(), router = useRouter(), { t } = useI18n()
@@ -38,6 +39,35 @@ export function useEmailEntry(initialMode: AuthEntryMode = 'login') {
   })
   const login = reactive(nativeLogin)
   const registration = reactive(nativeRegister)
+
+  const consentController = createAuthConsentController()
+  const consentAccepted = ref(consentController.state.accepted)
+  const consentError = ref(consentController.state.errorVisible)
+  const consentAttentionTick = ref(consentController.state.attentionCount)
+
+  const syncConsentState = () => {
+    consentAccepted.value = consentController.state.accepted
+    consentError.value = consentController.state.errorVisible
+    consentAttentionTick.value = consentController.state.attentionCount
+    registration.agreed = consentController.state.accepted
+  }
+
+  watch(consentAccepted, (next) => {
+    consentController.setAccepted(next)
+    consentError.value = consentController.state.errorVisible
+    registration.agreed = consentController.state.accepted
+  })
+
+  const clearConsentFeedback = () => {
+    consentController.clearFeedback()
+    consentError.value = consentController.state.errorVisible
+  }
+
+  const requireConsent = (): boolean => {
+    const allowed = consentController.requireConsent()
+    syncConsentState()
+    return allowed
+  }
 
   const provider = computed(() => String(app.config?.captcha?.provider || 'none'))
   const sendCaptchaEnabled = computed(() => !!app.config?.captcha?.scenes?.register_send_code && provider.value !== 'none')
@@ -147,6 +177,7 @@ export function useEmailEntry(initialMode: AuthEntryMode = 'login') {
     mode.value = nextMode
     registerCodeSent.value = false
     clearMessages()
+    clearConsentFeedback()
     login.cancel2FA()
     login.cancelEmailVerify()
     registration.code = ''
@@ -167,17 +198,48 @@ export function useEmailEntry(initialMode: AuthEntryMode = 'login') {
     registerCodeSent.value = false
     registration.code = ''
     clearMessages()
+    clearConsentFeedback()
     resetSendCaptcha()
   }
 
   async function submitLogin() {
     clearMessages()
+    if (!requireConsent()) return
     syncBoundEmail()
     await login.handleLogin()
   }
 
+  function startTelegramWidgetLogin() {
+    clearMessages()
+    if (!requireConsent()) return
+    return login.startTelegramWidgetLogin()
+  }
+
+  function startTelegramOidc() {
+    clearMessages()
+    if (!requireConsent()) return
+    return login.startTelegramOidc()
+  }
+
+  function openTelegramMiniAppEntry() {
+    clearMessages()
+    if (!requireConsent()) return
+    return login.openTelegramMiniAppEntry()
+  }
+
+  function handleGoogleCredential(credential: string) {
+    clearMessages()
+    if (!requireConsent()) return
+    return login.handleGoogleCredential(credential)
+  }
+
+  function handleBlockedSocialAction() {
+    requireConsent()
+  }
+
   async function sendRegisterCode() {
     clearMessages()
+    if (!requireConsent()) return
     if (!registration.registrationEnabled) {
       error.value = t('auth.register.disabled')
       return
@@ -230,6 +292,7 @@ export function useEmailEntry(initialMode: AuthEntryMode = 'login') {
 
   async function submitRegister() {
     clearMessages()
+    if (!requireConsent()) return
     syncBoundEmail()
     if (!validEmail.value) {
       error.value = t('error.email_invalid')
@@ -331,6 +394,10 @@ export function useEmailEntry(initialMode: AuthEntryMode = 'login') {
     busy,
     countdown,
     setupTwoFactor,
+    consentAccepted,
+    consentError,
+    consentAttentionTick,
+    requireConsent,
     login,
     registration,
     titleKey,
@@ -347,6 +414,11 @@ export function useEmailEntry(initialMode: AuthEntryMode = 'login') {
     submitLogin,
     sendRegisterCode,
     submitRegister,
+    startTelegramWidgetLogin,
+    startTelegramOidc,
+    openTelegramMiniAppEntry,
+    handleGoogleCredential,
+    handleBlockedSocialAction,
     cancelSecondaryStep,
     captchaStale,
     telegramWidgetRef: nativeLogin.telegramWidgetRef,

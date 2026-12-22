@@ -23,12 +23,12 @@
 import { useI18n } from 'vue-i18n'
 import { FileText, Loader2 } from 'lucide-vue-next'
 import { Card } from '@/components/ui/card'
-import { useLegal } from '../../composables/useLegal'
+import { useLegal, type LegalType } from '../../composables/useLegal'
 
 const { t } = useI18n()
 
 const props = defineProps<{
-  type: 'terms' | 'privacy'
+  type: LegalType
 }>()
 
 const { loading, title, content } = useLegal(() => props.type)

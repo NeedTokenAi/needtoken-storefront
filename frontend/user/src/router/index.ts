@@ -450,6 +450,20 @@ const router = createRouter({
             props: { type: 'privacy' }
         },
         {
+            path: '/user-agreement',
+            alias: '/agreement',
+            name: 'user-agreement',
+            component: templateView('Legal', () => import('../views/Legal.vue')),
+            props: { type: 'user_agreement' }
+        },
+        {
+            path: '/refund-policy',
+            alias: '/refund',
+            name: 'refund-policy',
+            component: templateView('Legal', () => import('../views/Legal.vue')),
+            props: { type: 'refund' }
+        },
+        {
             path: '/auth/login',
             name: 'user-login',
             component: templateView('auth/Login', loginViewLoader),

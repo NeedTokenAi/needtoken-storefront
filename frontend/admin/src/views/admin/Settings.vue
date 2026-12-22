@@ -15,7 +15,15 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { notifyError, notifySuccess } from '@/utils/notify'
 import { applySiteIcon } from '@/utils/favicon'
 import { getImageUrl } from '@/utils/image'
-import { mergeSiteSettingPatch } from '@/utils/needtokenSettings'
+import {
+  createEmptySiteLegal,
+  mergeSiteSettingPatch,
+  normalizeRichTextForLegalSave,
+  normalizeSiteLegalForForm,
+  serializeSiteLegalForSave,
+  siteLegalKeys,
+  type SiteLegalKey,
+} from '@/utils/needtokenSettings'
 import { pricingPatchForSettlementCurrencyChange } from '@/utils/needtokenPricing'
 import { orderEmailSceneKeys } from '@/utils/orderEmailTemplates'
 import MediaPicker from '@/components/admin/MediaPicker.vue'
@@ -222,10 +230,7 @@ const form = reactive({
       text: createLocalizedField(),
     },
   },
-  legal: {
-    terms: createLocalizedField(),
-    privacy: createLocalizedField(),
-  },
+  legal: createEmptySiteLegal(),
   scripts: [] as SiteScriptItem[],
   footer_links: [] as FooterLinkItem[],
   storefront_template: 'classic' as 'classic' | 'vault' | 'needtoken' | 'atelier',
@@ -448,14 +453,10 @@ const fetchSettings = async () => {
         }
       }
 
-      const legal = data.legal as Record<string, unknown> | undefined
-      if (legal) {
-        ;['terms', 'privacy'].forEach((field) => {
-          if (legal[field]) {
-            Object.assign(form.legal[field as keyof typeof form.legal], legal[field])
-          }
-        })
-      }
+      const normalizedLegal = normalizeSiteLegalForForm(data.legal)
+      siteLegalKeys.forEach((field) => {
+        Object.assign(form.legal[field], normalizedLegal[field])
+      })
 
       const scripts = normalizeSiteScripts(data.scripts)
       form.scripts.splice(0, form.scripts.length, ...scripts)
@@ -631,7 +632,7 @@ const saveSiteSettings = async () => {
       contact: form.contact,
       seo: form.seo,
       about: form.about,
-      legal: form.legal,
+      legal: serializeSiteLegalForSave(form.legal),
       scripts: form.scripts,
       footer_links: form.footer_links,
       storefront_template: form.storefront_template,
@@ -656,6 +657,47 @@ const clearSiteIcon = () => {
 
 const clearSiteLogo = () => {
   form.brand.site_logo = ''
+}
+
+const legalEditorItems = computed<Array<{
+  key: SiteLegalKey
+  title: string
+  subtitle: string
+  placeholder: string
+}>>(() => {
+  const langName = getCurrentLangName()
+  return [
+    {
+      key: 'terms',
+      title: t('admin.settings.legal.termsTitle'),
+      subtitle: t('admin.settings.legal.termsSubtitle', { lang: langName }),
+      placeholder: t('admin.settings.legal.termsPlaceholder'),
+    },
+    {
+      key: 'privacy',
+      title: t('admin.settings.legal.privacyTitle'),
+      subtitle: t('admin.settings.legal.privacySubtitle', { lang: langName }),
+      placeholder: t('admin.settings.legal.privacyPlaceholder'),
+    },
+    {
+      key: 'user_agreement',
+      title: t('admin.settings.legal.userAgreementTitle'),
+      subtitle: t('admin.settings.legal.userAgreementSubtitle', { lang: langName }),
+      placeholder: t('admin.settings.legal.userAgreementPlaceholder'),
+    },
+    {
+      key: 'refund',
+      title: t('admin.settings.legal.refundTitle'),
+      subtitle: t('admin.settings.legal.refundSubtitle', { lang: langName }),
+      placeholder: t('admin.settings.legal.refundPlaceholder'),
+    },
+  ]
+})
+
+const hasLegalDraft = (key: SiteLegalKey) => normalizeRichTextForLegalSave(form.legal[key][currentLang.value]) !== ''
+
+const clearLegalField = (key: SiteLegalKey) => {
+  form.legal[key][currentLang.value] = ''
 }
 
 const saveOrderSettings = async () => {
@@ -1434,29 +1476,31 @@ onMounted(() => {
       </TabsContent>
 
       <TabsContent value="legal" :forceMount="true" v-show="currentTab === 'legal'" class="space-y-6 mt-0">
-      <div class="rounded-xl border border-border bg-card">
-        <div class="flex flex-col gap-3 border-b border-border bg-muted/40 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 class="text-lg font-semibold">{{ t('admin.settings.legal.termsTitle') }}</h2>
-            <p class="mt-1 text-xs text-muted-foreground">{{ t('admin.settings.legal.termsSubtitle', { lang: getCurrentLangName() }) }}</p>
-          </div>
-          <span class="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">{{ currentLang }}</span>
-        </div>
-        <div class="p-0">
-          <RichEditor :key="`terms-${currentLang}`" v-model="form.legal.terms[currentLang]" :placeholder="t('admin.settings.legal.termsPlaceholder')" />
-        </div>
+      <div class="rounded-xl border border-border bg-muted/30 px-5 py-3.5 text-xs leading-relaxed text-muted-foreground">
+        {{ t('admin.settings.legal.fallbackNotice') }}
       </div>
 
-      <div class="rounded-xl border border-border bg-card">
+      <div v-for="item in legalEditorItems" :key="item.key" class="rounded-xl border border-border bg-card">
         <div class="flex flex-col gap-3 border-b border-border bg-muted/40 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 class="text-lg font-semibold">{{ t('admin.settings.legal.privacyTitle') }}</h2>
-            <p class="mt-1 text-xs text-muted-foreground">{{ t('admin.settings.legal.privacySubtitle', { lang: getCurrentLangName() }) }}</p>
+            <h2 class="text-lg font-semibold">{{ item.title }}</h2>
+            <p class="mt-1 text-xs text-muted-foreground">{{ item.subtitle }}</p>
           </div>
-          <span class="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">{{ currentLang }}</span>
+          <div class="flex items-center gap-2">
+            <Button
+              v-if="hasLegalDraft(item.key)"
+              type="button"
+              variant="outline"
+              size="sm"
+              @click="clearLegalField(item.key)"
+            >
+              {{ t('admin.settings.legal.clearCurrentLang') }}
+            </Button>
+            <span class="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">{{ currentLang }}</span>
+          </div>
         </div>
         <div class="p-0">
-          <RichEditor :key="`privacy-${currentLang}`" v-model="form.legal.privacy[currentLang]" :placeholder="t('admin.settings.legal.privacyPlaceholder')" />
+          <RichEditor :key="`${item.key}-${currentLang}`" v-model="form.legal[item.key][currentLang]" :placeholder="item.placeholder" />
         </div>
       </div>
       </TabsContent>

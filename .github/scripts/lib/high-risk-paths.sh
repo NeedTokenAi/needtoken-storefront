@@ -41,6 +41,8 @@ is_high_risk_path() {
       frontend/user/src/i18n/locales/zh-CN.json | \
       frontend/user/src/i18n/locales/zh-TW.json | \
       frontend/user/tests/moinCashEmbed.test.ts | \
+      frontend/user/tests/needtokenAuthConsent.test.ts | \
+      frontend/user/tests/needtokenLegalDefaults.test.ts | \
       frontend/user/tests/offerPaymentCatalog.test.ts | \
       frontend/user/tests/paymentDevice.test.ts | \
       frontend/user/tests/postPayManualForm.test.ts | \
@@ -94,6 +96,10 @@ is_high_risk_path() {
       frontend/user/src/components/ProductQuickBuy.vue | \
       frontend/user/src/stores/userAuth.ts | frontend/user/src/stores/userProfile.ts | \
       frontend/user/src/composables/usePersonalCenter.ts | \
+      frontend/user/src/composables/useLegal.ts | \
+      frontend/user/src/views/Legal.vue | \
+      frontend/user/src/templates/vault/Legal.vue | \
+      frontend/user/src/templates/atelier/Legal.vue | \
       frontend/user/src/composables/useForgot.ts | frontend/user/src/composables/useNotFound.ts | \
       frontend/user/src/components/Navbar.vue | frontend/user/src/components/Footer.vue | \
       frontend/user/src/components/reseller-console/ResellerConsoleTopbar.vue | \
@@ -147,7 +153,10 @@ is_high_risk_path() {
       frontend/user/src/views/personal/AffiliatePanel.vue | \
       frontend/user/src/utils/resellerConsole.ts | \
       frontend/user/src/views/reseller/* | \
-      frontend/admin/src/views/admin/Wallet.vue)
+      frontend/admin/src/views/admin/Wallet.vue | \
+      frontend/admin/src/views/admin/Settings.vue | \
+      frontend/admin/src/utils/needtokenSettings.ts | \
+      frontend/admin/src/utils/needtokenSettings.test.ts)
       return 0
       ;;
     *)

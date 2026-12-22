@@ -1,6 +1,9 @@
 export const needtokenLanguages = ['zh-CN', 'zh-TW', 'en-US'] as const
 export type NeedtokenLanguage = typeof needtokenLanguages[number]
 export type NeedtokenLocalized = Record<NeedtokenLanguage, string>
+export const siteLegalKeys = ['terms', 'privacy', 'user_agreement', 'refund'] as const
+export type SiteLegalKey = typeof siteLegalKeys[number]
+export type SiteLegalSettings = Record<SiteLegalKey, NeedtokenLocalized>
 export interface NeedtokenSupportSettings {
   enabled: boolean
   business_email: string
@@ -23,6 +26,43 @@ const text = (raw: unknown) => typeof raw === 'string' ? raw : ''
 const localized = (raw: unknown): NeedtokenLocalized => {
   const value = record(raw)
   return { 'zh-CN': text(value['zh-CN']), 'zh-TW': text(value['zh-TW']), 'en-US': text(value['en-US']) }
+}
+export function createEmptySiteLegal(): SiteLegalSettings {
+  return {
+    terms: localized(null),
+    privacy: localized(null),
+    user_agreement: localized(null),
+    refund: localized(null),
+  }
+}
+export function normalizeRichTextForLegalSave(raw: unknown): string {
+  const value = text(raw).trim()
+  if (!value) return ''
+  if (/<(?:img|iframe|video|audio|svg|hr|table)\b/i.test(value)) return value
+  const plainText = value
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;|&#160;|&#xA0;/gi, ' ')
+    .replace(/[\s\u200B\uFEFF]+/g, '')
+  return plainText ? value : ''
+}
+export function normalizeSiteLegalForForm(raw: unknown): SiteLegalSettings {
+  const value = record(raw)
+  return {
+    terms: localized(value.terms),
+    privacy: localized(value.privacy),
+    user_agreement: localized(value.user_agreement),
+    refund: localized(value.refund),
+  }
+}
+export function serializeSiteLegalForSave(raw: SiteLegalSettings): SiteLegalSettings {
+  const result = createEmptySiteLegal()
+  for (const key of siteLegalKeys) {
+    const item = raw[key]
+    for (const lang of needtokenLanguages) {
+      result[key][lang] = normalizeRichTextForLegalSave(item?.[lang])
+    }
+  }
+  return result
 }
 export function normalizeNeedtokenSupport(raw: unknown): NeedtokenSupportSettings {
   const value = record(raw)

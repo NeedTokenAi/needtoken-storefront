@@ -57,7 +57,7 @@
               type="button"
               class="social-tg-btn"
               :disabled="login.userAuthStore.loading"
-              @click="login.startTelegramWidgetLogin"
+              @click="startTelegramWidgetLogin"
             >
               <svg class="social-tg-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2Zm4.636 6.824-1.584 7.463c-.12.53-.432.662-.875.412l-2.418-1.782-1.167 1.123c-.129.13-.237.237-.486.237l.174-2.463 4.483-4.05c.195-.174-.042-.27-.302-.096l-5.541 3.49-2.386-.747c-.519-.162-.528-.519.108-.768l9.323-3.593c.432-.162.81.096.675.774Z" />
@@ -69,7 +69,7 @@
               type="button"
               class="social-tg-btn"
               :disabled="login.userAuthStore.loading"
-              @click="login.startTelegramOidc"
+              @click="startTelegramOidc"
             >
               <svg class="social-tg-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2Zm4.636 6.824-1.584 7.463c-.12.53-.432.662-.875.412l-2.418-1.782-1.167 1.123c-.129.13-.237.237-.486.237l.174-2.463 4.483-4.05c.195-.174-.042-.27-.302-.096l-5.541 3.49-2.386-.747c-.519-.162-.528-.519.108-.768l9.323-3.593c.432-.162.81.096.675.774Z" />
@@ -77,24 +77,50 @@
               <span>{{ t('needtoken.emailAuth.telegramShort') }}</span>
             </button>
             <div v-else-if="login.showTelegramWidget" class="telegram-widget-slot">
-              <div ref="telegramWidgetRef" class="telegram-widget"></div>
+              <div
+                class="social-iframe-wrap"
+                :inert="!consentAccepted"
+                :aria-hidden="!consentAccepted ? 'true' : undefined"
+              >
+                <div ref="telegramWidgetRef" class="telegram-widget"></div>
+              </div>
+              <button
+                v-if="!consentAccepted && !login.userAuthStore.loading"
+                type="button"
+                class="social-consent-overlay"
+                :aria-label="t('needtoken.emailAuth.consentOverlayTelegram')"
+                @click="handleBlockedSocialAction"
+              ></button>
             </div>
             <p v-else-if="login.showMiniAppLoginHint" class="field-hint social-miniapp-hint">
               {{ t(login.attemptingMiniAppLogin ? 'auth.login.telegramMiniAppLoggingIn' : 'auth.login.telegramMiniAppHint') }}
             </p>
 
             <div v-if="login.showGoogleLogin" class="social-google">
-              <GoogleIdentityButton
-                :client-id="login.googleClientID"
-                :locale="login.googleButtonLocale"
-                :ux-mode="login.googleIdentityUXMode"
-                :login-uri="login.googleRedirectLoginURI"
-                :prepare-redirect="login.prepareGoogleRedirectLogin"
-                :disabled="login.userAuthStore.loading"
-                :loading-label="t('auth.login.googleLoading')"
-                @credential="login.handleGoogleCredential"
-                @error="login.handleGoogleScriptError"
-              />
+              <div
+                class="social-iframe-wrap"
+                :inert="!consentAccepted"
+                :aria-hidden="!consentAccepted ? 'true' : undefined"
+              >
+                <GoogleIdentityButton
+                  :client-id="login.googleClientID"
+                  :locale="login.googleButtonLocale"
+                  :ux-mode="login.googleIdentityUXMode"
+                  :login-uri="login.googleRedirectLoginURI"
+                  :prepare-redirect="login.prepareGoogleRedirectLogin"
+                  :disabled="login.userAuthStore.loading"
+                  :loading-label="t('auth.login.googleLoading')"
+                  @credential="handleGoogleCredential"
+                  @error="login.handleGoogleScriptError"
+                />
+              </div>
+              <button
+                v-if="!consentAccepted && !login.userAuthStore.loading"
+                type="button"
+                class="social-consent-overlay"
+                :aria-label="t('needtoken.emailAuth.consentOverlayGoogle')"
+                @click="handleBlockedSocialAction"
+              ></button>
             </div>
           </div>
 
@@ -102,7 +128,7 @@
             v-if="login.showTelegramMiniAppEntry"
             type="button"
             class="social-miniapp-link"
-            @click="login.openTelegramMiniAppEntry"
+            @click="openTelegramMiniAppEntry"
           >{{ t('auth.login.telegramMiniAppEntryAction') }}</button>
 
           <div v-if="login.showThirdPartyLogin" class="social-divider">
@@ -171,6 +197,13 @@
             <label class="check-label"><input v-model="login.rememberMe" type="checkbox" />{{ t('auth.login.rememberMe') }}</label>
             <router-link v-if="login.emailVerificationEnabled" to="/auth/forgot">{{ t('auth.login.forgot') }}</router-link>
           </div>
+
+          <AuthConsentCheckbox
+            v-model="consentAccepted"
+            :error-visible="consentError"
+            :attention-tick="consentAttentionTick"
+            :disabled="login.userAuthStore.loading"
+          />
 
           <button class="entry-primary" type="submit" :disabled="login.userAuthStore.loading">
             {{ login.userAuthStore.loading ? t('auth.login.submitting') : t('auth.login.submit') }}<ArrowRight :size="17" aria-hidden="true" />
@@ -287,6 +320,12 @@
             <ImageCaptcha v-if="provider === 'image'" ref="sendImageRef" v-model="sendCaptcha" :disabled="busy" @config-stale="captchaStale" />
             <TurnstileCaptcha v-else-if="provider === 'turnstile'" ref="sendTurnstileRef" v-model="sendTurnstileToken" :site-key="sendSiteKey" :disabled="busy" />
           </div>
+          <AuthConsentCheckbox
+            v-model="consentAccepted"
+            :error-visible="consentError"
+            :attention-tick="consentAttentionTick"
+            :disabled="busy"
+          />
           <button class="entry-primary" type="submit" :disabled="busy || countdown > 0 || !registration.registrationEnabled">
             {{ busy ? t('needtoken.emailAuth.sending') : countdown > 0 ? t('auth.common.countdown', { seconds: countdown }) : t('needtoken.emailAuth.sendRegisterCode') }}<ArrowRight :size="17" aria-hidden="true" />
           </button>
@@ -348,12 +387,14 @@
             <span>{{ t('needtoken.emailAuth.setupTwoFactor') }}<small>{{ t('needtoken.emailAuth.setupTwoFactorHint') }}</small></span>
             <ShieldCheck :size="19" aria-hidden="true" />
           </label>
-          <label class="check-label agreement">
-            <input v-model="registration.agreed" type="checkbox" required />
-            <span>{{ t('auth.register.agreementPrefix') }} <router-link to="/privacy" target="_blank" rel="noopener noreferrer">{{ t('footer.privacy') }}</router-link> {{ t('auth.register.agreementAnd') }} <router-link to="/terms" target="_blank" rel="noopener noreferrer">{{ t('footer.terms') }}</router-link></span>
-          </label>
+          <AuthConsentCheckbox
+            v-model="consentAccepted"
+            :error-visible="consentError"
+            :attention-tick="consentAttentionTick"
+            :disabled="registration.userAuthStore.loading"
+          />
 
-          <button class="entry-primary" type="submit" :disabled="registration.userAuthStore.loading || !registration.agreed || !registration.registrationEnabled">
+          <button class="entry-primary" type="submit" :disabled="registration.userAuthStore.loading || !registration.registrationEnabled">
             {{ registration.userAuthStore.loading ? t('auth.register.creating') : t('needtoken.emailAuth.submitRegister') }}<ArrowRight :size="17" aria-hidden="true" />
           </button>
 
@@ -418,11 +459,13 @@
             <span>{{ t('needtoken.emailAuth.setupTwoFactor') }}<small>{{ t('needtoken.emailAuth.setupTwoFactorHint') }}</small></span>
             <ShieldCheck :size="19" aria-hidden="true" />
           </label>
-          <label class="check-label agreement">
-            <input v-model="registration.agreed" type="checkbox" required />
-            <span>{{ t('auth.register.agreementPrefix') }} <router-link to="/privacy" target="_blank" rel="noopener noreferrer">{{ t('footer.privacy') }}</router-link> {{ t('auth.register.agreementAnd') }} <router-link to="/terms" target="_blank" rel="noopener noreferrer">{{ t('footer.terms') }}</router-link></span>
-          </label>
-          <button class="entry-primary" type="submit" :disabled="registration.userAuthStore.loading || !registration.agreed || !registration.registrationEnabled">
+          <AuthConsentCheckbox
+            v-model="consentAccepted"
+            :error-visible="consentError"
+            :attention-tick="consentAttentionTick"
+            :disabled="registration.userAuthStore.loading"
+          />
+          <button class="entry-primary" type="submit" :disabled="registration.userAuthStore.loading || !registration.registrationEnabled">
             {{ registration.userAuthStore.loading ? t('auth.register.creating') : t('needtoken.emailAuth.submitRegister') }}<ArrowRight :size="17" aria-hidden="true" />
           </button>
         </form>
@@ -442,6 +485,7 @@ import ImageCaptcha from '../../../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../../../components/captcha/TurnstileCaptcha.vue'
 import GoogleIdentityButton from '../../../components/auth/GoogleIdentityButton.vue'
 import InviteCodeDialog from '../../../components/InviteCodeDialog.vue'
+import AuthConsentCheckbox from './AuthConsentCheckbox.vue'
 import { useEmailEntry, type AuthEntryMode } from '../composables/useEmailEntry'
 
 const props = withDefaults(defineProps<{ initialMode?: AuthEntryMode }>(), {
@@ -450,10 +494,14 @@ const props = withDefaults(defineProps<{ initialMode?: AuthEntryMode }>(), {
 
 const { t } = useI18n()
 const {
-  mode, stage, email, message, emailExistsHint, busy, countdown, setupTwoFactor, login, registration,
+  mode, stage, email, message, emailExistsHint, busy, countdown, setupTwoFactor,
+  consentAccepted, consentError, consentAttentionTick,
+  login, registration,
   titleKey, subtitleText, sendCaptcha, sendTurnstileToken, sendImageRef, sendTurnstileRef, provider,
   sendCaptchaEnabled, sendSiteKey, switchMode, backToRegisterEmail, submitLogin, sendRegisterCode,
-  submitRegister, cancelSecondaryStep, captchaStale, telegramWidgetRef, loginImageRef, loginTurnstileRef,
+  submitRegister, startTelegramWidgetLogin, startTelegramOidc, openTelegramMiniAppEntry,
+  handleGoogleCredential, handleBlockedSocialAction,
+  cancelSecondaryStep, captchaStale, telegramWidgetRef, loginImageRef, loginTurnstileRef,
 } = useEmailEntry(props.initialMode)
 
 const showModeTabs = computed(() =>
@@ -493,11 +541,14 @@ header p{margin-top:3px;color:var(--ui-text-secondary);font-size:12.5px;line-hei
 .social-tg-btn:hover:not(:disabled){background:#f8faff;border-color:#d2e3fc}
 .social-tg-btn:active:not(:disabled){background:#ecf3fe}
 .social-tg-icon{position:absolute;left:12px;width:18px;height:18px;color:#229ed9;flex-shrink:0}
-.telegram-widget-slot{display:flex;justify-content:center;align-items:center;min-height:40px}
+.telegram-widget-slot{position:relative;display:flex;justify-content:center;align-items:center;min-height:40px}
 .telegram-widget{display:flex;justify-content:center;align-items:center}
-.social-google{min-width:0;width:100%;display:flex;align-items:center}
-.social-google :deep(> div),
-.social-google :deep(> div > div){min-height:40px;height:40px}
+.social-google{position:relative;min-width:0;width:100%;display:flex;align-items:center}
+.social-iframe-wrap{width:100%;display:flex;justify-content:center;align-items:center}
+.social-consent-overlay{position:absolute;inset:0;z-index:2;width:100%;height:100%;border:0;border-radius:4px;background:transparent;cursor:pointer;padding:0}
+.social-consent-overlay:focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
+.social-google :deep(> .social-iframe-wrap > div),
+.social-google :deep(> .social-iframe-wrap > div > div){min-height:40px;height:40px}
 .social-miniapp-hint{text-align:center}
 .social-miniapp-link{display:block;margin:8px auto 0;font-size:12px;font-weight:500;color:var(--ui-text-muted);text-decoration:underline;text-underline-offset:3px;padding:2px 6px}
 .social-miniapp-link:hover{color:var(--ui-accent)}
