@@ -2218,3 +2218,368 @@ func TestAcquiringStoreAdapterInvalidatesCapabilityCacheOnUpsert(t *testing.T) {
 		t.Fatalf("supported_methods after ops filter update = %#v, want [usdt-trc20]", methods)
 	}
 }
+
+func TestIsSensitiveChannelConfigKeyAndMergeSemantics(t *testing.T) {
+	sensitiveKeys := []string{
+		"api_key",
+		"API_KEY",
+		"api_secret",
+		"webhook_secret",
+		"secret_key",
+		"app_secret",
+		"notify_secret",
+		"mch_secret",
+		"merchant_key",
+		"private_key",
+		"merchant_private_key",
+		"public_key",
+		"alipay_public_key",
+		"wechat_public_key",
+		"wechatpay_public_key",
+		"platform_public_key",
+		"api_v3_key",
+		"client_secret",
+		"access_token",
+		"auth_token",
+		"merchant_token",
+		"token",
+		"password",
+		"cert_pem",
+		"key_pem",
+		"hmac_secret",
+		"signing_secret",
+		"custom_secret_field",
+		"vendor_private_material",
+		"gateway_password_v2",
+		"service_bearer_token",
+		"secondary_api_key",
+		"custom_cert_pem",
+		"_ops_channel_ref",
+	}
+	for _, k := range sensitiveKeys {
+		if !isSensitiveChannelConfigKey(k) {
+			t.Fatalf("expected %q to be classified as sensitive", k)
+		}
+	}
+
+	publicKeys := []string{
+		"payment_method_filter",
+		"target_currency",
+		"exchange_rate",
+		"allowed_currencies",
+		"checkout_base_url",
+		"return_url",
+		"cancel_url",
+		"notify_url",
+		"remark",
+		"ui_mode",
+		"amount_precision",
+		"api_url",
+		"gateway_url",
+	}
+	for _, k := range publicKeys {
+		if isSensitiveChannelConfigKey(k) {
+			t.Fatalf("expected %q to be classified as non-sensitive public key", k)
+		}
+	}
+
+	existing := jsonmap.JSON{
+		"_ops_channel_ref":      "ops_ref_1",
+		"api_key":               "ck_test_keep_me",
+		"webhook_secret":        "whsec_keep_me_123456",
+		"private_key":           "-----BEGIN PRIVATE KEY-----",
+		"alipay_public_key":     "-----BEGIN PUBLIC KEY-----",
+		"payment_method_filter": `{"include":["card"]}`,
+		"target_currency":       "USD",
+		"exchange_rate":         "7.25",
+		"remark":                "old remark",
+		"cancel_url":            "https://needtoken.ai/cancel",
+	}
+	incoming := map[string]any{
+		"api_key":               "",
+		"webhook_secret":        nil,
+		"private_key":           "   ",
+		"alipay_public_key":     "",
+		"_ops_channel_ref":      "",
+		"payment_method_filter": "",
+		"target_currency":       "   ",
+		"remark":                nil,
+		// exchange_rate and cancel_url intentionally omitted (legacy OPS compatibility)
+	}
+
+	merged := mergeAcquiringChannelConfig(existing, incoming)
+	for _, preservedSecret := range []string{"_ops_channel_ref", "api_key", "webhook_secret", "private_key", "alipay_public_key"} {
+		if merged[preservedSecret] != existing[preservedSecret] {
+			t.Fatalf("sensitive/internal key %q must be preserved, got %#v want %#v", preservedSecret, merged[preservedSecret], existing[preservedSecret])
+		}
+	}
+	for _, clearedPublic := range []string{"payment_method_filter", "target_currency", "remark"} {
+		if _, exists := merged[clearedPublic]; exists {
+			t.Fatalf("explicitly cleared public key %q must be deleted, got %#v", clearedPublic, merged[clearedPublic])
+		}
+	}
+	for _, omittedPublic := range []string{"exchange_rate", "cancel_url"} {
+		if merged[omittedPublic] != existing[omittedPublic] {
+			t.Fatalf("omitted public key %q must remain unchanged, got %#v want %#v", omittedPublic, merged[omittedPublic], existing[omittedPublic])
+		}
+	}
+}
+
+func TestAcquiringStoreAdapterClearPublicChannelConfigPreservesSecretsAndRestoresCapabilities(t *testing.T) {
+	dsn := fmt.Sprintf("file:opsbridge_clear_pub_cfg_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql.DB: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	if err := db.AutoMigrate(&paymentdomain.PaymentChannel{}, &settingsgormstore.SettingRecord{}); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+
+	var mu sync.Mutex
+	capabilityHits := 0
+	getCapabilityHits := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return capabilityHits
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		capabilityHits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"environment": "sandbox",
+			"methods": []map[string]any{
+				{"method": "usdt-trc20", "category": "crypto", "displayName": "USDT (TRC20)", "symbol": "USDT", "network": "tron", "currencies": []string{"USD"}},
+				{"method": "usdt-erc20", "category": "crypto", "displayName": "USDT (ERC20)", "symbol": "USDT", "network": "ethereum", "currencies": []string{"USD"}},
+				{"method": "usdc-erc20", "category": "crypto", "displayName": "USDC (ERC20)", "symbol": "USDC", "network": "ethereum", "currencies": []string{"USD"}},
+				{"method": "card", "category": "fiat", "displayName": "Bank Card", "currencies": []string{"USD"}},
+			},
+		})
+	}))
+	defer server.Close()
+
+	channelStore := paymentgormstore.NewChannelStore(db)
+	moinAdapter := moincashadapter.NewMoinCashAdapter()
+	discoverer, ok := moinAdapter.(paymentcontract.GatewayCapabilityDiscoverer)
+	if !ok {
+		t.Fatalf("moincash adapter must implement GatewayCapabilityDiscoverer")
+	}
+	reg := provider.NewRegistry()
+	reg.Register(constants.PaymentProviderMoinCash, "", moinAdapter)
+	paymentSvc := paymentapp.NewPaymentService(paymentapp.PaymentServiceOptions{
+		ChannelStore:            channelStore,
+		SettingService:          settingsapp.NewService(settingsgormstore.New(db)),
+		PaymentProviderRegistry: reg,
+	})
+
+	publicConfigInvalidations := 0
+	adapter := &acquiringStoreAdapter{
+		channels: channelStore,
+		payments: paymentSvc,
+		invalidatePublicConfig: func(context.Context) error {
+			publicConfigInvalidations++
+			return nil
+		},
+	}
+
+	const (
+		origAPIKey        = "ck_test_moin_preserve_secret_123456"
+		origWebhookSecret = "whsec_moin_preserve_secret_abcdef123456"
+		cardOnlyFilter    = `{"include":["card"]}`
+	)
+	active := true
+
+	// Scenario 1: sync payment_method_filter = '{"include":["card"]}' + api_key + webhook_secret.
+	// Expect stored filter, summary echo, and DiscoverCapabilities / GetAvailableChannels returning only card.
+	created, err := adapter.UpsertChannel(opscontract.UpsertAcquiringChannelInput{
+		OpsChannelRef:      "ops_moin_clear_test",
+		Name:               "MoinCash Sandbox",
+		ProviderType:       constants.PaymentProviderMoinCash,
+		ChannelType:        "unified",
+		InteractionMode:    constants.PaymentInteractionRedirect,
+		PaymentEnvironment: "sandbox",
+		IsActive:           &active,
+		ConfigJSON: map[string]any{
+			"api_url":               server.URL,
+			"api_key":               origAPIKey,
+			"webhook_secret":        origWebhookSecret,
+			"ui_mode":               "embedded",
+			"payment_method_filter": cardOnlyFilter,
+			"remark":                "initial remark",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Scenario 1 UpsertChannel failed: %v", err)
+	}
+	if publicConfigInvalidations != 1 {
+		t.Fatalf("Scenario 1 publicConfigInvalidations = %d, want 1", publicConfigInvalidations)
+	}
+	if created.ConfigSummary["payment_method_filter"] != cardOnlyFilter {
+		t.Fatalf("Scenario 1 ConfigSummary[payment_method_filter] = %q, want %q", created.ConfigSummary["payment_method_filter"], cardOnlyFilter)
+	}
+
+	stored, err := channelStore.GetByID(created.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("Scenario 1 load channel: stored=%v err=%v", stored, err)
+	}
+	if stored.ConfigJSON["payment_method_filter"] != cardOnlyFilter {
+		t.Fatalf("Scenario 1 stored payment_method_filter = %#v, want %q", stored.ConfigJSON["payment_method_filter"], cardOnlyFilter)
+	}
+
+	discovered, err := discoverer.DiscoverCapabilities(context.Background(), stored.ConfigJSON, "USD")
+	if err != nil {
+		t.Fatalf("Scenario 1 DiscoverCapabilities failed: %v", err)
+	}
+	if len(discovered) != 1 || discovered[0].Method != "card" {
+		t.Fatalf("Scenario 1 DiscoverCapabilities methods = %#v, want only [card]", discovered)
+	}
+
+	channels, err := paymentSvc.GetAvailableChannels(paymentapp.AvailablePaymentChannelFilter{})
+	if err != nil {
+		t.Fatalf("Scenario 1 GetAvailableChannels failed: %v", err)
+	}
+	if len(channels) != 1 {
+		t.Fatalf("Scenario 1 channels len = %d, want 1", len(channels))
+	}
+	methods, _ := channels[0]["supported_methods"].([]paymentcontract.GatewayCapabilityMethod)
+	if len(methods) != 1 || methods[0].Method != "card" {
+		t.Fatalf("Scenario 1 supported_methods = %#v, want only [card]", methods)
+	}
+	if got := getCapabilityHits(); got != 2 {
+		t.Fatalf("Scenario 1 capabilityHits = %d, want 2 (1 direct + 1 cached service fetch)", got)
+	}
+
+	// Scenario 3 (run before clearing): sync without payment_method_filter key (legacy OPS payload).
+	// Expect existing payment_method_filter and secrets to remain intact.
+	legacyUpdated, err := adapter.UpsertChannel(opscontract.UpsertAcquiringChannelInput{
+		ID:                 created.ID,
+		OpsChannelRef:      "ops_moin_clear_test",
+		Name:               "MoinCash Sandbox Legacy Sync",
+		ProviderType:       constants.PaymentProviderMoinCash,
+		ChannelType:        "unified",
+		InteractionMode:    constants.PaymentInteractionRedirect,
+		PaymentEnvironment: "sandbox",
+		IsActive:           &active,
+		ConfigJSON: map[string]any{
+			"api_url": server.URL,
+			"ui_mode": "embedded",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Scenario 3 UpsertChannel (omitted key) failed: %v", err)
+	}
+	if legacyUpdated.ConfigSummary["payment_method_filter"] != cardOnlyFilter {
+		t.Fatalf("Scenario 3 ConfigSummary[payment_method_filter] = %q, want preserved %q", legacyUpdated.ConfigSummary["payment_method_filter"], cardOnlyFilter)
+	}
+	stored, err = channelStore.GetByID(created.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("Scenario 3 load channel: stored=%v err=%v", stored, err)
+	}
+	if stored.ConfigJSON["payment_method_filter"] != cardOnlyFilter {
+		t.Fatalf("Scenario 3 stored payment_method_filter = %#v, want preserved %q", stored.ConfigJSON["payment_method_filter"], cardOnlyFilter)
+	}
+	if stored.ConfigJSON["api_key"] != origAPIKey || stored.ConfigJSON["webhook_secret"] != origWebhookSecret {
+		t.Fatalf("Scenario 3 secrets mutated: api_key=%#v webhook_secret=%#v", stored.ConfigJSON["api_key"], stored.ConfigJSON["webhook_secret"])
+	}
+	channels, err = paymentSvc.GetAvailableChannels(paymentapp.AvailablePaymentChannelFilter{})
+	if err != nil {
+		t.Fatalf("Scenario 3 GetAvailableChannels failed: %v", err)
+	}
+	methods, _ = channels[0]["supported_methods"].([]paymentcontract.GatewayCapabilityMethod)
+	if len(methods) != 1 || methods[0].Method != "card" {
+		t.Fatalf("Scenario 3 supported_methods = %#v, want still only [card]", methods)
+	}
+	if got := getCapabilityHits(); got != 3 {
+		t.Fatalf("Scenario 3 capabilityHits = %d, want 3", got)
+	}
+	if publicConfigInvalidations != 2 {
+		t.Fatalf("Scenario 3 publicConfigInvalidations = %d, want 2", publicConfigInvalidations)
+	}
+
+	// Scenario 2: sync with explicit payment_method_filter = "" and remark = nil, while api_key = "" and webhook_secret omitted.
+	// Expect payment_method_filter & remark deleted from ConfigJSON, caches invalidated, all 4 methods restored, and both secrets intact.
+	cleared, err := adapter.UpsertChannel(opscontract.UpsertAcquiringChannelInput{
+		ID:                 created.ID,
+		OpsChannelRef:      "ops_moin_clear_test",
+		Name:               "MoinCash Sandbox",
+		ProviderType:       constants.PaymentProviderMoinCash,
+		ChannelType:        "unified",
+		InteractionMode:    constants.PaymentInteractionRedirect,
+		PaymentEnvironment: "sandbox",
+		IsActive:           &active,
+		ConfigJSON: map[string]any{
+			"api_url":               server.URL,
+			"api_key":               "",
+			"ui_mode":               "embedded",
+			"payment_method_filter": "",
+			"remark":                nil,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Scenario 2 UpsertChannel (clear public config) failed: %v", err)
+	}
+	if publicConfigInvalidations != 3 {
+		t.Fatalf("Scenario 2 publicConfigInvalidations = %d, want 3", publicConfigInvalidations)
+	}
+	if _, exists := cleared.ConfigSummary["payment_method_filter"]; exists {
+		t.Fatalf("Scenario 2 ConfigSummary still contains payment_method_filter: %+v", cleared.ConfigSummary)
+	}
+	if _, exists := cleared.ConfigSummary["remark"]; exists {
+		t.Fatalf("Scenario 2 ConfigSummary still contains remark: %+v", cleared.ConfigSummary)
+	}
+
+	stored, err = channelStore.GetByID(created.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("Scenario 2 load channel: stored=%v err=%v", stored, err)
+	}
+	if _, exists := stored.ConfigJSON["payment_method_filter"]; exists {
+		t.Fatalf("Scenario 2 payment_method_filter must be deleted from ConfigJSON, got %#v", stored.ConfigJSON["payment_method_filter"])
+	}
+	if _, exists := stored.ConfigJSON["remark"]; exists {
+		t.Fatalf("Scenario 2 remark must be deleted from ConfigJSON, got %#v", stored.ConfigJSON["remark"])
+	}
+	if stored.ConfigJSON["api_key"] != origAPIKey {
+		t.Fatalf("Scenario 2 api_key lost or mutated: got %#v, want %q", stored.ConfigJSON["api_key"], origAPIKey)
+	}
+	if stored.ConfigJSON["webhook_secret"] != origWebhookSecret {
+		t.Fatalf("Scenario 2 webhook_secret lost or mutated: got %#v, want %q", stored.ConfigJSON["webhook_secret"], origWebhookSecret)
+	}
+
+	discovered, err = discoverer.DiscoverCapabilities(context.Background(), stored.ConfigJSON, "USD")
+	if err != nil {
+		t.Fatalf("Scenario 2 DiscoverCapabilities failed: %v", err)
+	}
+	if len(discovered) != 4 {
+		t.Fatalf("Scenario 2 DiscoverCapabilities len = %d (%#v), want 4", len(discovered), discovered)
+	}
+
+	channels, err = paymentSvc.GetAvailableChannels(paymentapp.AvailablePaymentChannelFilter{})
+	if err != nil {
+		t.Fatalf("Scenario 2 GetAvailableChannels failed: %v", err)
+	}
+	if got := getCapabilityHits(); got != 5 {
+		t.Fatalf("Scenario 2 capabilityHits = %d, want 5 (cache must be invalidated)", got)
+	}
+	if len(channels) != 1 {
+		t.Fatalf("Scenario 2 channels len = %d, want 1", len(channels))
+	}
+	methods, _ = channels[0]["supported_methods"].([]paymentcontract.GatewayCapabilityMethod)
+	if len(methods) != 4 {
+		t.Fatalf("Scenario 2 supported_methods len = %d (%#v), want all 4 methods restored", len(methods), methods)
+	}
+	gotMethods := make(map[string]bool, len(methods))
+	for _, m := range methods {
+		gotMethods[m.Method] = true
+	}
+	for _, wantMethod := range []string{"usdt-trc20", "usdt-erc20", "usdc-erc20", "card"} {
+		if !gotMethods[wantMethod] {
+			t.Fatalf("Scenario 2 missing expected method %q in %#v", wantMethod, methods)
+		}
+	}
+}

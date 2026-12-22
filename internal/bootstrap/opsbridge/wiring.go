@@ -534,13 +534,129 @@ func (p *pricingStoreAdapter) UpdateConnectionPricing(id uint, exchangeRate, mar
 }
 
 type acquiringStoreAdapter struct {
-	channels     paymentcontract.ChannelStore
-	payments     *paymentapp.PaymentService
-	paymentStore paymentcontract.Store
-	orderStore   ordercontract.Store
-	webhookLogs  paymentcontract.WebhookLogStore
-	settings     *settingsapp.Service
-	defaultEmail config.EmailConfig
+	channels               paymentcontract.ChannelStore
+	payments               *paymentapp.PaymentService
+	paymentStore           paymentcontract.Store
+	orderStore             ordercontract.Store
+	webhookLogs            paymentcontract.WebhookLogStore
+	settings               *settingsapp.Service
+	defaultEmail           config.EmailConfig
+	invalidatePublicConfig func(context.Context) error
+}
+
+func (a *acquiringStoreAdapter) invalidatePublicConfigCache() {
+	if a.invalidatePublicConfig != nil {
+		_ = a.invalidatePublicConfig(context.Background())
+		return
+	}
+	_ = cache.DelAllPublicConfig(context.Background())
+}
+
+// knownPublicChannelConfigKeys 是明确允许通过传入 nil 或空白字符串清除的公开配置键白名单。
+var knownPublicChannelConfigKeys = map[string]struct{}{
+	"payment_method_filter": {},
+	"target_currency":       {},
+	"exchange_rate":         {},
+	"allowed_currencies":    {},
+	"checkout_base_url":     {},
+	"return_url":            {},
+	"cancel_url":            {},
+	"notify_url":            {},
+	"remark":                {},
+	"ui_mode":               {},
+	"amount_precision":      {},
+}
+
+// sensitiveChannelConfigKeys 是既有支付渠道与常见网关的显式密钥/敏感配置键集合。
+// 同步时收到 nil 或空白字符串必须跳过以保留原有密文，绝不可删除。
+var sensitiveChannelConfigKeys = map[string]struct{}{
+	"api_key":              {},
+	"api_secret":           {},
+	"webhook_secret":       {},
+	"secret_key":           {},
+	"app_secret":           {},
+	"notify_secret":        {},
+	"mch_secret":           {},
+	"merchant_key":         {},
+	"private_key":          {},
+	"merchant_private_key": {},
+	"public_key":           {},
+	"alipay_public_key":    {},
+	"wechat_public_key":    {},
+	"wechatpay_public_key": {},
+	"platform_public_key":  {},
+	"api_v3_key":           {},
+	"client_secret":        {},
+	"access_token":         {},
+	"auth_token":           {},
+	"merchant_token":       {},
+	"token":                {},
+	"password":             {},
+	"cert_pem":             {},
+	"key_pem":              {},
+	"hmac_secret":          {},
+	"signing_secret":       {},
+}
+
+var sensitiveChannelConfigSubstrings = []string{
+	"secret",
+	"private",
+	"password",
+	"passwd",
+	"token",
+	"api_key",
+	"public_key",
+	"_pem",
+}
+
+func isSensitiveChannelConfigKey(key string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(key))
+	if normalized == "" || strings.HasPrefix(normalized, "_") {
+		return true
+	}
+	if _, ok := knownPublicChannelConfigKeys[normalized]; ok {
+		return false
+	}
+	if _, ok := sensitiveChannelConfigKeys[normalized]; ok {
+		return true
+	}
+	for _, sub := range sensitiveChannelConfigSubstrings {
+		if strings.Contains(normalized, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func isEmptyChannelConfigValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+		return true
+	}
+	return false
+}
+
+func mergeAcquiringChannelConfig(existing jsonmap.JSON, incoming map[string]any) jsonmap.JSON {
+	mergedCfg := jsonmap.JSON{}
+	for k, v := range existing {
+		mergedCfg[k] = v
+	}
+	for k, v := range incoming {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		if isEmptyChannelConfigValue(v) {
+			if isSensitiveChannelConfigKey(k) {
+				continue
+			}
+			delete(mergedCfg, k)
+			continue
+		}
+		mergedCfg[k] = v
+	}
+	return mergedCfg
 }
 
 var safeChannelSummaryKeys = []string{
@@ -716,21 +832,11 @@ func (a *acquiringStoreAdapter) UpsertChannel(input opscontract.UpsertAcquiringC
 		}
 	}
 
-	mergedCfg := jsonmap.JSON{}
-	if target != nil && target.ConfigJSON != nil {
-		for k, v := range target.ConfigJSON {
-			mergedCfg[k] = v
-		}
+	var existingCfg jsonmap.JSON
+	if target != nil {
+		existingCfg = target.ConfigJSON
 	}
-	for k, v := range input.ConfigJSON {
-		if v == nil {
-			continue
-		}
-		if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
-			continue
-		}
-		mergedCfg[k] = v
-	}
+	mergedCfg := mergeAcquiringChannelConfig(existingCfg, input.ConfigJSON)
 	if opsRef != "" {
 		mergedCfg["_ops_channel_ref"] = opsRef
 	}
@@ -802,7 +908,7 @@ func (a *acquiringStoreAdapter) UpsertChannel(input opscontract.UpsertAcquiringC
 	if a.payments != nil {
 		a.payments.InvalidateChannelCapabilityCache(ch.ID)
 	}
-	_ = cache.DelAllPublicConfig(context.Background())
+	a.invalidatePublicConfigCache()
 	out := mapAcquiringChannel(ch)
 	return &out, nil
 }
@@ -826,7 +932,7 @@ func (a *acquiringStoreAdapter) UpdateChannelStatus(id uint, active bool) (*opsc
 	if a.payments != nil {
 		a.payments.InvalidateChannelCapabilityCache(ch.ID)
 	}
-	_ = cache.DelAllPublicConfig(context.Background())
+	a.invalidatePublicConfigCache()
 	out := mapAcquiringChannel(*ch)
 	return &out, nil
 }
