@@ -62,6 +62,7 @@ var settingFieldErrorKeys = map[string]string{
 	"needtoken_support":   "error.needtoken_support_invalid",
 	"needtoken_resources": "error.needtoken_resources_invalid",
 	"needtoken_pricing":   "error.needtoken_pricing_invalid",
+	"needtoken_display":   "error.needtoken_display_invalid",
 }
 
 // dedicatedSettingEndpoints 有专用接口的设置：专用接口负责校验、归一化与运行时生效（如 SMTP、登录方式），

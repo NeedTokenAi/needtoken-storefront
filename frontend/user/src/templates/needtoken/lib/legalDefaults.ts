@@ -1,3 +1,8 @@
+import {
+  resolveNeedtokenLegalEntityLines,
+  splitFooterLegalEntityLines,
+} from './footerLegal.ts'
+
 export type LegalType = 'terms' | 'privacy' | 'user_agreement' | 'refund'
 export type LegalLocale = 'zh-CN' | 'zh-TW' | 'en-US'
 
@@ -10,6 +15,8 @@ export interface LegalRuntimeContext {
   telegramUrl: string
   isReseller: boolean
   consoleUrl?: string
+  legalEntity?: string
+  legalEntityByLocale?: Partial<Record<LegalLocale, string>>
 }
 
 export interface ResolveLegalContextOptions {
@@ -17,6 +24,7 @@ export interface ResolveLegalContextOptions {
   fallbackOrigin?: string
   defaultBrandName?: string
   consoleUrl?: string
+  locale?: unknown
 }
 
 const EMAIL_PATTERN = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i
@@ -125,6 +133,7 @@ export function resolveLegalRuntimeContext(
       telegramUrl: safeHttpLink(contact.telegram),
       isReseller: true,
       consoleUrl: '',
+      legalEntity: '',
     }
   }
 
@@ -135,6 +144,13 @@ export function resolveLegalRuntimeContext(
     safeHttpLink(ntSupport.telegram_url) ||
     (isTelegramHost(contactUrl) ? contactUrl : '') ||
     safeHttpLink(contact.telegram)
+
+  const legalEntityByLocale: Record<LegalLocale, string> = {
+    'zh-CN': resolveNeedtokenLegalEntityLines(config, 'zh-CN', false).join('\n'),
+    'zh-TW': resolveNeedtokenLegalEntityLines(config, 'zh-TW', false).join('\n'),
+    'en-US': resolveNeedtokenLegalEntityLines(config, 'en-US', false).join('\n'),
+  }
+  const activeLocale = normalizeLegalLocale(options.locale)
 
   return {
     brandName:
@@ -149,6 +165,8 @@ export function resolveLegalRuntimeContext(
     telegramUrl,
     isReseller: false,
     consoleUrl: safeHttpLink(options.consoleUrl),
+    legalEntity: legalEntityByLocale[activeLocale],
+    legalEntityByLocale,
   }
 }
 
@@ -169,6 +187,17 @@ interface ContactSnippets {
   hoursInlineEnUS: string
 }
 
+function formatOperatingEntityInline(ctx: LegalRuntimeContext, locale: LegalLocale): string {
+  if (ctx.isReseller) return ''
+  const raw =
+    ctx.legalEntityByLocale && Object.prototype.hasOwnProperty.call(ctx.legalEntityByLocale, locale)
+      ? ctx.legalEntityByLocale[locale]
+      : ctx.legalEntity
+  const lines = splitFooterLegalEntityLines(raw)
+  if (lines.length === 0) return ''
+  return escapeHtml(lines.join(' · '))
+}
+
 function buildContactSnippets(ctx: LegalRuntimeContext): ContactSnippets {
   const brand = escapeHtml(ctx.brandName || 'Online Store')
   const siteLink = ctx.siteUrl ? externalAnchor(ctx.siteUrl, ctx.siteUrl) : ''
@@ -177,10 +206,23 @@ function buildContactSnippets(ctx: LegalRuntimeContext): ContactSnippets {
   const telegramLink = externalAnchor(ctx.telegramUrl)
   const hours = ctx.serviceHours ? escapeHtml(ctx.serviceHours) : ''
   const consoleLink = !ctx.isReseller && ctx.consoleUrl ? externalAnchor(ctx.consoleUrl, ctx.consoleUrl) : ''
+  const entityZhCN = formatOperatingEntityInline(ctx, 'zh-CN')
+  const entityZhTW = formatOperatingEntityInline(ctx, 'zh-TW')
+  const entityEnUS = formatOperatingEntityInline(ctx, 'en-US')
 
   const itemsZhCN: string[] = []
   const itemsZhTW: string[] = []
   const itemsEnUS: string[] = []
+
+  if (entityZhCN) {
+    itemsZhCN.push(`<li><strong>运营主体：</strong>${entityZhCN}</li>`)
+  }
+  if (entityZhTW) {
+    itemsZhTW.push(`<li><strong>營運主體：</strong>${entityZhTW}</li>`)
+  }
+  if (entityEnUS) {
+    itemsEnUS.push(`<li><strong>Operating Entity:</strong> ${entityEnUS}</li>`)
+  }
 
   if (emailLink) {
     itemsZhCN.push(`<li><strong>客服与合规邮箱：</strong>${emailLink}</li>`)

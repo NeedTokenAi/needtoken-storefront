@@ -2573,29 +2573,73 @@ type displaySettingsStoreAdapter struct {
 	invalidatePublicConfig func(context.Context) error
 }
 
-func (d *displaySettingsStoreAdapter) GetHomePaymentBadgesMode() (string, error) {
+func extractDisplayLocalizedMap(raw interface{}) map[string]string {
+	out := make(map[string]string, len(constants.SupportedLocales))
+	for _, lang := range constants.SupportedLocales {
+		out[lang] = ""
+	}
+	switch value := raw.(type) {
+	case map[string]interface{}:
+		for _, lang := range constants.SupportedLocales {
+			if text, ok := value[lang].(string); ok {
+				out[lang] = text
+			}
+		}
+	case map[string]string:
+		for _, lang := range constants.SupportedLocales {
+			out[lang] = value[lang]
+		}
+	}
+	return out
+}
+
+func displaySettingsDataFromMap(raw interface{}) opscontract.DisplaySettingsData {
+	data := opscontract.DisplaySettingsData{
+		HomePaymentBadgesMode: settingsapp.HomePaymentBadgesModeFiatCardsOnly,
+		FooterCopyright:       extractDisplayLocalizedMap(nil),
+		FooterLegalEntity:     extractDisplayLocalizedMap(nil),
+	}
+	display, ok := raw.(map[string]interface{})
+	if !ok {
+		return data
+	}
+	if mode, ok := display["home_payment_badges_mode"].(string); ok && strings.TrimSpace(mode) != "" {
+		data.HomePaymentBadgesMode = strings.TrimSpace(mode)
+	}
+	data.FooterCopyright = extractDisplayLocalizedMap(display["footer_copyright"])
+	data.FooterLegalEntity = extractDisplayLocalizedMap(display["footer_legal_entity"])
+	return data
+}
+
+func localizedStringMapToAny(in map[string]string) map[string]interface{} {
+	out := make(map[string]interface{}, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (d *displaySettingsStoreAdapter) GetDisplaySettings() (opscontract.DisplaySettingsData, error) {
 	if d.settings == nil {
-		return "", opscontract.ErrNotConfigured
+		return opscontract.DisplaySettingsData{}, opscontract.ErrNotConfigured
 	}
 	cfg, err := d.settings.GetConfig(nil)
 	if err != nil {
-		return "", err
+		return opscontract.DisplaySettingsData{}, err
 	}
-	if display, ok := cfg["needtoken_display"].(map[string]interface{}); ok {
-		if mode, ok := display["home_payment_badges_mode"].(string); ok && strings.TrimSpace(mode) != "" {
-			return strings.TrimSpace(mode), nil
-		}
-	}
-	return settingsapp.HomePaymentBadgesModeFiatCardsOnly, nil
+	return displaySettingsDataFromMap(cfg["needtoken_display"]), nil
 }
 
-func (d *displaySettingsStoreAdapter) UpdateHomePaymentBadgesMode(mode string) (string, error) {
+func (d *displaySettingsStoreAdapter) UpdateDisplaySettings(input opscontract.UpdateDisplaySettingsInput) (opscontract.DisplaySettingsData, error) {
 	if d.settings == nil {
-		return "", opscontract.ErrNotConfigured
+		return opscontract.DisplaySettingsData{}, opscontract.ErrNotConfigured
+	}
+	if input.HomePaymentBadgesMode == nil && input.FooterCopyright == nil && input.FooterLegalEntity == nil {
+		return opscontract.DisplaySettingsData{}, opscontract.ErrInvalidInput
 	}
 	existing, err := d.settings.GetByKey(constants.SettingKeySiteConfig)
 	if err != nil {
-		return "", err
+		return opscontract.DisplaySettingsData{}, err
 	}
 	merged := make(map[string]interface{}, len(existing)+1)
 	for k, v := range existing {
@@ -2607,25 +2651,28 @@ func (d *displaySettingsStoreAdapter) UpdateHomePaymentBadgesMode(mode string) (
 			display[k] = v
 		}
 	}
-	display["home_payment_badges_mode"] = strings.ToLower(strings.TrimSpace(mode))
+	if input.HomePaymentBadgesMode != nil {
+		display["home_payment_badges_mode"] = strings.ToLower(strings.TrimSpace(*input.HomePaymentBadgesMode))
+	}
+	if input.FooterCopyright != nil {
+		display["footer_copyright"] = localizedStringMapToAny(input.FooterCopyright)
+	}
+	if input.FooterLegalEntity != nil {
+		display["footer_legal_entity"] = localizedStringMapToAny(input.FooterLegalEntity)
+	}
 	merged["needtoken_display"] = display
 	stored, err := d.settings.Update(constants.SettingKeySiteConfig, merged)
 	if err != nil {
 		var fieldErr *settingsapp.SettingFieldError
 		if errors.As(err, &fieldErr) {
-			return "", opscontract.ErrInvalidInput
+			return opscontract.DisplaySettingsData{}, opscontract.ErrInvalidInput
 		}
-		return "", err
+		return opscontract.DisplaySettingsData{}, err
 	}
 	if d.invalidatePublicConfig != nil {
 		_ = d.invalidatePublicConfig(context.Background())
 	} else {
 		_ = cache.DelAllPublicConfig(context.Background())
 	}
-	if rawDisplay, ok := stored["needtoken_display"].(map[string]interface{}); ok {
-		if storedMode, ok := rawDisplay["home_payment_badges_mode"].(string); ok && strings.TrimSpace(storedMode) != "" {
-			return strings.TrimSpace(storedMode), nil
-		}
-	}
-	return settingsapp.HomePaymentBadgesModeFiatCardsOnly, nil
+	return displaySettingsDataFromMap(stored["needtoken_display"]), nil
 }

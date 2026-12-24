@@ -42,6 +42,7 @@ is_high_risk_path() {
       frontend/user/src/i18n/locales/zh-TW.json | \
       frontend/user/tests/moinCashEmbed.test.ts | \
       frontend/user/tests/needtokenAuthConsent.test.ts | \
+      frontend/user/tests/needtokenFooterLegal.test.ts | \
       frontend/user/tests/needtokenLegalDefaults.test.ts | \
       frontend/user/tests/offerPaymentCatalog.test.ts | \
       frontend/user/tests/paymentDevice.test.ts | \
@@ -146,6 +147,7 @@ is_high_risk_path() {
       internal/modules/settings/contract/wallet_recharge_bonus.go | \
       internal/modules/settings/application/general.go | \
       internal/modules/settings/application/site_normalize.go | \
+      internal/modules/settings/transport/http/admin_handler.go | \
       internal/modules/settings/transport/http/public/handler.go | \
       frontend/user/public/payment/* | \
       frontend/user/src/views/personal/SecurityPanel.vue | \
@@ -155,6 +157,7 @@ is_high_risk_path() {
       frontend/user/src/views/reseller/* | \
       frontend/admin/src/views/admin/Wallet.vue | \
       frontend/admin/src/views/admin/Settings.vue | \
+      frontend/admin/src/views/admin/components/SettingsNeedtokenTab.vue | \
       frontend/admin/src/utils/needtokenSettings.ts | \
       frontend/admin/src/utils/needtokenSettings.test.ts)
       return 0

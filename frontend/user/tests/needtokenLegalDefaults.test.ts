@@ -159,3 +159,93 @@ test('normalizeLegalLocale maps supported locales and defaults safely', () => {
   assert.equal(normalizeLegalLocale('fr-FR'), 'zh-CN')
   assert.equal(normalizeLegalLocale(undefined), 'zh-CN')
 })
+
+test('injects escaped operating entity at top of default legal contact lists for main site only', () => {
+  const configWithEntity = {
+    ...mainSiteConfig,
+    needtoken_display: {
+      home_payment_badges_mode: 'fiat_cards_only',
+      footer_legal_entity: {
+        'zh-CN': '由 NeedToken Technology Limited 运营（注册号：12345678）\n香港中环示例大厦 1001 室',
+        'zh-TW': '',
+        'en-US': 'Operated by NeedToken Technology Limited <Reg & Co.>\nRoom 1001, Example Tower, Central, Hong Kong',
+      },
+    },
+  }
+
+  const ctx = resolveLegalRuntimeContext(configWithEntity, {
+    isReseller: false,
+    consoleUrl: 'https://api.needtoken.ai',
+    locale: 'zh-CN',
+  })
+  assert.equal(
+    ctx.legalEntity,
+    '由 NeedToken Technology Limited 运营（注册号：12345678）\n香港中环示例大厦 1001 室',
+  )
+
+  for (const type of ALL_TYPES) {
+    const zhCN = buildDefaultLegalHtml(type, 'zh-CN', ctx)
+    assert.ok(
+      zhCN.includes(
+        '<ul><li><strong>运营主体：</strong>由 NeedToken Technology Limited 运营（注册号：12345678） · 香港中环示例大厦 1001 室</li>',
+      ),
+      `${type} (zh-CN) should prepend operating entity row`,
+    )
+
+    // zh-TW falls back to zh-CN when zh-TW is blank
+    const zhTW = buildDefaultLegalHtml(type, 'zh-TW', ctx)
+    assert.ok(
+      zhTW.includes(
+        '<ul><li><strong>營運主體：</strong>由 NeedToken Technology Limited 运营（注册号：12345678） · 香港中环示例大厦 1001 室</li>',
+      ),
+      `${type} (zh-TW) should fall back to zh-CN and prepend operating entity row`,
+    )
+
+    // en-US uses en-US value and strictly escapes HTML characters
+    const enUS = buildDefaultLegalHtml(type, 'en-US', ctx)
+    assert.ok(
+      enUS.includes(
+        '<ul><li><strong>Operating Entity:</strong> Operated by NeedToken Technology Limited &lt;Reg &amp; Co.&gt; · Room 1001, Example Tower, Central, Hong Kong</li>',
+      ),
+      `${type} (en-US) should escape and prepend operating entity row`,
+    )
+    assert.ok(!enUS.includes('<Reg & Co.>'), `${type} (en-US) must escape raw angle brackets`)
+  }
+
+  // Empty legal entity leaves contact list unchanged (no Operating Entity label rendered)
+  const emptyCtx = resolveLegalRuntimeContext(mainSiteConfig, { isReseller: false })
+  for (const locale of ALL_LOCALES) {
+    const html = buildDefaultLegalHtml('terms', locale, emptyCtx)
+    assert.ok(!html.includes('运营主体：') && !html.includes('營運主體：') && !html.includes('Operating Entity:'))
+  }
+
+  // Reseller tenant never inherits main-site footer_legal_entity even if present in raw config
+  const resellerWithLeak = {
+    tenant: { mode: 'reseller' },
+    brand: { site_name: 'Partner Shop', site_url: 'https://partner.example.org' },
+    contact: { email: 'help@partner.example.org' },
+    needtoken_display: configWithEntity.needtoken_display,
+  }
+  const resellerCtx = resolveLegalRuntimeContext(resellerWithLeak, { isReseller: true })
+  assert.equal(resellerCtx.legalEntity, '')
+  for (const locale of ALL_LOCALES) {
+    const html = buildDefaultLegalHtml('refund', locale, resellerCtx)
+    assert.ok(!html.includes('NeedToken Technology Limited'))
+    assert.ok(!html.includes('Operating Entity:'))
+    assert.ok(!html.includes('运营主体：'))
+  }
+})
+
+test('supports explicit legalEntity on manual LegalRuntimeContext with XSS escaping', () => {
+  const ctx = resolveLegalRuntimeContext(mainSiteConfig, { isReseller: false })
+  ctx.legalEntityByLocale = undefined
+  ctx.legalEntity = '<img src=x onerror=alert(1)>\n"Quoted" & Co.'
+
+  const html = buildDefaultLegalHtml('refund', 'en-US', ctx)
+  assert.ok(!html.includes('<img src=x'))
+  assert.ok(
+    html.includes(
+      '<li><strong>Operating Entity:</strong> &lt;img src=x onerror=alert(1)&gt; · &quot;Quoted&quot; &amp; Co.</li>',
+    ),
+  )
+})

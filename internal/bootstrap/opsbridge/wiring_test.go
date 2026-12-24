@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1981,7 +1982,9 @@ func setupDisplaySettingsTestEnv(t *testing.T) (*gin.Engine, *settingsapp.Servic
 func TestOpsBridgeDisplaySettingsHTTPAndSiteConfigPreservation(t *testing.T) {
 	router, settingsSvc := setupDisplaySettingsTestEnv(t)
 
-	// 1. Cold start without site_config defaults to fiat_cards_only.
+	emptyLocalized := map[string]string{"zh-CN": "", "zh-TW": "", "en-US": ""}
+
+	// 1. Cold start without site_config defaults to fiat_cards_only and empty footer maps.
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/channel/needtoken-ops/display-settings", nil))
 	if rec.Code != http.StatusOK {
@@ -1994,7 +1997,12 @@ func TestOpsBridgeDisplaySettingsHTTPAndSiteConfigPreservation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 		t.Fatalf("decode GET response: %v", err)
 	}
-	if env.StatusCode != 0 || env.Data.Source != "storefront" || env.Data.Freshness != "fresh" || env.Data.HomePaymentBadgesMode != opscontract.HomePaymentBadgesModeFiatCardsOnly {
+	if env.StatusCode != 0 ||
+		env.Data.Source != "storefront" ||
+		env.Data.Freshness != "fresh" ||
+		env.Data.HomePaymentBadgesMode != opscontract.HomePaymentBadgesModeFiatCardsOnly ||
+		!reflect.DeepEqual(env.Data.FooterCopyright, emptyLocalized) ||
+		!reflect.DeepEqual(env.Data.FooterLegalEntity, emptyLocalized) {
 		t.Fatalf("unexpected cold start payload: %+v", env)
 	}
 
@@ -2061,10 +2069,72 @@ func TestOpsBridgeDisplaySettingsHTTPAndSiteConfigPreservation(t *testing.T) {
 		}
 	}
 
-	// 4. Reject invalid enum with HTTP 400 and keep stored value intact.
+	// 4. PATCH footer fields only -> preserves home_payment_badges_mode and sibling keys.
+	footerPatch := `{"footer_copyright":{"zh-CN":"  © {year}\r\nNeedToken.AI 版权所有  ","en-US":"© {year} NeedToken.AI. All rights reserved."},"footer_legal_entity":{"zh-CN":"由 NeedToken Technology Limited 运营\r\n\r\n香港中环示例大厦 1001 室","en-US":"Operated by NeedToken Technology Limited (Reg. No. 12345678)\nRoom 1001, Example Tower, Hong Kong"}}`
+	footerRec := httptest.NewRecorder()
+	footerReq := httptest.NewRequest(http.MethodPatch, "/api/v1/channel/needtoken-ops/display-settings", bytes.NewBufferString(footerPatch))
+	footerReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(footerRec, footerReq)
+	if footerRec.Code != http.StatusOK {
+		t.Fatalf("PATCH(footer) status = %d body = %s", footerRec.Code, footerRec.Body.String())
+	}
+	var footerEnv struct {
+		StatusCode int                         `json:"status_code"`
+		Data       opscontract.DisplaySettings `json:"data"`
+	}
+	if err := json.Unmarshal(footerRec.Body.Bytes(), &footerEnv); err != nil {
+		t.Fatalf("decode footer PATCH: %v", err)
+	}
+	wantCopyright := map[string]string{
+		"zh-CN": "© {year} NeedToken.AI 版权所有",
+		"zh-TW": "",
+		"en-US": "© {year} NeedToken.AI. All rights reserved.",
+	}
+	wantEntity := map[string]string{
+		"zh-CN": "由 NeedToken Technology Limited 运营\n香港中环示例大厦 1001 室",
+		"zh-TW": "",
+		"en-US": "Operated by NeedToken Technology Limited (Reg. No. 12345678)\nRoom 1001, Example Tower, Hong Kong",
+	}
+	if footerEnv.Data.HomePaymentBadgesMode != opscontract.HomePaymentBadgesModeFiatCardsOnly ||
+		!reflect.DeepEqual(footerEnv.Data.FooterCopyright, wantCopyright) ||
+		!reflect.DeepEqual(footerEnv.Data.FooterLegalEntity, wantEntity) {
+		t.Fatalf("footer PATCH response = %+v", footerEnv.Data)
+	}
+
+	// 5. PATCH payment badges mode only -> preserves previously saved footer fields.
+	modeOnlyRec := httptest.NewRecorder()
+	modeOnlyReq := httptest.NewRequest(http.MethodPatch, "/api/v1/channel/needtoken-ops/display-settings", bytes.NewBufferString(`{"home_payment_badges_mode":"all"}`))
+	modeOnlyReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(modeOnlyRec, modeOnlyReq)
+	if modeOnlyRec.Code != http.StatusOK {
+		t.Fatalf("PATCH(mode only) status = %d body = %s", modeOnlyRec.Code, modeOnlyRec.Body.String())
+	}
+	var modeOnlyEnv struct {
+		Data opscontract.DisplaySettings `json:"data"`
+	}
+	if err := json.Unmarshal(modeOnlyRec.Body.Bytes(), &modeOnlyEnv); err != nil {
+		t.Fatalf("decode mode-only PATCH: %v", err)
+	}
+	if modeOnlyEnv.Data.HomePaymentBadgesMode != opscontract.HomePaymentBadgesModeAll ||
+		!reflect.DeepEqual(modeOnlyEnv.Data.FooterCopyright, wantCopyright) ||
+		!reflect.DeepEqual(modeOnlyEnv.Data.FooterLegalEntity, wantEntity) {
+		t.Fatalf("mode-only PATCH unexpectedly altered footer: %+v", modeOnlyEnv.Data)
+	}
+
+	// 6. Reject empty PATCH, invalid enums, null fields, unknown locales, over-limit/control chars with HTTP 400.
 	for _, payload := range []string{
+		`{}`,
 		`{"home_payment_badges_mode":"crypto_only"}`,
 		`{"home_payment_badges_mode":""}`,
+		`{"home_payment_badges_mode":null}`,
+		`{"footer_copyright":null}`,
+		`{"footer_copyright":{"zh-CN":null}}`,
+		`{"footer_copyright":{"zh-CN":123}}`,
+		`{"footer_copyright":{"ja-JP":"© 2026"}}`,
+		`{"footer_copyright":{"en-US":"bad\u0000ctrl"}}`,
+		`{"footer_legal_entity":null}`,
+		`{"footer_legal_entity":{"en-US":"line1\nline2\nline3"}}`,
+		`{"footer_legal_entity":{"en-US":"line1\tline2"}}`,
 		`not-json`,
 	} {
 		badRec := httptest.NewRecorder()
@@ -2074,6 +2144,45 @@ func TestOpsBridgeDisplaySettingsHTTPAndSiteConfigPreservation(t *testing.T) {
 		if badRec.Code != http.StatusBadRequest {
 			t.Fatalf("PATCH(%s) status = %d, want 400, body = %s", payload, badRec.Code, badRec.Body.String())
 		}
+	}
+
+	// Verify rejected PATCHes did not alter stored display settings.
+	checkRec := httptest.NewRecorder()
+	router.ServeHTTP(checkRec, httptest.NewRequest(http.MethodGet, "/api/v1/channel/needtoken-ops/display-settings", nil))
+	var checkEnv struct {
+		Data opscontract.DisplaySettings `json:"data"`
+	}
+	if err := json.Unmarshal(checkRec.Body.Bytes(), &checkEnv); err != nil {
+		t.Fatalf("decode GET after invalid PATCH: %v", err)
+	}
+	if checkEnv.Data.HomePaymentBadgesMode != opscontract.HomePaymentBadgesModeAll ||
+		!reflect.DeepEqual(checkEnv.Data.FooterCopyright, wantCopyright) ||
+		!reflect.DeepEqual(checkEnv.Data.FooterLegalEntity, wantEntity) {
+		t.Fatalf("invalid PATCH mutated stored settings: %+v", checkEnv.Data)
+	}
+
+	// 7. Explicitly clear footer fields via empty localized maps while preserving mode.
+	clearRec := httptest.NewRecorder()
+	clearReq := httptest.NewRequest(
+		http.MethodPatch,
+		"/api/v1/channel/needtoken-ops/display-settings",
+		bytes.NewBufferString(`{"footer_copyright":{"zh-CN":"","zh-TW":"","en-US":""},"footer_legal_entity":{"zh-CN":"","zh-TW":"","en-US":""}}`),
+	)
+	clearReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(clearRec, clearReq)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("PATCH(clear footer) status = %d body = %s", clearRec.Code, clearRec.Body.String())
+	}
+	var clearEnv struct {
+		Data opscontract.DisplaySettings `json:"data"`
+	}
+	if err := json.Unmarshal(clearRec.Body.Bytes(), &clearEnv); err != nil {
+		t.Fatalf("decode clear PATCH: %v", err)
+	}
+	if clearEnv.Data.HomePaymentBadgesMode != opscontract.HomePaymentBadgesModeAll ||
+		!reflect.DeepEqual(clearEnv.Data.FooterCopyright, emptyLocalized) ||
+		!reflect.DeepEqual(clearEnv.Data.FooterLegalEntity, emptyLocalized) {
+		t.Fatalf("clear footer PATCH failed: %+v", clearEnv.Data)
 	}
 }
 
@@ -2089,24 +2198,50 @@ func TestDisplaySettingsStoreAdapterInvalidatesPublicConfigCacheOnWrite(t *testi
 		},
 	}
 
-	// Invalid mode must fail before invalidating cache.
-	if _, err := adapter.UpdateHomePaymentBadgesMode("crypto_only"); err != opscontract.ErrInvalidInput {
-		t.Fatalf("expected ErrInvalidInput, got %v", err)
+	badMode := "crypto_only"
+	if _, err := adapter.UpdateDisplaySettings(opscontract.UpdateDisplaySettingsInput{}); err != opscontract.ErrInvalidInput {
+		t.Fatalf("expected ErrInvalidInput on empty update, got %v", err)
+	}
+	if _, err := adapter.UpdateDisplaySettings(opscontract.UpdateDisplaySettingsInput{HomePaymentBadgesMode: &badMode}); err != opscontract.ErrInvalidInput {
+		t.Fatalf("expected ErrInvalidInput on invalid mode, got %v", err)
+	}
+	if _, err := adapter.UpdateDisplaySettings(opscontract.UpdateDisplaySettingsInput{
+		FooterLegalEntity: map[string]string{"en-US": "line1\nline2\nline3"},
+	}); err != opscontract.ErrInvalidInput {
+		t.Fatalf("expected ErrInvalidInput on >2 lines, got %v", err)
 	}
 	if invalidations != 0 {
-		t.Fatalf("cache invalidation count = %d after failed write, want 0", invalidations)
+		t.Fatalf("cache invalidation count = %d after failed writes, want 0", invalidations)
 	}
 
 	// Successful write must invalidate public config cache immediately.
-	updated, err := adapter.UpdateHomePaymentBadgesMode(opscontract.HomePaymentBadgesModeAll)
+	allMode := opscontract.HomePaymentBadgesModeAll
+	updated, err := adapter.UpdateDisplaySettings(opscontract.UpdateDisplaySettingsInput{
+		HomePaymentBadgesMode: &allMode,
+	})
 	if err != nil {
-		t.Fatalf("UpdateHomePaymentBadgesMode failed: %v", err)
+		t.Fatalf("UpdateDisplaySettings(mode) failed: %v", err)
 	}
-	if updated != opscontract.HomePaymentBadgesModeAll {
-		t.Fatalf("updated mode = %q, want %q", updated, opscontract.HomePaymentBadgesModeAll)
+	if updated.HomePaymentBadgesMode != opscontract.HomePaymentBadgesModeAll {
+		t.Fatalf("updated mode = %q, want %q", updated.HomePaymentBadgesMode, opscontract.HomePaymentBadgesModeAll)
 	}
 	if invalidations != 1 {
 		t.Fatalf("cache invalidation count = %d after successful write, want 1", invalidations)
+	}
+
+	// Footer-only write must preserve mode and invalidate cache immediately.
+	updatedFooter, err := adapter.UpdateDisplaySettings(opscontract.UpdateDisplaySettingsInput{
+		FooterCopyright: map[string]string{"en-US": "© {year} NeedToken.AI"},
+	})
+	if err != nil {
+		t.Fatalf("UpdateDisplaySettings(footer) failed: %v", err)
+	}
+	if updatedFooter.HomePaymentBadgesMode != opscontract.HomePaymentBadgesModeAll ||
+		updatedFooter.FooterCopyright["en-US"] != "© {year} NeedToken.AI" {
+		t.Fatalf("unexpected updated footer payload: %+v", updatedFooter)
+	}
+	if invalidations != 2 {
+		t.Fatalf("cache invalidation count = %d after footer write, want 2", invalidations)
 	}
 }
 

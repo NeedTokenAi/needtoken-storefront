@@ -68,8 +68,15 @@
         </aside>
       </div>
 
-      <div class="nt-footer-legal">
-        <span>© {{ year }} {{ brandName }}</span>
+      <div class="nt-footer-legal" :class="{ 'has-entity': legalFooter.entityLines.length > 0 }">
+        <div class="nt-footer-legal-meta">
+          <p class="nt-footer-copyright">{{ legalFooter.copyright }}</p>
+          <p
+            v-for="(line, index) in legalFooter.entityLines"
+            :key="index"
+            class="nt-footer-entity"
+          >{{ line }}</p>
+        </div>
         <div class="nt-footer-legal-actions">
           <ProviderStatusStrip />
           <div class="nt-footer-legal-links">
@@ -92,6 +99,7 @@ import { ArrowUpRight, Clock3, Mail } from 'lucide-vue-next'
 import { useAppStore } from '../../../stores/app'
 import { getImageUrl } from '../../../utils/image'
 import { API_SERVICES_PATH, CONSOLE_URL } from '../config'
+import { resolveNeedtokenFooterLegal } from '../lib/footerLegal'
 import { supportEmailHref, type NeedtokenSupport } from '../lib/supportConfig'
 import BrandMark from './BrandMark.vue'
 import FooterShapeWordmark from './FooterShapeWordmark.vue'
@@ -108,6 +116,15 @@ watch(() => props.support.wecomQr, () => { wecomQrFailed.value = false })
 const emailHref = computed(() => supportEmailHref(props.support.businessEmail))
 const showWecomQr = computed(() => Boolean(props.support.wecomQr) && !wecomQrFailed.value)
 const hasContactPanel = computed(() => Boolean(showWecomQr.value || props.support.telegramUrl || props.support.businessEmail))
+const legalFooter = computed(() =>
+  resolveNeedtokenFooterLegal(
+    appStore.config,
+    appStore.locale,
+    props.brandName,
+    year,
+    appStore.isResellerTenant,
+  ),
+)
 
 const columns = computed(() => [
   { key: 'products', title: t('needtoken.footer.products'), links: [
@@ -187,6 +204,12 @@ const columns = computed(() => [
 .nt-footer-hours > svg { flex-shrink: 0; }
 
 .nt-footer-legal { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 20px 40px 24px; border-top: 1px solid var(--ui-border); font-size: 11px; line-height: 1.7; }
+.nt-footer-legal.has-entity { align-items: flex-start; gap: 14px 28px; }
+.nt-footer-legal-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.nt-footer-legal.has-entity .nt-footer-legal-meta { flex: 1 1 260px; max-width: 560px; gap: 3px; }
+.nt-footer-copyright { margin: 0; overflow-wrap: break-word; }
+.nt-footer-legal.has-entity .nt-footer-copyright { color: var(--ui-text-secondary); font-weight: 500; }
+.nt-footer-entity { margin: 0; color: var(--ui-text-muted); line-height: 1.55; overflow-wrap: break-word; }
 .nt-footer-legal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px 18px; margin-left: auto; }
 .nt-footer-legal-links { display: flex; flex-wrap: wrap; gap: 16px; }
 .nt-footer-legal + :deep(.nt-footer-wordmark) { margin-top: 12px; overflow: hidden; border-radius: 0 0 22px 22px; }
@@ -197,6 +220,9 @@ const columns = computed(() => [
   .nt-footer-description { max-width: 48ch; }
   .nt-footer-contact-panel { padding-left: 0; padding-top: 24px; border-left: 0; border-top: 1px solid var(--ui-border); }
   .nt-footer-legal { padding-inline: 28px; }
+  .nt-footer-legal.has-entity { flex-direction: column-reverse; align-items: flex-start; gap: 16px; }
+  .nt-footer-legal.has-entity .nt-footer-legal-meta { flex: none; width: 100%; max-width: none; }
+  .nt-footer-legal.has-entity .nt-footer-legal-actions { width: 100%; margin-left: 0; flex-direction: row-reverse; justify-content: space-between; }
 }
 @media (max-width: 640px) {
   .nt-footer-next { padding: 0 14px 14px; }
@@ -205,7 +231,9 @@ const columns = computed(() => [
   .nt-footer-column { font-size: 12px; gap: 10px; }
   .nt-footer-brand { font-size: 19px; }
   .nt-footer-legal { flex-direction: column-reverse; align-items: flex-start; padding: 18px 20px 20px; gap: 18px; font-size: 10px; }
-  .nt-footer-legal-actions { width: 100%; margin-left: 0; justify-content: flex-start; gap: 16px; }
+  .nt-footer-legal.has-entity { font-size: 10.5px; line-height: 1.65; }
+  .nt-footer-legal-meta, .nt-footer-legal.has-entity .nt-footer-legal-meta { width: 100%; max-width: none; }
+  .nt-footer-legal-actions, .nt-footer-legal.has-entity .nt-footer-legal-actions { width: 100%; margin-left: 0; flex-direction: row; justify-content: flex-start; gap: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .nt-footer-card a, .nt-footer-tg-btn { transition: none; }

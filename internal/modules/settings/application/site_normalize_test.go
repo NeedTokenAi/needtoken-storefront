@@ -996,13 +996,22 @@ func TestNeedtokenRateNormalizesNumericAndPaddedDecimalInputs(t *testing.T) {
 }
 
 func TestNeedtokenDisplayDefaultValidationAndPublicProjection(t *testing.T) {
-	// Cold start (empty DB) and nil service always project fiat_cards_only.
+	emptyLocalized := map[string]interface{}{
+		"zh-CN": "",
+		"zh-TW": "",
+		"en-US": "",
+	}
+
+	// Cold start (empty DB) and nil service always project fiat_cards_only + empty footer maps.
 	var nilSvc *Service
 	nilCfg, err := nilSvc.GetConfig(nil)
 	if err != nil {
 		t.Fatalf("nil service GetConfig failed: %v", err)
 	}
-	if display, ok := nilCfg["needtoken_display"].(map[string]interface{}); !ok || display["home_payment_badges_mode"] != HomePaymentBadgesModeFiatCardsOnly {
+	if display, ok := nilCfg["needtoken_display"].(map[string]interface{}); !ok ||
+		display["home_payment_badges_mode"] != HomePaymentBadgesModeFiatCardsOnly ||
+		!reflect.DeepEqual(display["footer_copyright"], emptyLocalized) ||
+		!reflect.DeepEqual(display["footer_legal_entity"], emptyLocalized) {
 		t.Fatalf("nil service default needtoken_display = %#v", nilCfg["needtoken_display"])
 	}
 
@@ -1012,11 +1021,14 @@ func TestNeedtokenDisplayDefaultValidationAndPublicProjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cold GetConfig failed: %v", err)
 	}
-	if display, ok := coldCfg["needtoken_display"].(map[string]interface{}); !ok || display["home_payment_badges_mode"] != HomePaymentBadgesModeFiatCardsOnly {
+	if display, ok := coldCfg["needtoken_display"].(map[string]interface{}); !ok ||
+		display["home_payment_badges_mode"] != HomePaymentBadgesModeFiatCardsOnly ||
+		!reflect.DeepEqual(display["footer_copyright"], emptyLocalized) ||
+		!reflect.DeepEqual(display["footer_legal_entity"], emptyLocalized) {
 		t.Fatalf("cold GetConfig needtoken_display = %#v", coldCfg["needtoken_display"])
 	}
 
-	// Legacy/corrupt DB rows safely normalize to fiat_cards_only on read.
+	// Legacy/corrupt DB rows safely normalize to fiat_cards_only + safe footer maps on read.
 	for _, raw := range []interface{}{
 		nil,
 		"unexpected",
@@ -1024,6 +1036,24 @@ func TestNeedtokenDisplayDefaultValidationAndPublicProjection(t *testing.T) {
 		map[string]interface{}{"home_payment_badges_mode": ""},
 		map[string]interface{}{"home_payment_badges_mode": "crypto_only"},
 		map[string]interface{}{"home_payment_badges_mode": 42},
+		map[string]interface{}{
+			"home_payment_badges_mode": "fiat_cards_only",
+			"footer_copyright":         "not-a-map",
+			"footer_legal_entity":      123,
+		},
+		map[string]interface{}{
+			"home_payment_badges_mode": "fiat_cards_only",
+			"footer_copyright": map[string]interface{}{
+				"zh-CN": strings.Repeat("a", NeedtokenFooterCopyrightMaxRunes+1),
+				"zh-TW": "bad\x00ctrl",
+				"en-US": 999,
+			},
+			"footer_legal_entity": map[string]interface{}{
+				"zh-CN": "line1\nline2\nline3",
+				"zh-TW": "tab\tforbidden",
+				"en-US": strings.Repeat("b", NeedtokenFooterLegalEntityMaxRunes+1),
+			},
+		},
 	} {
 		repo := newMockSettingRepo()
 		repo.store[constants.SettingKeySiteConfig] = map[string]interface{}{
@@ -1035,12 +1065,51 @@ func TestNeedtokenDisplayDefaultValidationAndPublicProjection(t *testing.T) {
 			t.Fatalf("GetConfig(%#v) failed: %v", raw, err)
 		}
 		display, ok := cfg["needtoken_display"].(map[string]interface{})
-		if !ok || display["home_payment_badges_mode"] != HomePaymentBadgesModeFiatCardsOnly || len(display) != 1 {
+		if !ok ||
+			display["home_payment_badges_mode"] != HomePaymentBadgesModeFiatCardsOnly ||
+			!reflect.DeepEqual(display["footer_copyright"], emptyLocalized) ||
+			!reflect.DeepEqual(display["footer_legal_entity"], emptyLocalized) ||
+			len(display) != 3 {
 			t.Fatalf("GetConfig(%#v) needtoken_display = %#v", raw, cfg["needtoken_display"])
 		}
 	}
 
-	// Valid modes persist cleanly and drop unknown keys.
+	// Partial corrupt legacy footer data keeps valid locales while dropping invalid ones.
+	partialRepo := newMockSettingRepo()
+	partialRepo.store[constants.SettingKeySiteConfig] = map[string]interface{}{
+		"needtoken_display": map[string]interface{}{
+			"home_payment_badges_mode": "all",
+			"footer_copyright": map[string]interface{}{
+				"zh-CN": "  © {year}\r\nNeedToken.AI  ",
+				"en-US": "bad\x07bell",
+				"ja-JP": "dropped",
+			},
+			"footer_legal_entity": map[string]interface{}{
+				"en-US": "  Operated by Example Ltd  \r\n\r\n  Suite 1001, HK  ",
+				"zh-CN": "line1\nline2\nline3",
+			},
+		},
+	}
+	partialCfg, err := NewService(partialRepo).GetConfig(nil)
+	if err != nil {
+		t.Fatalf("partial corrupt GetConfig failed: %v", err)
+	}
+	partialDisplay := partialCfg["needtoken_display"].(map[string]interface{})
+	if partialDisplay["home_payment_badges_mode"] != HomePaymentBadgesModeAll ||
+		!reflect.DeepEqual(partialDisplay["footer_copyright"], map[string]interface{}{
+			"zh-CN": "© {year} NeedToken.AI",
+			"zh-TW": "",
+			"en-US": "",
+		}) ||
+		!reflect.DeepEqual(partialDisplay["footer_legal_entity"], map[string]interface{}{
+			"zh-CN": "",
+			"zh-TW": "",
+			"en-US": "Operated by Example Ltd\nSuite 1001, HK",
+		}) {
+		t.Fatalf("partial public projection = %#v", partialDisplay)
+	}
+
+	// Valid modes persist cleanly, preserve legacy-omitted footer maps, and drop unknown top-level keys.
 	for _, tc := range []struct {
 		input string
 		want  string
@@ -1061,7 +1130,10 @@ func TestNeedtokenDisplayDefaultValidationAndPublicProjection(t *testing.T) {
 			t.Fatalf("Update(%q) failed: %v", tc.input, err)
 		}
 		display := stored["needtoken_display"].(map[string]interface{})
-		if display["home_payment_badges_mode"] != tc.want || len(display) != 1 {
+		if display["home_payment_badges_mode"] != tc.want ||
+			!reflect.DeepEqual(display["footer_copyright"], emptyLocalized) ||
+			!reflect.DeepEqual(display["footer_legal_entity"], emptyLocalized) ||
+			len(display) != 3 {
 			t.Fatalf("stored needtoken_display(%q) = %#v", tc.input, display)
 		}
 		pub, err := svc.GetConfig(nil)
@@ -1069,12 +1141,56 @@ func TestNeedtokenDisplayDefaultValidationAndPublicProjection(t *testing.T) {
 			t.Fatalf("GetConfig(%q) failed: %v", tc.input, err)
 		}
 		pubDisplay := pub["needtoken_display"].(map[string]interface{})
-		if pubDisplay["home_payment_badges_mode"] != tc.want {
+		if pubDisplay["home_payment_badges_mode"] != tc.want ||
+			!reflect.DeepEqual(pubDisplay["footer_copyright"], emptyLocalized) ||
+			!reflect.DeepEqual(pubDisplay["footer_legal_entity"], emptyLocalized) {
 			t.Fatalf("public needtoken_display(%q) = %#v", tc.input, pubDisplay)
 		}
 	}
 
-	// Write path strictly rejects non-whitelist values without persisting.
+	// Valid footer copyright and legal entity sanitize whitespace, collapse single-line tabs/newlines,
+	// normalize CRLF/CR, strip empty lines, and accept exact rune limits.
+	exactCopyright := strings.Repeat("权", NeedtokenFooterCopyrightMaxRunes)
+	exactEntity := strings.Repeat("体", 150) + "\n" + strings.Repeat("址", NeedtokenFooterLegalEntityMaxRunes-151)
+	repo := newMockSettingRepo()
+	svc := NewService(repo)
+	storedFooter, err := svc.Update(constants.SettingKeySiteConfig, map[string]interface{}{
+		"needtoken_display": map[string]interface{}{
+			"home_payment_badges_mode": "fiat_cards_only",
+			"footer_copyright": map[string]interface{}{
+				"zh-CN": "  © {year}\r\n\tNeedToken.AI 版权所有  ",
+				"en-US": exactCopyright,
+			},
+			"footer_legal_entity": map[string]interface{}{
+				"zh-CN": "  由 NeedToken Technology Limited 运营  \r\n\r\n  香港中环示例大厦 1001 室  \r",
+				"zh-TW": "\r\n   \n",
+				"en-US": exactEntity,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Update valid footer settings failed: %v", err)
+	}
+	storedDisplay := storedFooter["needtoken_display"].(map[string]interface{})
+	wantCopyright := map[string]interface{}{
+		"zh-CN": "© {year} NeedToken.AI 版权所有",
+		"zh-TW": "",
+		"en-US": exactCopyright,
+	}
+	wantEntity := map[string]interface{}{
+		"zh-CN": "由 NeedToken Technology Limited 运营\n香港中环示例大厦 1001 室",
+		"zh-TW": "",
+		"en-US": exactEntity,
+	}
+	if !reflect.DeepEqual(storedDisplay["footer_copyright"], wantCopyright) {
+		t.Fatalf("stored footer_copyright = %#v, want %#v", storedDisplay["footer_copyright"], wantCopyright)
+	}
+	if !reflect.DeepEqual(storedDisplay["footer_legal_entity"], wantEntity) {
+		t.Fatalf("stored footer_legal_entity = %#v, want %#v", storedDisplay["footer_legal_entity"], wantEntity)
+	}
+
+	// Write path strictly rejects non-whitelist modes, unknown locales, non-strings,
+	// over-limit runes, >2 entity lines, and disallowed control characters without persisting.
 	for _, invalid := range []interface{}{
 		"all",
 		map[string]interface{}{"home_payment_badges_mode": ""},
@@ -1082,6 +1198,24 @@ func TestNeedtokenDisplayDefaultValidationAndPublicProjection(t *testing.T) {
 		map[string]interface{}{"home_payment_badges_mode": "crypto_only"},
 		map[string]interface{}{"home_payment_badges_mode": 123},
 		map[string]interface{}{"home_payment_badges_mode": nil},
+		map[string]interface{}{"footer_copyright": "not-a-map"},
+		map[string]interface{}{"footer_copyright": nil},
+		map[string]interface{}{"footer_copyright": map[string]interface{}{"ja-JP": "© 2026"}},
+		map[string]interface{}{"footer_copyright": map[string]interface{}{"zh-CN": 123}},
+		map[string]interface{}{"footer_copyright": map[string]interface{}{"zh-CN": nil}},
+		map[string]interface{}{"footer_copyright": map[string]interface{}{"en-US": strings.Repeat("x", NeedtokenFooterCopyrightMaxRunes+1)}},
+		map[string]interface{}{"footer_copyright": map[string]interface{}{"en-US": "© 2026\x00NeedToken"}},
+		map[string]interface{}{"footer_copyright": map[string]interface{}{"en-US": "© 2026\x1b[31m"}},
+		map[string]interface{}{"footer_legal_entity": "not-a-map"},
+		map[string]interface{}{"footer_legal_entity": nil},
+		map[string]interface{}{"footer_legal_entity": map[string]interface{}{"fr-FR": "SARL"}},
+		map[string]interface{}{"footer_legal_entity": map[string]interface{}{"en-US": true}},
+		map[string]interface{}{"footer_legal_entity": map[string]interface{}{"en-US": nil}},
+		map[string]interface{}{"footer_legal_entity": map[string]interface{}{"en-US": "Line 1\nLine 2\nLine 3"}},
+		map[string]interface{}{"footer_legal_entity": map[string]interface{}{"en-US": strings.Repeat("y", NeedtokenFooterLegalEntityMaxRunes+1)}},
+		map[string]interface{}{"footer_legal_entity": map[string]interface{}{"en-US": "Line 1\tLine 2"}},
+		map[string]interface{}{"footer_legal_entity": map[string]interface{}{"en-US": "Line 1\x00Line 2"}},
+		map[string]interface{}{"footer_legal_entity": map[string]interface{}{"en-US": "Line 1\x7fLine 2"}},
 	} {
 		repo := newMockSettingRepo()
 		svc := NewService(repo)
