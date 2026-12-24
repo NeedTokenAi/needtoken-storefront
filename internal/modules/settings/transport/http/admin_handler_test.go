@@ -16,6 +16,7 @@ import (
 
 type adminSettingsStub struct {
 	updateCalls int
+	updateErr   error
 }
 
 func (s *adminSettingsStub) GetByKey(string) (jsonmap.JSON, error) {
@@ -24,10 +25,49 @@ func (s *adminSettingsStub) GetByKey(string) (jsonmap.JSON, error) {
 
 func (s *adminSettingsStub) UpdateWithEffects(string, map[string]interface{}) (settingsapp.UpdateResult, error) {
 	s.updateCalls++
+	if s.updateErr != nil {
+		return settingsapp.UpdateResult{}, s.updateErr
+	}
 	return settingsapp.UpdateResult{}, nil
 }
 
 func (s *adminSettingsStub) InvalidateCallbackRoutesCache() {}
+
+func TestAdminHandlerMapsNeedtokenDisplayFieldErrorTo400(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := &adminSettingsStub{
+		updateErr: &settingsapp.SettingFieldError{Field: "needtoken_display"},
+	}
+	handler := NewAdminHandler(stub)
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest(
+		http.MethodPut,
+		"/api/v1/admin/settings",
+		strings.NewReader(`{"key":"`+constants.SettingKeySiteConfig+`","value":{"needtoken_display":{"footer_legal_entity":{"en-US":"a\nb\nc"}}}}`),
+	)
+	context.Request.Header.Set("Content-Type", "application/json")
+	context.Request.Header.Set("Accept-Language", "en-US")
+
+	handler.Update(context)
+
+	if stub.updateCalls != 1 {
+		t.Fatalf("expected UpdateWithEffects to be called once, got %d", stub.updateCalls)
+	}
+	var body struct {
+		StatusCode int    `json:"status_code"`
+		Msg        string `json:"msg"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response %q: %v", recorder.Body.String(), err)
+	}
+	if recorder.Code != http.StatusOK || body.StatusCode != 400 {
+		t.Fatalf("http=%d status_code=%d body=%s", recorder.Code, body.StatusCode, recorder.Body.String())
+	}
+	if !strings.Contains(body.Msg, "display settings") {
+		t.Fatalf("expected localized needtoken_display error message, got %q", body.Msg)
+	}
+}
 
 func TestAdminHandlerRejectsGoogleAuthOnGenericUpdate(t *testing.T) {
 	gin.SetMode(gin.TestMode)

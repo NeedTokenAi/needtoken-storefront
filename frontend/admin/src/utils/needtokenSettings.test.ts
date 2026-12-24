@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   createEmptySiteLegal,
+  mergeNeedtokenDisplayPatch,
   mergeSiteSettingPatch,
+  normalizeNeedtokenFooterDisplay,
   normalizeNeedtokenResources,
   normalizeNeedtokenSupport,
   normalizeRichTextForLegalSave,
@@ -70,6 +72,65 @@ describe('Site legal policy settings', () => {
       privacy: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' },
       user_agreement: { 'zh-CN': '', 'zh-TW': '', 'en-US': '<p>Custom Agreement</p>' },
       refund: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' },
+    })
+  })
+})
+
+describe('NeedToken footer display settings', () => {
+  it('normalizes footer copyright and legal entity to complete tri-locale maps', () => {
+    expect(normalizeNeedtokenFooterDisplay(undefined)).toEqual({
+      footer_copyright: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' },
+      footer_legal_entity: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' },
+    })
+    expect(
+      normalizeNeedtokenFooterDisplay({
+        home_payment_badges_mode: 'all',
+        footer_copyright: { 'en-US': '© {year} NeedToken.AI' },
+        footer_legal_entity: { 'zh-CN': '由 NeedToken 运营', 'zh-TW': 123 },
+      }),
+    ).toEqual({
+      footer_copyright: { 'zh-CN': '', 'zh-TW': '', 'en-US': '© {year} NeedToken.AI' },
+      footer_legal_entity: { 'zh-CN': '由 NeedToken 运营', 'zh-TW': '', 'en-US': '' },
+    })
+  })
+
+  it('merges needtoken_display sub-keys without overwriting OPS-managed home_payment_badges_mode', () => {
+    const latest = {
+      brand: { site_name: 'NeedToken.AI' },
+      needtoken_display: {
+        home_payment_badges_mode: 'all',
+        footer_copyright: { 'zh-CN': '旧版权', 'zh-TW': '', 'en-US': '' },
+      },
+      needtoken_pricing: { default_display_currency: 'USD' },
+    }
+
+    const merged = mergeNeedtokenDisplayPatch(latest, {
+      footer_copyright: { 'zh-CN': '© {year} NeedToken.AI', 'zh-TW': '', 'en-US': '' },
+      footer_legal_entity: { 'zh-CN': '', 'zh-TW': '', 'en-US': 'Operated by NeedToken Ltd' },
+    })
+
+    expect(merged).toEqual({
+      brand: { site_name: 'NeedToken.AI' },
+      needtoken_pricing: { default_display_currency: 'USD' },
+      needtoken_display: {
+        home_payment_badges_mode: 'all',
+        footer_copyright: { 'zh-CN': '© {year} NeedToken.AI', 'zh-TW': '', 'en-US': '' },
+        footer_legal_entity: { 'zh-CN': '', 'zh-TW': '', 'en-US': 'Operated by NeedToken Ltd' },
+      },
+    })
+    // Original object remains unmutated
+    expect(latest.needtoken_display.footer_copyright['zh-CN']).toBe('旧版权')
+
+    // Clearing footer maps preserves home_payment_badges_mode
+    const cleared = mergeNeedtokenDisplayPatch(merged, {
+      footer_copyright: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' },
+      footer_legal_entity: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' },
+    })
+    expect((cleared.needtoken_display as Record<string, unknown>).home_payment_badges_mode).toBe('all')
+    expect((cleared.needtoken_display as Record<string, unknown>).footer_copyright).toEqual({
+      'zh-CN': '',
+      'zh-TW': '',
+      'en-US': '',
     })
   })
 })

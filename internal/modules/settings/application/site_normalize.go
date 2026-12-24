@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dujiao-next/internal/constants"
 	settingsvalue "github.com/dujiao-next/internal/modules/settings/schema/value"
@@ -801,6 +803,10 @@ const (
 	HomePaymentBadgesModeFiatCardsOnly = "fiat_cards_only"
 	HomePaymentBadgesModeAll           = "all"
 	HomePaymentBadgesModeHidden        = "hidden"
+
+	NeedtokenFooterCopyrightMaxRunes   = 200
+	NeedtokenFooterLegalEntityMaxRunes = 300
+	NeedtokenFooterLegalEntityMaxLines = 2
 )
 
 func isValidHomePaymentBadgesMode(mode string) bool {
@@ -812,22 +818,171 @@ func isValidHomePaymentBadgesMode(mode string) bool {
 	}
 }
 
+func isSupportedNeedtokenDisplayLocale(locale string) bool {
+	for _, supported := range settingSupportedLanguages {
+		if locale == supported {
+			return true
+		}
+	}
+	return false
+}
+
+func emptyNeedtokenDisplayLocalized() map[string]interface{} {
+	result := make(map[string]interface{}, len(settingSupportedLanguages))
+	for _, lang := range settingSupportedLanguages {
+		result[lang] = ""
+	}
+	return result
+}
+
+func sanitizeNeedtokenFooterCopyrightText(text string) (string, bool) {
+	var builder strings.Builder
+	builder.Grow(len(text))
+	inFoldedWhitespace := false
+	for _, r := range text {
+		if r == '\r' || r == '\n' || r == '\t' {
+			if !inFoldedWhitespace {
+				builder.WriteByte(' ')
+				inFoldedWhitespace = true
+			}
+			continue
+		}
+		if unicode.IsControl(r) {
+			return "", false
+		}
+		inFoldedWhitespace = false
+		builder.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(builder.String())
+	if utf8.RuneCountInString(cleaned) > NeedtokenFooterCopyrightMaxRunes {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func sanitizeNeedtokenFooterLegalEntityText(text string) (string, bool) {
+	unified := strings.ReplaceAll(text, "\r\n", "\n")
+	unified = strings.ReplaceAll(unified, "\r", "\n")
+	for _, r := range unified {
+		if unicode.IsControl(r) && r != '\n' {
+			return "", false
+		}
+	}
+	rawLines := strings.Split(unified, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, rawLine := range rawLines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) > NeedtokenFooterLegalEntityMaxLines {
+		return "", false
+	}
+	cleaned := strings.Join(lines, "\n")
+	if utf8.RuneCountInString(cleaned) > NeedtokenFooterLegalEntityMaxRunes {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func normalizeNeedtokenDisplayLocalized(raw interface{}, sanitize func(string) (string, bool)) (map[string]interface{}, bool) {
+	result := emptyNeedtokenDisplayLocalized()
+	switch value := raw.(type) {
+	case map[string]interface{}:
+		for lang, rawText := range value {
+			if !isSupportedNeedtokenDisplayLocale(lang) {
+				return nil, false
+			}
+			text, ok := rawText.(string)
+			if !ok {
+				return nil, false
+			}
+			cleaned, valid := sanitize(text)
+			if !valid {
+				return nil, false
+			}
+			result[lang] = cleaned
+		}
+		return result, true
+	case map[string]string:
+		for lang, text := range value {
+			if !isSupportedNeedtokenDisplayLocale(lang) {
+				return nil, false
+			}
+			cleaned, valid := sanitize(text)
+			if !valid {
+				return nil, false
+			}
+			result[lang] = cleaned
+		}
+		return result, true
+	default:
+		return nil, false
+	}
+}
+
+func publicNeedtokenDisplayLocalized(raw interface{}, sanitize func(string) (string, bool)) map[string]interface{} {
+	result := emptyNeedtokenDisplayLocalized()
+	switch value := raw.(type) {
+	case map[string]interface{}:
+		for _, lang := range settingSupportedLanguages {
+			text, ok := value[lang].(string)
+			if !ok {
+				continue
+			}
+			if cleaned, valid := sanitize(text); valid {
+				result[lang] = cleaned
+			}
+		}
+	case map[string]string:
+		for _, lang := range settingSupportedLanguages {
+			if cleaned, valid := sanitize(value[lang]); valid {
+				result[lang] = cleaned
+			}
+		}
+	}
+	return result
+}
+
 func normalizeNeedtokenDisplay(raw interface{}) map[string]interface{} {
 	mode := HomePaymentBadgesModeFiatCardsOnly
+	var footerCopyright interface{} = emptyNeedtokenDisplayLocalized()
+	var footerLegalEntity interface{} = emptyNeedtokenDisplayLocalized()
+
 	if raw != nil {
 		value, ok := raw.(map[string]interface{})
 		if !ok {
 			mode = "invalid"
-		} else if rawMode, exists := value["home_payment_badges_mode"]; exists {
-			if text, ok := rawMode.(string); ok {
-				mode = strings.ToLower(strings.TrimSpace(text))
-			} else {
-				mode = "invalid"
+		} else {
+			if rawMode, exists := value["home_payment_badges_mode"]; exists {
+				if text, ok := rawMode.(string); ok {
+					mode = strings.ToLower(strings.TrimSpace(text))
+				} else {
+					mode = "invalid"
+				}
+			}
+			if rawCopyright, exists := value["footer_copyright"]; exists {
+				if normalized, ok := normalizeNeedtokenDisplayLocalized(rawCopyright, sanitizeNeedtokenFooterCopyrightText); ok {
+					footerCopyright = normalized
+				} else {
+					footerCopyright = "invalid"
+				}
+			}
+			if rawLegalEntity, exists := value["footer_legal_entity"]; exists {
+				if normalized, ok := normalizeNeedtokenDisplayLocalized(rawLegalEntity, sanitizeNeedtokenFooterLegalEntityText); ok {
+					footerLegalEntity = normalized
+				} else {
+					footerLegalEntity = "invalid"
+				}
 			}
 		}
 	}
 	return map[string]interface{}{
 		"home_payment_badges_mode": mode,
+		"footer_copyright":         footerCopyright,
+		"footer_legal_entity":      footerLegalEntity,
 	}
 }
 
@@ -844,16 +999,36 @@ func validateNeedtokenDisplay(value jsonmap.JSON) error {
 	if !isValidHomePaymentBadgesMode(mode) {
 		return &SettingFieldError{Field: "needtoken_display"}
 	}
+	if rawCopyright, exists := display["footer_copyright"]; exists {
+		if _, ok := normalizeNeedtokenDisplayLocalized(rawCopyright, sanitizeNeedtokenFooterCopyrightText); !ok {
+			return &SettingFieldError{Field: "needtoken_display"}
+		}
+	}
+	if rawLegalEntity, exists := display["footer_legal_entity"]; exists {
+		if _, ok := normalizeNeedtokenDisplayLocalized(rawLegalEntity, sanitizeNeedtokenFooterLegalEntityText); !ok {
+			return &SettingFieldError{Field: "needtoken_display"}
+		}
+	}
 	return nil
 }
 
 func publicNeedtokenDisplay(raw interface{}) map[string]interface{} {
-	normalized := normalizeNeedtokenDisplay(raw)
-	mode, _ := normalized["home_payment_badges_mode"].(string)
-	if !isValidHomePaymentBadgesMode(mode) {
-		mode = HomePaymentBadgesModeFiatCardsOnly
+	mode := HomePaymentBadgesModeFiatCardsOnly
+	var rawCopyright interface{}
+	var rawLegalEntity interface{}
+	if value, ok := raw.(map[string]interface{}); ok {
+		if text, ok := value["home_payment_badges_mode"].(string); ok {
+			candidate := strings.ToLower(strings.TrimSpace(text))
+			if isValidHomePaymentBadgesMode(candidate) {
+				mode = candidate
+			}
+		}
+		rawCopyright = value["footer_copyright"]
+		rawLegalEntity = value["footer_legal_entity"]
 	}
 	return map[string]interface{}{
 		"home_payment_badges_mode": mode,
+		"footer_copyright":         publicNeedtokenDisplayLocalized(rawCopyright, sanitizeNeedtokenFooterCopyrightText),
+		"footer_legal_entity":      publicNeedtokenDisplayLocalized(rawLegalEntity, sanitizeNeedtokenFooterLegalEntityText),
 	}
 }

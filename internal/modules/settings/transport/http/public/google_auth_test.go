@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,7 +116,19 @@ func TestPublicConfigNeedtokenDisplayResellerIsolation(t *testing.T) {
 				"needtoken_support":   map[string]interface{}{"enabled": true},
 				"needtoken_resources": map[string]interface{}{"apple_ids": []interface{}{}},
 				"needtoken_pricing":   map[string]interface{}{"default_display_currency": "CNY"},
-				"needtoken_display":   map[string]interface{}{"home_payment_badges_mode": "all"},
+				"needtoken_display": map[string]interface{}{
+					"home_payment_badges_mode": "all",
+					"footer_copyright": map[string]interface{}{
+						"zh-CN": "© {year} NeedToken.AI 版权所有",
+						"zh-TW": "",
+						"en-US": "© {year} NeedToken.AI. All rights reserved.",
+					},
+					"footer_legal_entity": map[string]interface{}{
+						"zh-CN": "由 NeedToken Technology Limited 运营",
+						"zh-TW": "",
+						"en-US": "Operated by NeedToken Technology Limited (Reg. No. 12345678)",
+					},
+				},
 			},
 		},
 		stubPublicPayments{},
@@ -152,10 +165,24 @@ func TestPublicConfigNeedtokenDisplayResellerIsolation(t *testing.T) {
 	if !ok || display["home_payment_badges_mode"] != "all" {
 		t.Fatalf("main tenant missing needtoken_display: %#v", mainData["needtoken_display"])
 	}
+	footerCopyright, ok := display["footer_copyright"].(map[string]interface{})
+	if !ok || footerCopyright["en-US"] != "© {year} NeedToken.AI. All rights reserved." {
+		t.Fatalf("main tenant missing footer_copyright: %#v", display["footer_copyright"])
+	}
+	footerEntity, ok := display["footer_legal_entity"].(map[string]interface{})
+	if !ok || footerEntity["en-US"] != "Operated by NeedToken Technology Limited (Reg. No. 12345678)" {
+		t.Fatalf("main tenant missing footer_legal_entity: %#v", display["footer_legal_entity"])
+	}
 
 	resellerID := uint(42)
 	resellerData := fetch(reseller.TenantContext{Host: "partner.needtoken.ai", ResellerID: &resellerID})
 	if _, exists := resellerData["needtoken_display"]; exists {
 		t.Fatalf("reseller tenant leaked needtoken_display: %#v", resellerData["needtoken_display"])
+	}
+	rawResellerJSON, _ := json.Marshal(resellerData)
+	if strings.Contains(string(rawResellerJSON), "NeedToken Technology Limited") ||
+		strings.Contains(string(rawResellerJSON), "footer_copyright") ||
+		strings.Contains(string(rawResellerJSON), "footer_legal_entity") {
+		t.Fatalf("reseller payload leaked main footer settings: %s", string(rawResellerJSON))
 	}
 }

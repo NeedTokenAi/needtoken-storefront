@@ -146,6 +146,7 @@ const runtimeContext = computed(() =>
     fallbackOrigin: typeof window !== 'undefined' ? window.location.origin : '',
     defaultBrandName: appStore.isResellerTenant ? '' : NEEDTOKEN_BRAND_NAME,
     consoleUrl: appStore.isResellerTenant ? '' : CONSOLE_URL,
+    locale: appStore.locale,
   }),
 )
 

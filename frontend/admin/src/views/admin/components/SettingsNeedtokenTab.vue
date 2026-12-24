@@ -9,13 +9,23 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import MediaPicker from '@/components/admin/MediaPicker.vue'
 import { notifyError, notifySuccess } from '@/utils/notify'
-import { mergeSiteSettingPatch, needtokenLanguages, normalizeNeedtokenResources, normalizeNeedtokenSupport, type NeedtokenLanguage, type NeedtokenPublicResource } from '@/utils/needtokenSettings'
+import {
+  mergeNeedtokenDisplayPatch,
+  mergeSiteSettingPatch,
+  needtokenLanguages,
+  normalizeNeedtokenFooterDisplay,
+  normalizeNeedtokenResources,
+  normalizeNeedtokenSupport,
+  type NeedtokenLanguage,
+  type NeedtokenPublicResource,
+} from '@/utils/needtokenSettings'
 
 const { t } = useI18n()
 const busy = ref(false)
 const loaded = ref(false)
 const language = ref<NeedtokenLanguage>('zh-CN')
 const support = reactive(normalizeNeedtokenSupport(undefined))
+const footerDisplay = reactive(normalizeNeedtokenFooterDisplay(undefined))
 const resources = ref<NeedtokenPublicResource[]>([])
 
 async function load() {
@@ -24,6 +34,7 @@ async function load() {
     const response = await adminAPI.getSettings({ key: 'site_config' })
     const value = response.data.data as Record<string, unknown>
     Object.assign(support, normalizeNeedtokenSupport(value?.needtoken_support))
+    Object.assign(footerDisplay, normalizeNeedtokenFooterDisplay(value?.needtoken_display))
     resources.value = normalizeNeedtokenResources(value?.needtoken_resources)
     loaded.value = true
   } catch (error) {
@@ -53,10 +64,18 @@ async function save() {
       const content = (item: NeedtokenPublicResource) => JSON.stringify({ ...item, updated_at: '' })
       return { ...entry, updated_at: !old || content(old) !== content(entry) ? timestamp : old.updated_at }
     })
-    const payload = mergeSiteSettingPatch(latest.data.data, { needtoken_support: { ...support }, needtoken_resources: { apple_ids: entries } })
+    const withDisplay = mergeNeedtokenDisplayPatch(latest.data.data, {
+      footer_copyright: { ...footerDisplay.footer_copyright },
+      footer_legal_entity: { ...footerDisplay.footer_legal_entity },
+    })
+    const payload = mergeSiteSettingPatch(withDisplay, {
+      needtoken_support: { ...support },
+      needtoken_resources: { apple_ids: entries },
+    })
     const response = await adminAPI.updateSettings({ key: 'site_config', value: payload })
     const saved = response.data.data as Record<string, unknown>
     Object.assign(support, normalizeNeedtokenSupport(saved.needtoken_support))
+    Object.assign(footerDisplay, normalizeNeedtokenFooterDisplay(saved.needtoken_display))
     resources.value = normalizeNeedtokenResources(saved.needtoken_resources)
     notifySuccess(t('needtokenSettings.saved'))
   } catch (error) {
@@ -106,6 +125,40 @@ defineExpose({ save })
             <Input v-model="support.qq_qr" :aria-label="t('needtokenSettings.qqQR')" maxlength="2000" :placeholder="t('needtokenSettings.imageURL')" />
           </div>
         </div>
+      </fieldset>
+    </div>
+    <div class="rounded-xl border border-border bg-card">
+      <div class="border-b border-border bg-muted/40 px-6 py-4">
+        <h2 class="text-lg font-semibold">{{ t('needtokenSettings.footerLegalTitle') }}</h2>
+        <p class="mt-1 max-w-3xl text-xs leading-relaxed text-muted-foreground">{{ t('needtokenSettings.footerLegalHint') }}</p>
+      </div>
+      <fieldset :disabled="busy || !loaded" class="space-y-5 p-6">
+        <div class="flex flex-wrap gap-2" :aria-label="t('needtokenSettings.language')">
+          <Button v-for="lang in needtokenLanguages" :key="`footer-${lang}`" type="button" size="sm" :variant="language === lang ? 'default' : 'outline'" :aria-pressed="language === lang" @click="language = lang">{{ t(`admin.common.lang.${lang === 'zh-CN' ? 'zhCN' : lang === 'zh-TW' ? 'zhTW' : 'enUS'}`) }}</Button>
+        </div>
+        <div class="space-y-2">
+          <Label for="needtoken-footer-copyright">{{ t('needtokenSettings.footerCopyright', { language }) }}</Label>
+          <Input
+            id="needtoken-footer-copyright"
+            v-model="footerDisplay.footer_copyright[language]"
+            maxlength="200"
+            autocomplete="off"
+            :placeholder="t('needtokenSettings.footerCopyrightPlaceholder')"
+          />
+          <p class="text-xs text-muted-foreground">{{ t('needtokenSettings.footerCopyrightHint') }}</p>
+        </div>
+        <div class="space-y-2">
+          <Label for="needtoken-footer-legal-entity">{{ t('needtokenSettings.footerLegalEntity', { language }) }}</Label>
+          <Textarea
+            id="needtoken-footer-legal-entity"
+            v-model="footerDisplay.footer_legal_entity[language]"
+            maxlength="300"
+            rows="2"
+            :placeholder="t('needtokenSettings.footerLegalEntityPlaceholder')"
+          />
+          <p class="text-xs text-muted-foreground">{{ t('needtokenSettings.footerLegalEntityHint') }}</p>
+        </div>
+        <p class="text-xs text-muted-foreground">{{ t('needtokenSettings.footerFallbackNote') }}</p>
       </fieldset>
     </div>
     <div class="rounded-xl border border-border bg-card">

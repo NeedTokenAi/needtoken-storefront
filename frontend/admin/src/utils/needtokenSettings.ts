@@ -21,6 +21,10 @@ export interface NeedtokenPublicResource {
   enabled: boolean
   updated_at: string
 }
+export interface NeedtokenFooterDisplaySettings {
+  footer_copyright: NeedtokenLocalized
+  footer_legal_entity: NeedtokenLocalized
+}
 const record = (raw: unknown): Record<string, unknown> => raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
 const text = (raw: unknown) => typeof raw === 'string' ? raw : ''
 const localized = (raw: unknown): NeedtokenLocalized => {
@@ -86,6 +90,29 @@ export function normalizeNeedtokenResources(raw: unknown): NeedtokenPublicResour
       updated_at: text(item.updated_at),
     }
   })
+}
+export function normalizeNeedtokenFooterDisplay(raw: unknown): NeedtokenFooterDisplaySettings {
+  const value = record(raw)
+  return {
+    footer_copyright: localized(value.footer_copyright),
+    footer_legal_entity: localized(value.footer_legal_entity),
+  }
+}
+// Merge sub-keys inside site_config.needtoken_display so saving footer fields
+// never clobbers OPS-managed keys such as home_payment_badges_mode.
+export function mergeNeedtokenDisplayPatch(
+  latestSiteConfig: unknown,
+  displayPatch: Record<string, unknown>,
+): Record<string, unknown> {
+  const latest = record(latestSiteConfig)
+  const latestDisplay = record(latest.needtoken_display)
+  return {
+    ...latest,
+    needtoken_display: {
+      ...latestDisplay,
+      ...displayPatch,
+    },
+  }
 }
 // The generic settings API replaces the complete value. Preserve every field
 // fetched immediately before saving, including extensions from other modules.
