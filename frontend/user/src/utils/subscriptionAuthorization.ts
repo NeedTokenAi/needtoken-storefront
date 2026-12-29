@@ -10,8 +10,11 @@ export interface SubscriptionSession {
 export const MAX_CREDENTIAL_BYTES = 64 * 1024
 export const MAX_GOOGLE_COOKIE_JSON_BYTES = 256 * 1024
 export const GOOGLE_SESSION_POLL_INTERVAL_MS = 2500
+export const GOOGLE_EXTENSION_PAGE_SOURCE = 'gp-platform-page'
+export const GOOGLE_EXTENSION_EXT_SOURCE = 'gp-platform-ext'
 export const GOOGLE_EXTENSION_PING_TYPE = 'GP_EXT_PING'
 export const GOOGLE_EXTENSION_READY_TYPE = 'GP_EXT_READY'
+export const GOOGLE_EXTENSION_PING_TIMEOUT_MS = 1500
 
 const GEMINI_PLAN_TIERS = new Set(['plus', 'pro', 'ultra', 'ultra-5x', 'ultra-20x'])
 
@@ -425,46 +428,267 @@ export function syncGoogleSessionUrlParams(
 }
 
 export interface ExtensionMessageWindowLike {
+  location?: { origin?: string }
   addEventListener: (type: 'message', listener: (event: MessageEvent) => void) => void
   removeEventListener: (type: 'message', listener: (event: MessageEvent) => void) => void
   postMessage: (message: unknown, targetOrigin: string) => void
 }
 
-export function isGoogleExtensionReadyMessage(
-  event: { source?: unknown; data?: unknown },
-  expectedWindow?: unknown,
-): boolean {
-  if (expectedWindow !== undefined && event.source !== undefined && event.source !== expectedWindow) {
-    return false
+export interface GoogleExtensionInfo {
+  installed: true
+  name?: string
+  version?: string
+  autoMatch?: boolean
+}
+
+export interface GoogleExtensionMessageMatchOptions {
+  expectedOrigin?: string | null
+  pendingRequestIds?: ReadonlySet<string> | ReadonlyMap<string, unknown> | string | null
+}
+
+export interface GoogleExtensionDetectorOptions {
+  timeoutMs?: number
+}
+
+let googleExtensionRequestSeq = 0
+
+function normalizeMessageOrigin(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === 'null') return null
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.origin && parsed.origin !== 'null' ? parsed.origin : null
+  } catch {
+    return null
   }
-  return isPlainRecord(event.data) && event.data.type === GOOGLE_EXTENSION_READY_TYPE
+}
+
+function readWindowLocationOrigin(win: unknown): unknown {
+  if (!win || typeof win !== 'object') return undefined
+  try {
+    const loc = (win as ExtensionMessageWindowLike).location
+    return loc && typeof loc === 'object' ? loc.origin : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function resolveExtensionPostMessageTargetOrigin(
+  win?: { location?: { origin?: string } },
+): string {
+  return normalizeMessageOrigin(win?.location?.origin) ?? '*'
+}
+
+export function createGoogleExtensionRequestId(): string {
+  googleExtensionRequestSeq += 1
+  const randomPart = typeof globalThis.crypto?.randomUUID === 'function'
+    ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+    : Math.random().toString(36).slice(2, 10)
+  return `req_${Date.now()}_${googleExtensionRequestSeq}_${randomPart}`
+}
+
+function matchesPendingRequestId(
+  requestId: unknown,
+  pendingRequestIds?: ReadonlySet<string> | ReadonlyMap<string, unknown> | string | null,
+): boolean {
+  if (typeof requestId !== 'string' || !requestId) return false
+  if (typeof pendingRequestIds === 'string') return requestId === pendingRequestIds
+  if (pendingRequestIds && typeof pendingRequestIds.has === 'function') {
+    return pendingRequestIds.has(requestId)
+  }
+  return false
+}
+
+function extractGoogleExtensionInfo(data: Record<string, unknown>): GoogleExtensionInfo {
+  const payload = isPlainRecord(data.payload) ? data.payload : null
+  const rawName = typeof payload?.name === 'string' ? payload.name : typeof data.name === 'string' ? data.name : ''
+  const rawVersion = typeof payload?.version === 'string' ? payload.version : typeof data.version === 'string' ? data.version : ''
+  const rawAutoMatch = typeof payload?.autoMatch === 'boolean'
+    ? payload.autoMatch
+    : typeof data.autoMatch === 'boolean'
+      ? data.autoMatch
+      : undefined
+  const info: GoogleExtensionInfo = { installed: true }
+  const name = rawName.trim()
+  const version = rawVersion.trim()
+  if (name) info.name = name
+  if (version) info.version = version
+  if (rawAutoMatch !== undefined) info.autoMatch = rawAutoMatch
+  return info
+}
+
+export function parseGoogleExtensionReadyMessage(
+  event: { source?: unknown; origin?: unknown; data?: unknown },
+  expectedWindow?: unknown,
+  options?: GoogleExtensionMessageMatchOptions,
+): GoogleExtensionInfo | null {
+  if (expectedWindow !== undefined && event.source !== undefined && event.source !== expectedWindow) {
+    return null
+  }
+  let expectedOrigin: string | null = null
+  if (options?.expectedOrigin !== undefined) {
+    if (options.expectedOrigin !== null) {
+      expectedOrigin = normalizeMessageOrigin(options.expectedOrigin)
+      if (!expectedOrigin) return null
+    }
+  } else {
+    expectedOrigin = normalizeMessageOrigin(readWindowLocationOrigin(expectedWindow))
+  }
+  if (expectedOrigin !== null) {
+    if (normalizeMessageOrigin(event.origin) !== expectedOrigin) {
+      return null
+    }
+  } else if (event.origin !== undefined && normalizeMessageOrigin(event.origin) !== null) {
+    return null
+  }
+  if (!isPlainRecord(event.data)) return null
+  const data = event.data
+  const source = data.source
+  const payload = data.payload
+
+  if (source === GOOGLE_EXTENSION_EXT_SOURCE) {
+    if (data.type === GOOGLE_EXTENSION_READY_TYPE) {
+      if (payload === false || (isPlainRecord(payload) && payload.installed === false)) {
+        return null
+      }
+      return extractGoogleExtensionInfo(data)
+    }
+    if (
+      matchesPendingRequestId(data.requestId, options?.pendingRequestIds) &&
+      isPlainRecord(payload) &&
+      payload.installed !== false
+    ) {
+      return extractGoogleExtensionInfo(data)
+    }
+    return null
+  }
+
+  const hasNoSource = source === undefined || source === null || source === ''
+  if (hasNoSource && data.type === GOOGLE_EXTENSION_READY_TYPE) {
+    if (payload === false || (isPlainRecord(payload) && payload.installed === false)) {
+      return null
+    }
+    return extractGoogleExtensionInfo(data)
+  }
+
+  return null
+}
+
+export function isGoogleExtensionReadyMessage(
+  event: { source?: unknown; origin?: unknown; data?: unknown },
+  expectedWindow?: unknown,
+  options?: GoogleExtensionMessageMatchOptions,
+): boolean {
+  return parseGoogleExtensionReadyMessage(event, expectedWindow, options) !== null
 }
 
 export function createGoogleExtensionDetector(
-  onReady: () => void,
+  onReady: (info: GoogleExtensionInfo) => void,
   win: ExtensionMessageWindowLike | undefined = typeof window !== 'undefined' ? window : undefined,
-): { ping: () => void; stop: () => void } {
+  options: GoogleExtensionDetectorOptions = {},
+): { ping: () => string | null; stop: () => void } {
   if (!win) {
-    return { ping: () => {}, stop: () => {} }
+    return { ping: () => null, stop: () => {} }
   }
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : GOOGLE_EXTENSION_PING_TIMEOUT_MS
   let stopped = false
-  const listener = (event: MessageEvent) => {
-    if (stopped) return
-    if (isGoogleExtensionReadyMessage(event, win)) {
-      onReady()
+  const pendingRequests = new Map<string, ReturnType<typeof setTimeout>>()
+
+  const clearPendingRequest = (requestId: unknown) => {
+    if (typeof requestId !== 'string') return
+    const timer = pendingRequests.get(requestId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      pendingRequests.delete(requestId)
     }
   }
-  win.addEventListener('message', listener)
-  const ping = () => {
+
+  const clearAllPendingRequests = () => {
+    for (const timer of pendingRequests.values()) {
+      clearTimeout(timer)
+    }
+    pendingRequests.clear()
+  }
+
+  const listener = (event: MessageEvent) => {
     if (stopped) return
-    win.postMessage({ type: GOOGLE_EXTENSION_PING_TYPE }, '*')
+    const info = parseGoogleExtensionReadyMessage(event, win, { pendingRequestIds: pendingRequests })
+    if (!info) return
+    if (isPlainRecord(event.data)) {
+      clearPendingRequest(event.data.requestId)
+    }
+    onReady(info)
+  }
+  win.addEventListener('message', listener)
+  const ping = (): string | null => {
+    if (stopped) return null
+    const requestId = createGoogleExtensionRequestId()
+    const timer = setTimeout(() => {
+      pendingRequests.delete(requestId)
+    }, timeoutMs)
+    pendingRequests.set(requestId, timer)
+    try {
+      win.postMessage(
+        {
+          source: GOOGLE_EXTENSION_PAGE_SOURCE,
+          type: GOOGLE_EXTENSION_PING_TYPE,
+          requestId,
+          payload: {},
+        },
+        resolveExtensionPostMessageTargetOrigin(win),
+      )
+      return requestId
+    } catch {
+      clearPendingRequest(requestId)
+      return null
+    }
   }
   const stop = () => {
     if (stopped) return
     stopped = true
+    clearAllPendingRequests()
     win.removeEventListener('message', listener)
   }
   return { ping, stop }
+}
+
+export function probeGoogleExtension(
+  win: ExtensionMessageWindowLike | undefined = typeof window !== 'undefined' ? window : undefined,
+  timeoutMs = GOOGLE_EXTENSION_PING_TIMEOUT_MS,
+): Promise<boolean> {
+  if (!win) return Promise.resolve(false)
+  const effectiveTimeout =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : GOOGLE_EXTENSION_PING_TIMEOUT_MS
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (detected: boolean) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      detector.stop()
+      resolve(detected)
+    }
+    const detector = createGoogleExtensionDetector(
+      () => finish(true),
+      win,
+      { timeoutMs: effectiveTimeout },
+    )
+    timer = setTimeout(() => finish(false), effectiveTimeout)
+    const requestId = detector.ping()
+    if (!requestId) {
+      finish(false)
+    }
+  })
 }
 
 export function resolveGoogleExtensionPanelMode(
