@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
+  GOOGLE_EXTENSION_EXT_SOURCE,
+  GOOGLE_EXTENSION_PAGE_SOURCE,
   GOOGLE_EXTENSION_PING_TYPE,
   GOOGLE_EXTENSION_READY_TYPE,
   MAX_CREDENTIAL_BYTES,
@@ -15,9 +17,13 @@ import {
   formatRemainingCountdown,
   isAllowedGeminiPlan,
   isGeminiAuthorizationPlatform,
+  isGoogleExtensionReadyMessage,
   isGrokAuthorizationPlatform,
+  parseGoogleExtensionReadyMessage,
+  probeGoogleExtension,
   requestGoogleSessionSlot,
   requiresOnlinePayment,
+  resolveExtensionPostMessageTargetOrigin,
   resolveFulfillmentActionMessageKey,
   resolveFulfillmentStageNotice,
   resolveGoogleExtensionPanelMode,
@@ -30,6 +36,7 @@ import {
   validateGoogleCookieJson,
   validatePlatformCredential,
   validateSubscriptionSession,
+  type GoogleExtensionInfo,
 } from '../src/utils/subscriptionAuthorization.ts'
 
 test('subscription session rejects expired, redirected or malformed credential endpoints', () => {
@@ -404,41 +411,202 @@ test('Gemini session slot client calls white-label Glue endpoints and syncs/clea
   })
 })
 
-test('Gemini extension postMessage GP_EXT_PING/GP_EXT_READY detection and unconfigured download URL fallback', () => {
-  const listeners = new Set<(event: MessageEvent) => void>()
-  const posted: Array<{ message: unknown; targetOrigin: string }> = []
-  const fakeWin = {
-    addEventListener(_type: 'message', listener: (event: MessageEvent) => void) {
-      listeners.add(listener)
-    },
-    removeEventListener(_type: 'message', listener: (event: MessageEvent) => void) {
-      listeners.delete(listener)
-    },
-    postMessage(message: unknown, targetOrigin: string) {
-      posted.push({ message, targetOrigin })
-    },
+test('Gemini extension postMessage GP_EXT_PING/GP_EXT_READY protocol, origin validation, timeout cleanup, and URL fallback', async () => {
+  const origin = 'https://shop.example.test'
+  const createMockWindow = (winOrigin?: string) => {
+    const listeners = new Set<(event: MessageEvent) => void>()
+    const posted: Array<{ message: unknown; targetOrigin: string }> = []
+    const fakeWin = {
+      ...(winOrigin !== undefined ? { location: { origin: winOrigin } } : {}),
+      addEventListener(_type: 'message', listener: (event: MessageEvent) => void) {
+        listeners.add(listener)
+      },
+      removeEventListener(_type: 'message', listener: (event: MessageEvent) => void) {
+        listeners.delete(listener)
+      },
+      postMessage(message: unknown, targetOrigin: string) {
+        posted.push({ message, targetOrigin })
+      },
+    }
+    const dispatch = (event: Record<string, unknown>) => {
+      for (const l of Array.from(listeners)) {
+        l(event as unknown as MessageEvent)
+      }
+    }
+    return { fakeWin, listeners, posted, dispatch }
   }
 
-  let readyCount = 0
-  const detector = createGoogleExtensionDetector(() => { readyCount++ }, fakeWin)
-  detector.ping()
-  assert.deepEqual(posted, [{ message: { type: GOOGLE_EXTENSION_PING_TYPE }, targetOrigin: '*' }])
+  // Target origin resolution uses valid location.origin and falls back to '*' only for opaque/missing origin
+  assert.equal(resolveExtensionPostMessageTargetOrigin({ location: { origin } }), origin)
+  assert.equal(resolveExtensionPostMessageTargetOrigin({ location: { origin: 'https://shop.example.test:443' } }), origin)
+  assert.equal(resolveExtensionPostMessageTargetOrigin({ location: { origin: 'null' } }), '*')
+  assert.equal(resolveExtensionPostMessageTargetOrigin({ location: { origin: '' } }), '*')
+  assert.equal(resolveExtensionPostMessageTargetOrigin(undefined), '*')
 
-  // Ignore cross-frame spoofed source or unrelated message types
-  for (const l of listeners) {
-    l({ source: {}, data: { type: GOOGLE_EXTENSION_READY_TYPE } } as unknown as MessageEvent)
-    l({ source: fakeWin, data: { type: 'OTHER_EVENT' } } as unknown as MessageEvent)
-  }
-  assert.equal(readyCount, 0)
+  // 1) GP_EXT_PING sends canonical payload with source, unique requestId, empty payload, and location.origin
+  const env = createMockWindow(origin)
+  const receivedInfos: GoogleExtensionInfo[] = []
+  const detector = createGoogleExtensionDetector((info) => { receivedInfos.push(info) }, env.fakeWin)
+  const req1 = detector.ping()
+  const req2 = detector.ping()
+  assert.ok(typeof req1 === 'string' && req1.length > 0)
+  assert.ok(typeof req2 === 'string' && req2.length > 0)
+  assert.notEqual(req1, req2)
+  assert.deepEqual(env.posted, [
+    {
+      message: {
+        source: GOOGLE_EXTENSION_PAGE_SOURCE,
+        type: GOOGLE_EXTENSION_PING_TYPE,
+        requestId: req1,
+        payload: {},
+      },
+      targetOrigin: origin,
+    },
+    {
+      message: {
+        source: GOOGLE_EXTENSION_PAGE_SOURCE,
+        type: GOOGLE_EXTENSION_PING_TYPE,
+        requestId: req2,
+        payload: {},
+      },
+      targetOrigin: origin,
+    },
+  ])
 
-  // Accept same-window GP_EXT_READY receipt
-  for (const l of listeners) {
-    l({ source: fakeWin, data: { type: GOOGLE_EXTENSION_READY_TYPE } } as unknown as MessageEvent)
+  // 2) Spoofed source, forged/missing/opaque origin, loopback echo, mismatched requestId, or installed:false are ignored
+  for (const ignored of [
+    { source: {}, origin, data: { source: GOOGLE_EXTENSION_EXT_SOURCE, type: GOOGLE_EXTENSION_READY_TYPE } },
+    { source: env.fakeWin, origin: 'https://evil.example', data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: req1, payload: { installed: true } } },
+    { source: env.fakeWin, origin: 'http://shop.example.test', data: { source: GOOGLE_EXTENSION_EXT_SOURCE, type: GOOGLE_EXTENSION_READY_TYPE } },
+    { source: env.fakeWin, origin: 'null', data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: req1, payload: { installed: true } } },
+    { source: env.fakeWin, data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: req1, payload: { installed: true } } },
+    { source: env.fakeWin, origin, data: { source: GOOGLE_EXTENSION_PAGE_SOURCE, type: GOOGLE_EXTENSION_PING_TYPE, requestId: req1, payload: {} } },
+    { source: env.fakeWin, origin, data: { source: GOOGLE_EXTENSION_PAGE_SOURCE, type: GOOGLE_EXTENSION_READY_TYPE } },
+    { source: env.fakeWin, origin, data: { source: 'other-ext', type: GOOGLE_EXTENSION_READY_TYPE } },
+    { source: env.fakeWin, origin, data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: 'req_mismatched', payload: { installed: true } } },
+    { source: env.fakeWin, origin, data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: req1, payload: { installed: false } } },
+    { source: env.fakeWin, origin, data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: req1 } },
+    { source: env.fakeWin, origin, data: { source: GOOGLE_EXTENSION_EXT_SOURCE, type: GOOGLE_EXTENSION_READY_TYPE, payload: { installed: false } } },
+    { source: env.fakeWin, origin, data: { type: 'OTHER_EVENT' } },
+  ]) {
+    env.dispatch(ignored)
   }
-  assert.equal(readyCount, 1)
+  assert.equal(receivedInfos.length, 0)
+
+  // 3a) Matching requestId response (KC-GPAY-HH v1.4.4 without type field) succeeds and parses metadata
+  env.dispatch({
+    source: env.fakeWin,
+    origin,
+    data: {
+      source: GOOGLE_EXTENSION_EXT_SOURCE,
+      requestId: req1,
+      payload: { installed: true, name: 'KC-GPAY-HH', version: '1.4.4', autoMatch: true },
+    },
+  })
+  assert.deepEqual(receivedInfos, [
+    { installed: true, name: 'KC-GPAY-HH', version: '1.4.4', autoMatch: true },
+  ])
+
+  // Replaying an already-consumed requestId is ignored
+  env.dispatch({
+    source: env.fakeWin,
+    origin,
+    data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: req1, payload: { installed: true } },
+  })
+  assert.equal(receivedInfos.length, 1)
+
+  // Matching requestId response where payload omits installed (installed !== false) also succeeds
+  env.dispatch({
+    source: env.fakeWin,
+    origin,
+    data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: req2, payload: { name: 'KC-GPAY-HH', version: '1.4.4' } },
+  })
+  assert.deepEqual(receivedInfos[1], { installed: true, name: 'KC-GPAY-HH', version: '1.4.4' })
+
+  // 3b) New GP_EXT_READY broadcast with source='gp-platform-ext' succeeds
+  env.dispatch({
+    source: env.fakeWin,
+    origin,
+    data: {
+      source: GOOGLE_EXTENSION_EXT_SOURCE,
+      type: GOOGLE_EXTENSION_READY_TYPE,
+      payload: { installed: true, name: 'KC-GPAY-HH', version: '1.4.4', autoMatch: false },
+    },
+  })
+  assert.deepEqual(receivedInfos[2], { installed: true, name: 'KC-GPAY-HH', version: '1.4.4', autoMatch: false })
+
+  // 3c) Legacy GP_EXT_READY broadcast without source remains 100% compatible
+  env.dispatch({
+    source: env.fakeWin,
+    origin,
+    data: { type: GOOGLE_EXTENSION_READY_TYPE },
+  })
+  assert.deepEqual(receivedInfos[3], { installed: true })
 
   detector.stop()
-  assert.equal(listeners.size, 0)
+  assert.equal(env.listeners.size, 0)
+  assert.equal(detector.ping(), null)
+
+  // Direct parser/predicate checks
+  assert.equal(
+    isGoogleExtensionReadyMessage(
+      { source: env.fakeWin, origin, data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: 'req_direct', payload: { installed: true } } },
+      env.fakeWin,
+      { pendingRequestIds: 'req_direct' },
+    ),
+    true,
+  )
+  assert.equal(
+    parseGoogleExtensionReadyMessage(
+      { source: env.fakeWin, origin: 'https://evil.example', data: { type: GOOGLE_EXTENSION_READY_TYPE } },
+      env.fakeWin,
+    ),
+    null,
+  )
+
+  // 4) Pending requestId expires after timeoutMs and late reply is ignored
+  const expireEnv = createMockWindow(origin)
+  let expiredReadyCount = 0
+  const expiringDetector = createGoogleExtensionDetector(() => { expiredReadyCount++ }, expireEnv.fakeWin, { timeoutMs: 25 })
+  const expiringReq = expiringDetector.ping()
+  assert.ok(expiringReq)
+  await new Promise((r) => setTimeout(r, 50))
+  expireEnv.dispatch({
+    source: expireEnv.fakeWin,
+    origin,
+    data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: expiringReq, payload: { installed: true } },
+  })
+  assert.equal(expiredReadyCount, 0)
+  expiringDetector.stop()
+  assert.equal(expireEnv.listeners.size, 0)
+
+  // 5) probeGoogleExtension resolves true on matching requestId reply and cleans up listener immediately
+  const probeHitEnv = createMockWindow(origin)
+  const hitPromise = probeGoogleExtension(probeHitEnv.fakeWin, 200)
+  assert.equal(probeHitEnv.listeners.size, 1)
+  const hitPosted = probeHitEnv.posted[0]?.message as { requestId: string }
+  probeHitEnv.dispatch({
+    source: probeHitEnv.fakeWin,
+    origin,
+    data: { source: GOOGLE_EXTENSION_EXT_SOURCE, requestId: hitPosted.requestId, payload: { installed: true, version: '1.4.4' } },
+  })
+  assert.equal(await hitPromise, true)
+  assert.equal(probeHitEnv.listeners.size, 0)
+
+  // 6) probeGoogleExtension resolves false on timeout and cleans up listener with zero leak
+  const probeTimeoutEnv = createMockWindow(origin)
+  const timeoutPromise = probeGoogleExtension(probeTimeoutEnv.fakeWin, 30)
+  assert.equal(probeTimeoutEnv.listeners.size, 1)
+  assert.equal(await timeoutPromise, false)
+  assert.equal(probeTimeoutEnv.listeners.size, 0)
+
+  // 7) probeGoogleExtension resolves false cleanly when window is absent or opaque origin falls back to '*'
+  assert.equal(await probeGoogleExtension(undefined, 30), false)
+  const opaqueEnv = createMockWindow('null')
+  const opaquePromise = probeGoogleExtension(opaqueEnv.fakeWin, 30)
+  assert.equal(opaqueEnv.posted[0]?.targetOrigin, '*')
+  assert.equal(await opaquePromise, false)
+  assert.equal(opaqueEnv.listeners.size, 0)
 
   // Mode transitions & graceful degradation when extension_download_url is empty or unsafe
   assert.deepEqual(resolveGoogleExtensionPanelMode('https://downloads.example.test/ext.zip', false), {
