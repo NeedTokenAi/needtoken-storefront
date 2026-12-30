@@ -57,15 +57,18 @@ type FulfillmentProgress struct {
 }
 
 type Context struct {
-	OrderID             uint                 `json:"order_id"`
-	OrderNo             string               `json:"order_no"`
-	SnapshotHash        string               `json:"snapshot_hash"`
-	Platform            string               `json:"authorization_platform"`
-	AuthorizationMode   string               `json:"authorization_mode,omitempty"`
-	Route               string               `json:"route"`
-	Plan                string               `json:"plan"`
-	Period              string               `json:"period"`
-	FulfillmentProgress *FulfillmentProgress `json:"fulfillment_progress,omitempty"`
+	OrderID              uint                 `json:"order_id"`
+	OrderNo              string               `json:"order_no"`
+	SnapshotHash         string               `json:"snapshot_hash"`
+	Platform             string               `json:"authorization_platform"`
+	AuthorizationMode    string               `json:"authorization_mode,omitempty"`
+	Route                string               `json:"route"`
+	Plan                 string               `json:"plan"`
+	Period               string               `json:"period"`
+	CloudLoginAvailable  *bool                `json:"cloud_login_available,omitempty"`
+	PreferredAuthMode    string               `json:"preferred_auth_mode,omitempty"`
+	CloudLoginTimeoutSec int                  `json:"cloud_login_timeout_sec,omitempty"`
+	FulfillmentProgress  *FulfillmentProgress `json:"fulfillment_progress,omitempty"`
 }
 
 // Assertion deliberately matches the existing Glue inspection-only contract.
@@ -119,15 +122,18 @@ func New(cfg Config, store ordercontract.SubscriptionAuthorizationStore, directo
 }
 
 type Eligibility struct {
-	Eligible            bool                 `json:"eligible"`
-	Reason              string               `json:"reason"`
-	Platform            string               `json:"platform,omitempty"`
-	AuthorizationMode   string               `json:"authorization_mode,omitempty"`
-	Route               string               `json:"route,omitempty"`
-	Plan                string               `json:"plan,omitempty"`
-	Period              string               `json:"period,omitempty"`
-	GuestProofRequired  bool                 `json:"guest_proof_required"`
-	FulfillmentProgress *FulfillmentProgress `json:"fulfillment_progress,omitempty"`
+	Eligible             bool                 `json:"eligible"`
+	Reason               string               `json:"reason"`
+	Platform             string               `json:"platform,omitempty"`
+	AuthorizationMode    string               `json:"authorization_mode,omitempty"`
+	Route                string               `json:"route,omitempty"`
+	Plan                 string               `json:"plan,omitempty"`
+	Period               string               `json:"period,omitempty"`
+	GuestProofRequired   bool                 `json:"guest_proof_required"`
+	CloudLoginAvailable  *bool                `json:"cloud_login_available,omitempty"`
+	PreferredAuthMode    string               `json:"preferred_auth_mode,omitempty"`
+	CloudLoginTimeoutSec int                  `json:"cloud_login_timeout_sec,omitempty"`
+	FulfillmentProgress  *FulfillmentProgress `json:"fulfillment_progress,omitempty"`
 }
 type SessionRequest struct {
 	OperationID          string `json:"operation_id"`
@@ -230,11 +236,35 @@ func isResubmittableStage(progress *FulfillmentProgress) bool {
 		return true
 	}
 	switch progress.Stage {
-	case "", "awaiting_authorization", "awaiting_google_session", "credential_expired", "google_session_expired":
+	case "", "awaiting_authorization", "awaiting_google_session", "awaiting_cloud_login", "credential_expired", "google_session_expired", "cloud_login_timeout":
 		return !progress.AuthorizationSubmitted
 	default:
 		return false
 	}
+}
+
+func normalizePreferredAuthMode(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case "cloud_login", "extension":
+		return strings.TrimSpace(mode)
+	default:
+		return ""
+	}
+}
+
+func normalizeCloudLoginTimeoutSec(timeoutSec int) int {
+	if timeoutSec <= 0 {
+		return 0
+	}
+	return timeoutSec
+}
+
+func cloneOptionalBool(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	v := *value
+	return &v
 }
 
 func fallbackProgressFromOrderStatus(status string) *FulfillmentProgress {
@@ -291,23 +321,30 @@ func (s *Service) Eligibility(ctx context.Context, subject Subject) (Eligibility
 		reason = progress.Stage
 	}
 	return Eligibility{
-		Eligible:            eligible,
-		Reason:              reason,
-		Platform:            remote.Platform,
-		AuthorizationMode:   remote.AuthorizationMode,
-		Route:               remote.Route,
-		Plan:                remote.Plan,
-		Period:              remote.Period,
-		GuestProofRequired:  subject.UserID == 0,
-		FulfillmentProgress: progress,
+		Eligible:             eligible,
+		Reason:               reason,
+		Platform:             remote.Platform,
+		AuthorizationMode:    remote.AuthorizationMode,
+		Route:                remote.Route,
+		Plan:                 remote.Plan,
+		Period:               remote.Period,
+		GuestProofRequired:   subject.UserID == 0,
+		CloudLoginAvailable:  cloneOptionalBool(remote.CloudLoginAvailable),
+		PreferredAuthMode:    normalizePreferredAuthMode(remote.PreferredAuthMode),
+		CloudLoginTimeoutSec: normalizeCloudLoginTimeoutSec(remote.CloudLoginTimeoutSec),
+		FulfillmentProgress:  progress,
 	}, nil
 }
 
 func contextDigest(local OrderSnapshot, remote Context, terms fulfillmentterms.Terms) string {
 	// Payment eligibility, buyer and frozen order terms remain bound. Dispatch
-	// updates and their timestamps must not invalidate an already opened consent.
+	// updates, runtime cloud-login availability hints, and their timestamps
+	// must not invalidate an already opened consent.
 	local.OrderStatus = ""
 	remote.FulfillmentProgress = nil
+	remote.CloudLoginAvailable = nil
+	remote.PreferredAuthMode = ""
+	remote.CloudLoginTimeoutSec = 0
 	raw, _ := json.Marshal(struct {
 		Local  OrderSnapshot
 		Remote Context

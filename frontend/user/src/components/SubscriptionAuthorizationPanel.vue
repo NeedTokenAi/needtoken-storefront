@@ -1,30 +1,41 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ShieldCheck, Smartphone, Sparkles } from 'lucide-vue-next'
 import { userOrderAPI, guestOrderAPI } from '../api/order'
+import GeminiCloudLoginModal from './order/GeminiCloudLoginModal.vue'
 import {
+  GOOGLE_CLOUD_LOGIN_DEFAULT_TIMEOUT_SEC,
   GOOGLE_SESSION_POLL_INTERVAL_MS,
+  GoogleCloudLoginHttpError,
   GoogleSessionHttpError,
   MAX_CREDENTIAL_BYTES,
   canSubmitAuthorizationStage,
+  cancelGoogleCloudLogin,
   createGoogleExtensionDetector,
   deriveSubscriptionProgressSteps,
+  fetchGoogleCloudLoginCapabilities,
   fetchGoogleSessionStatus,
   formatRemainingCountdown,
   isGeminiAuthorizationPlatform,
   isGrokAuthorizationPlatform,
+  reconnectGoogleCloudLogin,
   requestGoogleSessionSlot,
   resolveFulfillmentActionMessageKey,
   resolveFulfillmentStageNotice,
+  resolveGeminiPreferredAuthMode,
   resolveGoogleExtensionPanelMode,
   shouldPollFulfillmentOrder,
+  startGoogleCloudLogin,
   submitGoogleSessionCookies,
   supportsSubscriptionAuthorization,
   syncGoogleSessionUrlParams,
   validateGoogleCookieJson,
   validatePlatformCredential,
   validateSubscriptionSession,
+  type CloudLoginResumeCheckResult,
   type FulfillmentProgress,
+  type GoogleCloudLoginReconnectResult,
   type GoogleSessionSlot,
   type SubscriptionSession,
 } from '../utils/subscriptionAuthorization'
@@ -47,6 +58,9 @@ const eligibility = ref<{
   guest_proof_required: boolean
   plan?: string
   period?: string
+  cloud_login_available?: boolean
+  preferred_auth_mode?: 'cloud_login' | 'extension'
+  cloud_login_timeout_sec?: number
   fulfillment_progress?: FulfillmentProgress | null
 } | null>(null)
 const consent = ref(false)
@@ -72,16 +86,71 @@ const cookieSubmitting = ref(false)
 const cookieFailure = ref('')
 const receivedGoogleEmailMasked = ref('')
 
+// Gemini plugin-free cloud login dual-mode state
+const cloudLoginSession = ref<{
+  wsUrl: string
+  wsProtocol: string
+  wsTicket: string
+  expiresAt: string
+  timeoutSec: number
+  attemptNo: number
+  maxAttempts: number
+} | null>(null)
+const cloudLoginModalOpen = ref(false)
+const cloudLoginStarting = ref(false)
+const cloudLoginCancelling = ref(false)
+const cloudLoginNowMs = ref(Date.now())
+const cloudLoginServerExpiresAt = ref('')
+const userSwitchedToExtension = ref(false)
+const fallbackExtensionExpanded = ref(false)
+const cloudLoginDegraded = ref<{
+  messageKey: string
+  retryAfterSec: number
+  serverMessage: string
+} | null>(null)
+const cloudLoginRetryRemainingSec = ref(0)
+
 const fulfillmentProgress = computed(() => eligibility.value?.fulfillment_progress ?? null)
 const nextActionMessageKey = computed(() => resolveFulfillmentActionMessageKey(fulfillmentProgress.value?.next_action))
 const effectiveSubmitted = computed(() => submitted.value || fulfillmentProgress.value?.authorization_submitted === true)
 const usesAuthorization = computed(() => supportsSubscriptionAuthorization(eligibility.value))
 const isGrok = computed(() => isGrokAuthorizationPlatform(eligibility.value?.platform))
 const isGemini = computed(() => isGeminiAuthorizationPlatform(eligibility.value))
+const cloudLoginModeDecision = computed(() => resolveGeminiPreferredAuthMode(eligibility.value))
+const cloudLoginAvailable = computed(() => isGemini.value && cloudLoginModeDecision.value.cloudLoginAvailable)
+const showCloudLoginPrimary = computed(
+  () => cloudLoginAvailable.value && cloudLoginModeDecision.value.showCloudLoginPrimary && !userSwitchedToExtension.value,
+)
+const isAwaitingCloudLoginStage = computed(() => fulfillmentProgress.value?.stage === 'awaiting_cloud_login')
+const cloudLoginBannerExpiresAt = computed(() => {
+  if (cloudLoginSession.value?.expiresAt) return cloudLoginSession.value.expiresAt
+  if (cloudLoginServerExpiresAt.value) return cloudLoginServerExpiresAt.value
+  if (isAwaitingCloudLoginStage.value && fulfillmentProgress.value?.updated_at) {
+    const updatedMs = Date.parse(fulfillmentProgress.value.updated_at)
+    if (Number.isFinite(updatedMs)) {
+      const timeoutSec = eligibility.value?.cloud_login_timeout_sec || GOOGLE_CLOUD_LOGIN_DEFAULT_TIMEOUT_SEC
+      return new Date(updatedMs + timeoutSec * 1000).toISOString()
+    }
+  }
+  return ''
+})
+const cloudLoginBannerCountdown = computed(() => {
+  if (!cloudLoginBannerExpiresAt.value) return { remainingMs: 0, expired: true, formatted: '00:00' }
+  return formatRemainingCountdown(cloudLoginBannerExpiresAt.value, cloudLoginNowMs.value)
+})
+const showCloudLoginResumeBanner = computed(
+  () =>
+    canSubmitForm.value &&
+    isGemini.value &&
+    !cloudLoginModalOpen.value &&
+    !googleSlot.value &&
+    (isAwaitingCloudLoginStage.value || (cloudLoginSession.value !== null && !cloudLoginBannerCountdown.value.expired)),
+)
 const stageNotice = computed(() => {
   const notice = resolveFulfillmentStageNotice(fulfillmentProgress.value?.stage)
   if (!notice) return null
-  if (submitted.value && notice.stage === 'awaiting_google_session') return null
+  if ((submitted.value || showCloudLoginPrimary.value) && notice.stage === 'awaiting_google_session') return null
+  if (showCloudLoginResumeBanner.value && notice.stage === 'awaiting_cloud_login') return null
   return notice
 })
 const panelTitle = computed(() => {
@@ -134,6 +203,9 @@ let slotCountdownTimer: ReturnType<typeof setInterval> | undefined
 let slotPollTimer: ReturnType<typeof setTimeout> | undefined
 let slotPollInFlight = false
 let slotRequest: AbortController | null = null
+let cloudLoginRequest: AbortController | null = null
+let cloudLoginCountdownTimer: ReturnType<typeof setInterval> | undefined
+let cloudLoginRetryTimer: ReturnType<typeof setInterval> | undefined
 let extDetector: { ping: () => void; stop: () => void } | null = null
 let extPingTimers: ReturnType<typeof setTimeout>[] = []
 let extFocusListener: (() => void) | null = null
@@ -143,6 +215,34 @@ const clearPollTimer = () => {
   if (pollTimer) {
     clearTimeout(pollTimer)
     pollTimer = undefined
+  }
+}
+const clearCloudLoginTimers = () => {
+  if (cloudLoginCountdownTimer) {
+    clearInterval(cloudLoginCountdownTimer)
+    cloudLoginCountdownTimer = undefined
+  }
+  if (cloudLoginRetryTimer) {
+    clearInterval(cloudLoginRetryTimer)
+    cloudLoginRetryTimer = undefined
+  }
+}
+const clearCloudLoginRuntime = (options: { clearFallbackNotice?: boolean; resetModeSwitch?: boolean } = {}) => {
+  cloudLoginRequest?.abort()
+  cloudLoginRequest = null
+  clearCloudLoginTimers()
+  cloudLoginModalOpen.value = false
+  cloudLoginSession.value = null
+  cloudLoginStarting.value = false
+  cloudLoginCancelling.value = false
+  cloudLoginServerExpiresAt.value = ''
+  if (options.clearFallbackNotice) {
+    cloudLoginDegraded.value = null
+    cloudLoginRetryRemainingSec.value = 0
+  }
+  if (options.resetModeSwitch) {
+    userSwitchedToExtension.value = false
+    fallbackExtensionExpanded.value = false
   }
 }
 const clearExtPingTimers = () => {
@@ -192,8 +292,22 @@ const reset = () => {
   if (resend) { clearTimeout(resend); resend = undefined }
   clearPollTimer()
   clearGoogleSlotRuntime({ clearUrl: true, clearState: true })
+  clearCloudLoginRuntime({ clearFallbackNotice: true, resetModeSwitch: true })
   session = null; credential.value = ''; code.value = ''; operationID.value = ''
   challengeSent.value = false; cooldown.value = false; consent.value = false; nonRefundableConsent.value = false; submitted.value = false; failure.value = ''; busy.value = false
+}
+const ensureCloudLoginBannerTicker = () => {
+  if (cloudLoginCountdownTimer) return
+  cloudLoginNowMs.value = Date.now()
+  cloudLoginCountdownTimer = setInterval(() => {
+    cloudLoginNowMs.value = Date.now()
+    if (!showCloudLoginResumeBanner.value && !cloudLoginModalOpen.value) {
+      if (cloudLoginCountdownTimer) {
+        clearInterval(cloudLoginCountdownTimer)
+        cloudLoginCountdownTimer = undefined
+      }
+    }
+  }, 1000)
 }
 const fetchEligibility = async (targetGen = generation) => {
   if (props.order.children?.length) return
@@ -204,12 +318,23 @@ const fetchEligibility = async (targetGen = generation) => {
     if (targetGen !== generation) return
     eligibility.value = result.data.data
     const stage = fulfillmentProgress.value?.stage
-    if (submitted.value && eligibility.value?.eligible && (stage === 'credential_expired' || stage === 'google_session_expired')) {
+    if (
+      submitted.value &&
+      eligibility.value?.eligible &&
+      (stage === 'credential_expired' || stage === 'google_session_expired' || stage === 'cloud_login_timeout')
+    ) {
       reset()
       targetGen = generation
     }
-    if (!canSubmitForm.value && googleSlot.value) {
-      clearGoogleSlotRuntime({ clearUrl: true, clearState: true })
+    if (!canSubmitForm.value) {
+      if (googleSlot.value) {
+        clearGoogleSlotRuntime({ clearUrl: true, clearState: true })
+      }
+      if (cloudLoginSession.value || cloudLoginModalOpen.value) {
+        clearCloudLoginRuntime({ clearFallbackNotice: true })
+      }
+    } else if (stage === 'awaiting_cloud_login') {
+      ensureCloudLoginBannerTicker()
     }
     clearPollTimer()
     if (shouldPollFulfillmentOrder(props.order.status, eligibility.value?.fulfillment_progress)) {
@@ -254,6 +379,10 @@ const openStorefrontAuthorizationSession = async (current: number): Promise<Subs
       session = null
       slotExpired.value = true
       clearGoogleSlotRuntime({ clearUrl: true, clearState: false })
+      return
+    }
+    if (isGemini.value && cloudLoginModalOpen.value) {
+      session = null
       return
     }
     reset()
@@ -552,6 +681,354 @@ const onManualCookieToggle = (event: Event) => {
   manualCookieExpanded.value = (event.currentTarget as HTMLDetailsElement).open
 }
 
+const onFallbackExtensionToggle = (event: Event) => {
+  fallbackExtensionExpanded.value = (event.currentTarget as HTMLDetailsElement).open
+}
+
+const startCloudLoginRetryTimer = (seconds: number) => {
+  if (cloudLoginRetryTimer) {
+    clearInterval(cloudLoginRetryTimer)
+    cloudLoginRetryTimer = undefined
+  }
+  cloudLoginRetryRemainingSec.value = Math.max(0, Math.ceil(seconds))
+  if (cloudLoginRetryRemainingSec.value <= 0) return
+  cloudLoginRetryTimer = setInterval(() => {
+    if (cloudLoginRetryRemainingSec.value <= 1) {
+      cloudLoginRetryRemainingSec.value = 0
+      if (cloudLoginRetryTimer) {
+        clearInterval(cloudLoginRetryTimer)
+        cloudLoginRetryTimer = undefined
+      }
+      return
+    }
+    cloudLoginRetryRemainingSec.value -= 1
+  }, 1000)
+}
+
+const resolveCloudLoginDegradedMessageKey = (err: GoogleCloudLoginHttpError): string => {
+  const codeUpper = err.errorCode.toUpperCase()
+  if (
+    err.status === 409 ||
+    codeUpper.includes('ALREADY_ACTIVE') ||
+    codeUpper.includes('BUSY') ||
+    codeUpper.includes('COOLDOWN') ||
+    err.status === 429
+  ) {
+    return 'subscriptionAuthorization.gemini.cloudLogin.degradedBusy'
+  }
+  return 'subscriptionAuthorization.gemini.cloudLogin.degradedUnavailable'
+}
+
+const ensureActiveAuthorizationSessionForCloudLogin = async (
+  current: number,
+  options: { autoConsentMemberOnResume?: boolean } = {},
+): Promise<SubscriptionSession | null> => {
+  const hasUsableSession = Boolean(session && Date.parse(session.expires_at) > Date.now() + 5000)
+  if (hasUsableSession && session) return session
+  if (eligibility.value?.guest_proof_required) {
+    if (!consent.value || !nonRefundableConsent.value || !challengeSent.value || code.value.trim().length !== 6) {
+      failure.value = t('subscriptionAuthorization.gemini.cloudLogin.guestVerifyFirst')
+      return null
+    }
+  } else {
+    if (options.autoConsentMemberOnResume) {
+      consent.value = true
+      nonRefundableConsent.value = true
+    }
+    if (!consent.value || !nonRefundableConsent.value) {
+      return null
+    }
+    operationID.value = ''
+  }
+  return openStorefrontAuthorizationSession(current)
+}
+
+const startGeminiCloudLogin = async () => {
+  if (cloudLoginStarting.value || cloudLoginCancelling.value || slotLoading.value || !canSubmitForm.value) return
+  if (cloudLoginRetryRemainingSec.value > 0) return
+  const current = generation
+  cloudLoginStarting.value = true
+  failure.value = ''
+  cloudLoginDegraded.value = null
+  try {
+    const activeSession = await ensureActiveAuthorizationSessionForCloudLogin(current)
+    if (!activeSession || current !== generation) return
+    const runStart = async (targetSession: SubscriptionSession) => {
+      const controller = new AbortController()
+      cloudLoginRequest = controller
+      const timeout = setTimeout(() => controller.abort(), 15000)
+      try {
+        return await startGoogleCloudLogin(targetSession, { signal: controller.signal })
+      } finally {
+        clearTimeout(timeout)
+        if (cloudLoginRequest === controller) cloudLoginRequest = null
+      }
+    }
+    let started
+    try {
+      started = await runStart(activeSession)
+    } catch (err) {
+      if (
+        err instanceof GoogleCloudLoginHttpError &&
+        (err.status === 401 || err.status === 403) &&
+        !err.fallbackToExtension &&
+        !eligibility.value?.guest_proof_required &&
+        current === generation
+      ) {
+        session = null
+        operationID.value = ''
+        const refreshed = await openStorefrontAuthorizationSession(current)
+        started = await runStart(refreshed)
+      } else {
+        throw err
+      }
+    }
+    if (current !== generation) return
+    cloudLoginSession.value = {
+      wsUrl: started.ws_url,
+      wsProtocol: started.ws_protocol,
+      wsTicket: started.ws_ticket,
+      expiresAt: started.expires_at,
+      timeoutSec: started.timeout_sec,
+      attemptNo: started.attempt_no,
+      maxAttempts: started.max_attempts,
+    }
+    cloudLoginServerExpiresAt.value = started.expires_at
+    cloudLoginModalOpen.value = true
+    ensureCloudLoginBannerTicker()
+  } catch (err) {
+    if (current !== generation) return
+    if (err instanceof GoogleCloudLoginHttpError && (err.status === 409 || err.status === 429 || err.status === 503 || err.fallbackToExtension)) {
+      cloudLoginDegraded.value = {
+        messageKey: resolveCloudLoginDegradedMessageKey(err),
+        retryAfterSec: err.retryAfterSec,
+        serverMessage: err.serverMessage,
+      }
+      startCloudLoginRetryTimer(err.retryAfterSec)
+    } else {
+      failure.value = t('subscriptionAuthorization.gemini.cloudLogin.startFailed')
+    }
+  } finally {
+    if (current === generation) cloudLoginStarting.value = false
+  }
+}
+
+const reconnectGeminiCloudLoginTicket = async (): Promise<GoogleCloudLoginReconnectResult> => {
+  const current = generation
+  const activeSession = await ensureActiveAuthorizationSessionForCloudLogin(current, {
+    autoConsentMemberOnResume: true,
+  })
+  if (!activeSession || current !== generation) {
+    throw new Error('cloud_login_session_unavailable')
+  }
+  const runReconnect = async (targetSession: SubscriptionSession) => {
+    const controller = new AbortController()
+    cloudLoginRequest = controller
+    const timeout = setTimeout(() => controller.abort(), 15000)
+    try {
+      return await reconnectGoogleCloudLogin(targetSession, { signal: controller.signal })
+    } finally {
+      clearTimeout(timeout)
+      if (cloudLoginRequest === controller) cloudLoginRequest = null
+    }
+  }
+  try {
+    return await runReconnect(activeSession)
+  } catch (err) {
+    if (
+      err instanceof GoogleCloudLoginHttpError &&
+      (err.status === 401 || err.status === 403) &&
+      !eligibility.value?.guest_proof_required &&
+      current === generation
+    ) {
+      session = null
+      operationID.value = ''
+      const refreshed = await openStorefrontAuthorizationSession(current)
+      return runReconnect(refreshed)
+    }
+    throw err
+  }
+}
+
+const resumeGeminiCloudLogin = async () => {
+  if (cloudLoginStarting.value || cloudLoginCancelling.value || !canSubmitForm.value) return
+  const current = generation
+  cloudLoginStarting.value = true
+  failure.value = ''
+  cloudLoginDegraded.value = null
+  try {
+    const reconnected = await reconnectGeminiCloudLoginTicket()
+    if (current !== generation) return
+    cloudLoginSession.value = {
+      wsUrl: reconnected.ws_url,
+      wsProtocol: reconnected.ws_protocol,
+      wsTicket: reconnected.ws_ticket,
+      expiresAt: reconnected.expires_at,
+      timeoutSec: reconnected.timeout_sec,
+      attemptNo: cloudLoginSession.value?.attemptNo ?? 1,
+      maxAttempts: cloudLoginSession.value?.maxAttempts ?? 3,
+    }
+    cloudLoginServerExpiresAt.value = reconnected.expires_at
+    cloudLoginModalOpen.value = true
+    ensureCloudLoginBannerTicker()
+  } catch (err) {
+    if (current !== generation) return
+    if (err instanceof GoogleCloudLoginHttpError && (err.status === 409 || err.status === 429 || err.status === 503)) {
+      cloudLoginDegraded.value = {
+        messageKey: resolveCloudLoginDegradedMessageKey(err),
+        retryAfterSec: err.retryAfterSec,
+        serverMessage: err.serverMessage,
+      }
+      startCloudLoginRetryTimer(err.retryAfterSec)
+    } else {
+      cloudLoginSession.value = null
+      failure.value = t('subscriptionAuthorization.gemini.cloudLogin.resumeFailed')
+      void fetchEligibility(current)
+    }
+  } finally {
+    if (current === generation) cloudLoginStarting.value = false
+  }
+}
+
+const cancelGeminiCloudLogin = async (switchToExtension = false) => {
+  if (cloudLoginCancelling.value) return
+  const current = generation
+  cloudLoginCancelling.value = true
+  cloudLoginModalOpen.value = false
+  failure.value = ''
+  try {
+    const activeSession = await ensureActiveAuthorizationSessionForCloudLogin(current, {
+      autoConsentMemberOnResume: true,
+    })
+    if (activeSession && current === generation) {
+      const controller = new AbortController()
+      cloudLoginRequest = controller
+      const timeout = setTimeout(() => controller.abort(), 15000)
+      try {
+        await cancelGoogleCloudLogin(activeSession, { signal: controller.signal })
+      } finally {
+        clearTimeout(timeout)
+        if (cloudLoginRequest === controller) cloudLoginRequest = null
+      }
+    }
+  } catch {
+    // Ignore cancel errors if already timed out or finished
+  } finally {
+    if (current === generation) {
+      clearCloudLoginRuntime({ clearFallbackNotice: switchToExtension })
+      if (switchToExtension) {
+        userSwitchedToExtension.value = true
+        fallbackExtensionExpanded.value = true
+      }
+      void fetchEligibility(current)
+    }
+  }
+}
+
+const checkCloudLoginResumeStatus = async (): Promise<CloudLoginResumeCheckResult> => {
+  const current = generation
+  try {
+    const result = props.guestAuth
+      ? await guestOrderAPI.subscriptionAuthorization(props.order.order_no, props.guestAuth)
+      : await userOrderAPI.subscriptionAuthorization(props.order.order_no)
+    if (current !== generation) return { done: false, stillAwaiting: false }
+    eligibility.value = result.data.data
+    const progress = result.data.data?.fulfillment_progress as FulfillmentProgress | null | undefined
+    const stage = String(progress?.stage || '').trim().toLowerCase()
+    if (
+      progress?.authorization_submitted === true ||
+      stage === 'queued' ||
+      stage === 'processing' ||
+      stage === 'executing' ||
+      stage === 'awaiting_3ds' ||
+      stage === 'awaiting_region_confirm' ||
+      stage === 'delivered' ||
+      stage === 'completed'
+    ) {
+      return { done: true, stillAwaiting: false }
+    }
+    if (stage === 'cloud_login_timeout') {
+      return { done: false, stillAwaiting: false, expired: true }
+    }
+  } catch {
+    // Ignore transient eligibility check failures and fall through to capabilities/reconnect
+  }
+  if (session && Date.parse(session.expires_at) > Date.now() + 5000) {
+    try {
+      const caps = await fetchGoogleCloudLoginCapabilities(session)
+      if (caps.expires_at) {
+        cloudLoginServerExpiresAt.value = caps.expires_at
+      }
+    } catch {
+      // Ignore transient capability check errors
+    }
+  }
+  return { done: false, stillAwaiting: true }
+}
+
+const onCloudLoginModalDone = ({ email }: { email: string }) => {
+  const current = generation
+  clearCloudLoginRuntime({ clearFallbackNotice: true })
+  markGoogleSessionReceived(current, email)
+}
+
+const onCloudLoginModalTimeout = () => {
+  const current = generation
+  clearCloudLoginRuntime({ clearFallbackNotice: false })
+  failure.value = t('subscriptionAuthorization.gemini.cloudLogin.timeoutNotice')
+  void fetchEligibility(current)
+}
+
+const onCloudLoginModalCancelled = () => {
+  const current = generation
+  clearCloudLoginRuntime({ clearFallbackNotice: false })
+  void fetchEligibility(current)
+}
+
+const onCloudLoginModalSwitchExtension = () => {
+  const current = generation
+  clearCloudLoginRuntime({ clearFallbackNotice: true })
+  userSwitchedToExtension.value = true
+  fallbackExtensionExpanded.value = true
+  void fetchEligibility(current)
+}
+
+const onCloudLoginModalEnded = () => {
+  const current = generation
+  clearCloudLoginRuntime({ clearFallbackNotice: false })
+  void fetchEligibility(current)
+}
+
+const onCloudLoginModalMinimize = () => {
+  cloudLoginModalOpen.value = false
+  ensureCloudLoginBannerTicker()
+}
+
+const onCloudLoginUpdateExpires = ({ expiresAt, timeoutSec }: { expiresAt: string; timeoutSec?: number }) => {
+  cloudLoginServerExpiresAt.value = expiresAt
+  if (cloudLoginSession.value) {
+    cloudLoginSession.value = {
+      ...cloudLoginSession.value,
+      expiresAt,
+      timeoutSec: timeoutSec || cloudLoginSession.value.timeoutSec,
+    }
+  }
+}
+
+const switchToExtensionModeNow = () => {
+  cloudLoginDegraded.value = null
+  cloudLoginRetryRemainingSec.value = 0
+  failure.value = ''
+  userSwitchedToExtension.value = true
+  fallbackExtensionExpanded.value = true
+}
+
+const switchBackToCloudLoginMode = () => {
+  failure.value = ''
+  userSwitchedToExtension.value = false
+  fallbackExtensionExpanded.value = false
+}
+
 onBeforeUnmount(reset)
 </script>
 
@@ -601,153 +1078,369 @@ onBeforeUnmount(reset)
       {{ t(stageNotice.messageKey) }}
     </p>
 
-    <!-- Gemini 30-minute Google session slot polymorphic mode -->
+    <!-- Gemini dual-mode authorization (Plugin-free Cloud Login preferred + automatic Extension/Cookie fallback) -->
     <div v-if="canSubmitForm && isGemini" class="mt-4 space-y-4">
-      <div class="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
-        <p class="font-medium text-foreground">{{ t('subscriptionAuthorization.gemini.guideTitle') }}</p>
-        <p class="mt-1">{{ t('subscriptionAuthorization.gemini.guideBody') }}</p>
+      <!-- Active Cloud Login Recovery Banner (refresh / minimized state) -->
+      <div
+        v-if="showCloudLoginResumeBanner"
+        role="status"
+        aria-live="polite"
+        data-cloud-login-resume-banner
+        class="rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-4 py-3.5 text-sm text-emerald-950 dark:text-emerald-100"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 font-semibold">
+            <span aria-hidden="true" class="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-500" />
+            <span>{{ t('subscriptionAuthorization.gemini.cloudLogin.resumeBannerTitle') }}</span>
+          </div>
+          <span
+            v-if="cloudLoginBannerExpiresAt && !cloudLoginBannerCountdown.expired"
+            class="rounded-full border border-emerald-500/40 bg-background/80 px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-emerald-800 dark:text-emerald-200"
+          >
+            {{ t('subscriptionAuthorization.gemini.cloudLogin.resumeCountdown', { time: cloudLoginBannerCountdown.formatted }) }}
+          </span>
+        </div>
+        <p class="mt-1.5 text-xs leading-relaxed opacity-90">
+          {{ t('subscriptionAuthorization.gemini.cloudLogin.resumeBannerBody') }}
+        </p>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="inline-flex h-10 items-center justify-center rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+            :disabled="cloudLoginStarting || cloudLoginCancelling"
+            data-cloud-login-resume-open
+            @click="resumeGeminiCloudLogin"
+          >
+            {{ t(cloudLoginStarting ? 'subscriptionAuthorization.gemini.cloudLogin.openingWindow' : 'subscriptionAuthorization.gemini.cloudLogin.resumeOpenButton') }}
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-10 items-center justify-center rounded-lg border border-border bg-background px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+            :disabled="cloudLoginStarting || cloudLoginCancelling"
+            data-cloud-login-resume-cancel
+            @click="cancelGeminiCloudLogin(true)"
+          >
+            {{ t(cloudLoginCancelling ? 'subscriptionAuthorization.gemini.cloudLogin.cancelling' : 'subscriptionAuthorization.gemini.cloudLogin.cancelAndSwitchButton') }}
+          </button>
+        </div>
       </div>
 
-      <form v-if="!googleSlot" class="space-y-4" @submit.prevent="startGoogleSessionSlot(false)">
-        <div v-if="eligibility?.guest_proof_required" class="flex flex-wrap items-end gap-3">
-          <div class="text-sm">
-            <label :for="emailCodeInputId" class="block">{{ t('subscriptionAuthorization.emailCode') }}</label>
-            <input :id="emailCodeInputId" v-model="code" class="mt-1 block h-10 rounded-md border bg-background px-3" inputmode="numeric" autocomplete="one-time-code" maxlength="6" :disabled="busy || slotLoading" />
-          </div>
-          <button type="button" class="h-10 rounded-md border px-3 text-sm" :disabled="busy || slotLoading || cooldown" @click="sendCode">{{ t(cooldown ? 'subscriptionAuthorization.codeSent' : 'subscriptionAuthorization.sendCode') }}</button>
-        </div>
-        <label class="flex items-start gap-2 text-sm">
-          <input v-model="consent" type="checkbox" class="mt-1" :disabled="slotLoading" />
-          <span>{{ consentLabel }}</span>
-        </label>
-        <label class="flex items-start gap-2 text-sm">
-          <input v-model="nonRefundableConsent" type="checkbox" class="mt-1" :disabled="slotLoading" />
-          <span>{{ t('subscriptionAuthorization.nonRefundableConsent') }}</span>
-        </label>
-        <p v-if="failure" role="alert" class="text-sm text-destructive">{{ failure }}</p>
-        <button
-          type="submit"
-          class="h-10 rounded-md bg-primary px-4 text-sm text-primary-foreground disabled:opacity-50"
-          :disabled="slotLoading || !consent || !nonRefundableConsent || (eligibility?.guest_proof_required && (!challengeSent || code.length !== 6))"
-        >
-          {{ t(slotLoading ? 'subscriptionAuthorization.gemini.startingSlot' : 'subscriptionAuthorization.gemini.startSlot') }}
-        </button>
-      </form>
-
-      <div v-else class="space-y-4">
-        <!-- Session slot status & 30-minute countdown -->
+      <!-- Mode 1: Plugin-Free Cloud Login Primary Card (when cloud_login_available === true and preferred) -->
+      <template v-if="!googleSlot && showCloudLoginPrimary">
         <div
-          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-3 text-sm"
-          :class="isSlotExpired
-            ? 'border-amber-500/40 bg-amber-500/5 text-amber-800 dark:text-amber-300'
-            : 'border-emerald-500/40 bg-emerald-500/5 text-emerald-900 dark:text-emerald-200'"
+          class="rounded-xl border-2 border-emerald-500/45 bg-emerald-500/[0.04] p-4 dark:border-emerald-400/40"
+          data-gemini-cloud-login-primary
         >
-          <div class="space-y-0.5">
-            <p v-if="isSlotExpired" role="alert" class="font-medium">
-              {{ t('subscriptionAuthorization.gemini.slotExpiredNotice') }}
-            </p>
-            <template v-else>
-              <p class="font-medium">
-                {{ t('subscriptionAuthorization.gemini.slotActiveLabel') }}
-                <span class="ml-2 font-mono tabular-nums">{{ t('subscriptionAuthorization.gemini.slotCountdown', { time: slotCountdown.formatted }) }}</span>
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="inline-flex items-center gap-1.5 text-sm font-bold text-foreground sm:text-base">
+                  <Sparkles class="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span>{{ t('subscriptionAuthorization.gemini.cloudLogin.cardTitle') }}</span>
+                </h3>
+                <span
+                  class="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200"
+                >
+                  <Smartphone class="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {{ t('subscriptionAuthorization.gemini.cloudLogin.recommendedBadge') }}
+                </span>
+              </div>
+              <p class="text-xs leading-relaxed text-muted-foreground">
+                {{ t('subscriptionAuthorization.gemini.cloudLogin.cardDescription') }}
               </p>
-              <p class="text-xs opacity-80">{{ t('subscriptionAuthorization.gemini.slotPollingHint') }}</p>
-            </template>
+            </div>
           </div>
-          <button
-            v-if="isSlotExpired"
-            type="button"
-            class="h-9 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
-            :disabled="slotLoading"
-            @click="startGoogleSessionSlot(true)"
+
+          <div class="mt-3 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-background/70 px-3 py-2 text-xs text-emerald-900 dark:text-emerald-200">
+            <ShieldCheck class="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <span>{{ t('subscriptionAuthorization.gemini.cloudLogin.privacyPromise') }}</span>
+          </div>
+
+          <!-- Runtime 409 / 429 / 503 Graceful Degradation Banner -->
+          <div
+            v-if="cloudLoginDegraded"
+            role="alert"
+            data-cloud-login-degraded-alert
+            class="mt-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-950 dark:text-amber-200"
           >
-            {{ t(slotLoading ? 'subscriptionAuthorization.gemini.reapplyingSlot' : 'subscriptionAuthorization.gemini.reapplySlot') }}
+            <p class="font-semibold">{{ t(cloudLoginDegraded.messageKey) }}</p>
+            <p v-if="cloudLoginDegraded.serverMessage" class="mt-1 opacity-90">
+              {{ cloudLoginDegraded.serverMessage }}
+            </p>
+            <div class="mt-2.5 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="inline-flex h-10 items-center justify-center rounded-lg border border-amber-500/50 bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+                :disabled="cloudLoginStarting || cloudLoginRetryRemainingSec > 0"
+                data-cloud-login-degraded-retry
+                @click="startGeminiCloudLogin"
+              >
+                {{
+                  cloudLoginRetryRemainingSec > 0
+                    ? t('subscriptionAuthorization.gemini.cloudLogin.retryAfterSeconds', { seconds: cloudLoginRetryRemainingSec })
+                    : t('subscriptionAuthorization.gemini.cloudLogin.retryCloudLoginLater')
+                }}
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-10 items-center justify-center rounded-lg bg-primary px-3.5 text-xs font-semibold text-primary-foreground"
+                data-cloud-login-degraded-switch
+                @click="switchToExtensionModeNow"
+              >
+                {{ t('subscriptionAuthorization.gemini.cloudLogin.switchExtensionNow') }}
+              </button>
+            </div>
+          </div>
+
+          <form class="mt-4 space-y-3.5" @submit.prevent="startGeminiCloudLogin">
+            <div v-if="eligibility?.guest_proof_required" class="flex flex-wrap items-end gap-3">
+              <div class="text-sm">
+                <label :for="emailCodeInputId" class="block">{{ t('subscriptionAuthorization.emailCode') }}</label>
+                <input :id="emailCodeInputId" v-model="code" class="mt-1 block h-10 rounded-md border bg-background px-3" inputmode="numeric" autocomplete="one-time-code" maxlength="6" :disabled="busy || cloudLoginStarting || slotLoading" />
+              </div>
+              <button type="button" class="h-10 rounded-md border px-3 text-sm" :disabled="busy || cloudLoginStarting || slotLoading || cooldown" @click="sendCode">{{ t(cooldown ? 'subscriptionAuthorization.codeSent' : 'subscriptionAuthorization.sendCode') }}</button>
+            </div>
+            <label class="flex items-start gap-2 text-sm">
+              <input v-model="consent" type="checkbox" class="mt-1" :disabled="cloudLoginStarting || slotLoading" />
+              <span>{{ consentLabel }}</span>
+            </label>
+            <label class="flex items-start gap-2 text-sm">
+              <input v-model="nonRefundableConsent" type="checkbox" class="mt-1" :disabled="cloudLoginStarting || slotLoading" />
+              <span>{{ t('subscriptionAuthorization.nonRefundableConsent') }}</span>
+            </label>
+            <p v-if="failure" role="alert" class="text-sm text-destructive">{{ failure }}</p>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button
+                type="submit"
+                class="inline-flex h-10 items-center justify-center rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+                data-gemini-cloud-login-start-btn
+                :disabled="cloudLoginStarting || cloudLoginRetryRemainingSec > 0 || !consent || !nonRefundableConsent || (eligibility?.guest_proof_required && (!challengeSent || code.length !== 6))"
+              >
+                {{ t(cloudLoginStarting ? 'subscriptionAuthorization.gemini.cloudLogin.openingWindow' : 'subscriptionAuthorization.gemini.cloudLogin.startButton') }}
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Collapsed Alternative: Browser Extension / Manual Cookie Import -->
+        <details
+          :open="fallbackExtensionExpanded"
+          class="rounded-xl border border-border bg-background/60 px-4 py-3"
+          data-gemini-extension-fallback-details
+          @toggle="onFallbackExtensionToggle"
+        >
+          <summary class="cursor-pointer text-sm font-medium text-foreground">
+            {{ t('subscriptionAuthorization.gemini.cloudLogin.extensionFallbackSummary') }}
+          </summary>
+          <div class="mt-3 space-y-3 border-t border-border/70 pt-3">
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              {{ t('subscriptionAuthorization.gemini.guideBody') }}
+            </p>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                class="inline-flex h-10 items-center justify-center rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+                data-gemini-fallback-start-slot-btn
+                :disabled="slotLoading || cloudLoginStarting || !consent || !nonRefundableConsent || (eligibility?.guest_proof_required && (!challengeSent || code.length !== 6))"
+                @click="startGoogleSessionSlot(false)"
+              >
+                {{ t(slotLoading ? 'subscriptionAuthorization.gemini.startingSlot' : 'subscriptionAuthorization.gemini.startSlot') }}
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-10 items-center justify-center rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground"
+                @click="switchToExtensionModeNow"
+              >
+                {{ t('subscriptionAuthorization.gemini.cloudLogin.switchExtensionViewButton') }}
+              </button>
+            </div>
+          </div>
+        </details>
+      </template>
+
+      <!-- Mode 2: Existing 30-Minute Session Slot / Extension & Manual Cookie Mode (smooth fallback & zero regression) -->
+      <template v-else>
+        <div
+          v-if="cloudLoginAvailable && !googleSlot"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/5 px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200"
+        >
+          <span>{{ t('subscriptionAuthorization.gemini.cloudLogin.switchBackHint') }}</span>
+          <button
+            type="button"
+            class="font-semibold text-emerald-700 underline underline-offset-2 dark:text-emerald-300"
+            @click="switchBackToCloudLoginMode"
+          >
+            {{ t('subscriptionAuthorization.gemini.cloudLogin.switchBackButton') }}
           </button>
         </div>
 
-        <p v-if="failure" role="alert" class="text-sm text-destructive">{{ failure }}</p>
-
-        <!-- Method B: Custom browser extension real-time status or installation guide -->
-        <div v-if="!isSlotExpired && googleExtensionPanel.mode === 'extension_ready'" role="status" aria-live="polite" class="rounded-lg border border-emerald-500/40 bg-emerald-500/5 px-3.5 py-3 text-sm text-emerald-900 dark:text-emerald-200">
-          <div class="flex items-center gap-2 font-medium">
-            <span aria-hidden="true" class="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
-            <span>{{ t('subscriptionAuthorization.gemini.extensionConnectedBadge') }}</span>
-          </div>
-          <p class="mt-1 text-xs leading-relaxed">{{ t('subscriptionAuthorization.gemini.extensionConnectedHint') }}</p>
+        <div class="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
+          <p class="font-medium text-foreground">{{ t('subscriptionAuthorization.gemini.guideTitle') }}</p>
+          <p class="mt-1">{{ t('subscriptionAuthorization.gemini.guideBody') }}</p>
         </div>
 
-        <div v-else-if="!isSlotExpired && googleExtensionPanel.mode === 'extension_install'" class="rounded-lg border border-border bg-muted/30 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
-          <p class="font-medium text-foreground">{{ t('subscriptionAuthorization.gemini.extensionGuideTitle') }}</p>
-          <p class="mt-1">{{ t('subscriptionAuthorization.gemini.extensionGuideSteps') }}</p>
-          <div class="mt-3 flex flex-wrap items-center gap-2.5">
-            <a
-              :href="googleSlot.extension_download_url"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex h-9 items-center rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground"
-            >
-              {{ t('subscriptionAuthorization.gemini.extensionDownloadButton') }}
-            </a>
-            <button
-              type="button"
-              class="inline-flex h-9 items-center rounded-md border bg-background px-3 text-xs font-medium text-foreground"
-              @click="recheckGoogleExtension"
-            >
-              {{ t('subscriptionAuthorization.gemini.extensionRecheckButton') }}
-            </button>
-          </div>
-        </div>
-
-        <p
-          v-else-if="!isSlotExpired && googleExtensionPanel.mode === 'manual_fallback'"
-          class="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground"
-        >
-          {{ t('subscriptionAuthorization.gemini.manualFallbackDefaultNotice') }}
-        </p>
-
-        <!-- Method A: Manual Google Cookie JSON fallback disclosure -->
-        <details
-          v-if="!isSlotExpired"
-          :open="manualCookieExpanded"
-          class="rounded-lg border border-border bg-background/60 px-3.5 py-3"
-          @toggle="onManualCookieToggle"
-        >
-          <summary class="cursor-pointer text-sm font-medium text-foreground">
-            {{ t('subscriptionAuthorization.gemini.manualFallbackTitle') }}
-          </summary>
-          <form class="mt-3 space-y-3" @submit.prevent="submitGoogleCookies">
-            <p :id="googleCookieGuideId" class="text-xs leading-relaxed text-muted-foreground">
-              {{ t('subscriptionAuthorization.gemini.manualFallbackIntro') }}
-            </p>
+        <form v-if="!googleSlot" class="space-y-4" @submit.prevent="startGoogleSessionSlot(false)">
+          <div v-if="eligibility?.guest_proof_required" class="flex flex-wrap items-end gap-3">
             <div class="text-sm">
-              <label :for="googleCookieInputId" class="block">{{ t('subscriptionAuthorization.gemini.cookieLabel') }}</label>
-              <textarea
-                :id="googleCookieInputId"
-                v-model="cookieJson"
-                rows="5"
-                :placeholder="t('subscriptionAuthorization.gemini.cookiePlaceholder')"
-                :aria-describedby="cookieFailure ? `${googleCookieGuideId} ${googleCookieErrorId}` : googleCookieGuideId"
-                :aria-invalid="cookieFailure ? 'true' : undefined"
-                class="mt-1 block w-full rounded-md border bg-background p-3 font-mono text-xs"
-                autocomplete="off"
-                autocorrect="off"
-                autocapitalize="none"
-                spellcheck="false"
-                :disabled="cookieSubmitting"
-                @input="cookieFailure = ''"
-              />
+              <label :for="emailCodeInputId" class="block">{{ t('subscriptionAuthorization.emailCode') }}</label>
+              <input :id="emailCodeInputId" v-model="code" class="mt-1 block h-10 rounded-md border bg-background px-3" inputmode="numeric" autocomplete="one-time-code" maxlength="6" :disabled="busy || slotLoading" />
             </div>
-            <p v-if="cookieFailure" :id="googleCookieErrorId" role="alert" class="text-sm text-destructive">{{ cookieFailure }}</p>
+            <button type="button" class="h-10 rounded-md border px-3 text-sm" :disabled="busy || slotLoading || cooldown" @click="sendCode">{{ t(cooldown ? 'subscriptionAuthorization.codeSent' : 'subscriptionAuthorization.sendCode') }}</button>
+          </div>
+          <label class="flex items-start gap-2 text-sm">
+            <input v-model="consent" type="checkbox" class="mt-1" :disabled="slotLoading" />
+            <span>{{ consentLabel }}</span>
+          </label>
+          <label class="flex items-start gap-2 text-sm">
+            <input v-model="nonRefundableConsent" type="checkbox" class="mt-1" :disabled="slotLoading" />
+            <span>{{ t('subscriptionAuthorization.nonRefundableConsent') }}</span>
+          </label>
+          <p v-if="failure" role="alert" class="text-sm text-destructive">{{ failure }}</p>
+          <button
+            type="submit"
+            class="h-10 rounded-md bg-primary px-4 text-sm text-primary-foreground disabled:opacity-50"
+            :disabled="slotLoading || !consent || !nonRefundableConsent || (eligibility?.guest_proof_required && (!challengeSent || code.length !== 6))"
+          >
+            {{ t(slotLoading ? 'subscriptionAuthorization.gemini.startingSlot' : 'subscriptionAuthorization.gemini.startSlot') }}
+          </button>
+        </form>
+
+        <div v-else class="space-y-4">
+          <!-- Session slot status & 30-minute countdown -->
+          <div
+            class="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-3 text-sm"
+            :class="isSlotExpired
+              ? 'border-amber-500/40 bg-amber-500/5 text-amber-800 dark:text-amber-300'
+              : 'border-emerald-500/40 bg-emerald-500/5 text-emerald-900 dark:text-emerald-200'"
+          >
+            <div class="space-y-0.5">
+              <p v-if="isSlotExpired" role="alert" class="font-medium">
+                {{ t('subscriptionAuthorization.gemini.slotExpiredNotice') }}
+              </p>
+              <template v-else>
+                <p class="font-medium">
+                  {{ t('subscriptionAuthorization.gemini.slotActiveLabel') }}
+                  <span class="ml-2 font-mono tabular-nums">{{ t('subscriptionAuthorization.gemini.slotCountdown', { time: slotCountdown.formatted }) }}</span>
+                </p>
+                <p class="text-xs opacity-80">{{ t('subscriptionAuthorization.gemini.slotPollingHint') }}</p>
+              </template>
+            </div>
             <button
-              type="submit"
-              class="h-10 rounded-md bg-primary px-4 text-sm text-primary-foreground disabled:opacity-50"
-              :disabled="cookieSubmitting || !cookieJson.trim()"
+              v-if="isSlotExpired"
+              type="button"
+              class="h-9 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+              :disabled="slotLoading"
+              @click="startGoogleSessionSlot(true)"
             >
-              {{ t(cookieSubmitting ? 'subscriptionAuthorization.gemini.submittingCookies' : 'subscriptionAuthorization.gemini.submitCookies') }}
+              {{ t(slotLoading ? 'subscriptionAuthorization.gemini.reapplyingSlot' : 'subscriptionAuthorization.gemini.reapplySlot') }}
             </button>
-          </form>
-        </details>
-      </div>
+          </div>
+
+          <p v-if="failure" role="alert" class="text-sm text-destructive">{{ failure }}</p>
+
+          <!-- Method B: Custom browser extension real-time status or installation guide -->
+          <div v-if="!isSlotExpired && googleExtensionPanel.mode === 'extension_ready'" role="status" aria-live="polite" class="rounded-lg border border-emerald-500/40 bg-emerald-500/5 px-3.5 py-3 text-sm text-emerald-900 dark:text-emerald-200">
+            <div class="flex items-center gap-2 font-medium">
+              <span aria-hidden="true" class="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
+              <span>{{ t('subscriptionAuthorization.gemini.extensionConnectedBadge') }}</span>
+            </div>
+            <p class="mt-1 text-xs leading-relaxed">{{ t('subscriptionAuthorization.gemini.extensionConnectedHint') }}</p>
+          </div>
+
+          <div v-else-if="!isSlotExpired && googleExtensionPanel.mode === 'extension_install'" class="rounded-lg border border-border bg-muted/30 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
+            <p class="font-medium text-foreground">{{ t('subscriptionAuthorization.gemini.extensionGuideTitle') }}</p>
+            <p class="mt-1">{{ t('subscriptionAuthorization.gemini.extensionGuideSteps') }}</p>
+            <div class="mt-3 flex flex-wrap items-center gap-2.5">
+              <a
+                :href="googleSlot.extension_download_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex h-9 items-center rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground"
+              >
+                {{ t('subscriptionAuthorization.gemini.extensionDownloadButton') }}
+              </a>
+              <button
+                type="button"
+                class="inline-flex h-9 items-center rounded-md border bg-background px-3 text-xs font-medium text-foreground"
+                @click="recheckGoogleExtension"
+              >
+                {{ t('subscriptionAuthorization.gemini.extensionRecheckButton') }}
+              </button>
+            </div>
+          </div>
+
+          <p
+            v-else-if="!isSlotExpired && googleExtensionPanel.mode === 'manual_fallback'"
+            class="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground"
+          >
+            {{ t('subscriptionAuthorization.gemini.manualFallbackDefaultNotice') }}
+          </p>
+
+          <!-- Method A: Manual Google Cookie JSON fallback disclosure -->
+          <details
+            v-if="!isSlotExpired"
+            :open="manualCookieExpanded"
+            class="rounded-lg border border-border bg-background/60 px-3.5 py-3"
+            @toggle="onManualCookieToggle"
+          >
+            <summary class="cursor-pointer text-sm font-medium text-foreground">
+              {{ t('subscriptionAuthorization.gemini.manualFallbackTitle') }}
+            </summary>
+            <form class="mt-3 space-y-3" @submit.prevent="submitGoogleCookies">
+              <p :id="googleCookieGuideId" class="text-xs leading-relaxed text-muted-foreground">
+                {{ t('subscriptionAuthorization.gemini.manualFallbackIntro') }}
+              </p>
+              <div class="text-sm">
+                <label :for="googleCookieInputId" class="block">{{ t('subscriptionAuthorization.gemini.cookieLabel') }}</label>
+                <textarea
+                  :id="googleCookieInputId"
+                  v-model="cookieJson"
+                  rows="5"
+                  :placeholder="t('subscriptionAuthorization.gemini.cookiePlaceholder')"
+                  :aria-describedby="cookieFailure ? `${googleCookieGuideId} ${googleCookieErrorId}` : googleCookieGuideId"
+                  :aria-invalid="cookieFailure ? 'true' : undefined"
+                  class="mt-1 block w-full rounded-md border bg-background p-3 font-mono text-xs"
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  :disabled="cookieSubmitting"
+                  @input="cookieFailure = ''"
+                />
+              </div>
+              <p v-if="cookieFailure" :id="googleCookieErrorId" role="alert" class="text-sm text-destructive">{{ cookieFailure }}</p>
+              <button
+                type="submit"
+                class="h-10 rounded-md bg-primary px-4 text-sm text-primary-foreground disabled:opacity-50"
+                :disabled="cookieSubmitting || !cookieJson.trim()"
+              >
+                {{ t(cookieSubmitting ? 'subscriptionAuthorization.gemini.submittingCookies' : 'subscriptionAuthorization.gemini.submitCookies') }}
+              </button>
+            </form>
+          </details>
+        </div>
+      </template>
+
+      <!-- Cloud Login Canvas Modal -->
+      <GeminiCloudLoginModal
+        v-if="cloudLoginSession"
+        :open="cloudLoginModalOpen"
+        :ws-url="cloudLoginSession.wsUrl"
+        :ws-protocol="cloudLoginSession.wsProtocol"
+        :ws-ticket="cloudLoginSession.wsTicket"
+        :expires-at="cloudLoginSession.expiresAt"
+        :timeout-sec="cloudLoginSession.timeoutSec"
+        :reconnect-session="reconnectGeminiCloudLoginTicket"
+        :cancel-session="() => cancelGeminiCloudLogin(false)"
+        :check-resume-status="checkCloudLoginResumeStatus"
+        @minimize="onCloudLoginModalMinimize"
+        @login-done="onCloudLoginModalDone"
+        @timeout="onCloudLoginModalTimeout"
+        @cancelled="onCloudLoginModalCancelled"
+        @switch-extension="onCloudLoginModalSwitchExtension"
+        @ended="onCloudLoginModalEnded"
+        @update-expires="onCloudLoginUpdateExpires"
+      />
     </div>
 
     <!-- OpenAI & Grok credential authorization form (zero regression) -->

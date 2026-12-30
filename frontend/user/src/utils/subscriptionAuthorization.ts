@@ -733,6 +733,8 @@ export type FulfillmentProgressStage =
   | 'awaiting_authorization'
   | 'awaiting_google_session'
   | 'google_session_expired'
+  | 'awaiting_cloud_login'
+  | 'cloud_login_timeout'
   | 'queued'
   | 'processing'
   | 'executing'
@@ -762,6 +764,8 @@ export interface FulfillmentStageNotice {
     | 'credential_expired'
     | 'google_session_expired'
     | 'awaiting_google_session'
+    | 'awaiting_cloud_login'
+    | 'cloud_login_timeout'
     | 'processing'
     | 'awaiting_3ds'
     | 'awaiting_region_confirm'
@@ -776,7 +780,15 @@ export interface FulfillmentStageNotice {
 
 export function canSubmitAuthorizationStage(stage?: string | null): boolean {
   const st = String(stage || '').trim().toLowerCase()
-  return !st || st === 'awaiting_authorization' || st === 'awaiting_google_session' || st === 'credential_expired' || st === 'google_session_expired'
+  return (
+    !st ||
+    st === 'awaiting_authorization' ||
+    st === 'awaiting_google_session' ||
+    st === 'awaiting_cloud_login' ||
+    st === 'credential_expired' ||
+    st === 'google_session_expired' ||
+    st === 'cloud_login_timeout'
+  )
 }
 
 export function resolveFulfillmentStageNotice(stage?: string | null): FulfillmentStageNotice | null {
@@ -785,6 +797,10 @@ export function resolveFulfillmentStageNotice(stage?: string | null): Fulfillmen
       return { stage: 'awaiting_google_session', tone: 'info', messageKey: 'subscriptionAuthorization.stageNotices.awaiting_google_session' }
     case 'google_session_expired':
       return { stage: 'google_session_expired', tone: 'warning', messageKey: 'subscriptionAuthorization.stageNotices.google_session_expired' }
+    case 'awaiting_cloud_login':
+      return { stage: 'awaiting_cloud_login', tone: 'info', messageKey: 'subscriptionAuthorization.stageNotices.awaiting_cloud_login' }
+    case 'cloud_login_timeout':
+      return { stage: 'cloud_login_timeout', tone: 'warning', messageKey: 'subscriptionAuthorization.stageNotices.cloud_login_timeout' }
     case 'credential_expired':
       return { stage: 'credential_expired', tone: 'warning', messageKey: 'subscriptionAuthorization.stageNotices.credential_expired' }
     case 'processing':
@@ -812,6 +828,9 @@ const KNOWN_FULFILLMENT_ACTIONS = new Set([
   'submit_authorization',
   'submit_google_session',
   'awaiting_google_session',
+  'awaiting_cloud_login',
+  'complete_cloud_login',
+  'retry_cloud_login',
   'resubmit_authorization',
   'wait',
   'processing',
@@ -882,7 +901,14 @@ export function deriveSubscriptionProgressSteps(
       { key: 'verified', state: 'pending' },
     ]
   }
-  if (stage === 'queued' || (submitted && stage !== 'credential_expired' && stage !== 'google_session_expired')) {
+  if (
+    stage === 'queued' ||
+    (submitted &&
+      stage !== 'credential_expired' &&
+      stage !== 'google_session_expired' &&
+      stage !== 'cloud_login_timeout' &&
+      stage !== 'awaiting_cloud_login')
+  ) {
     return [
       { key: 'paid', state: 'done' },
       { key: 'authorize', state: 'done' },
@@ -931,4 +957,1136 @@ export function supportsSubscriptionAuthorization(
     return true
   }
   return false
+}
+
+export const GOOGLE_CLOUD_LOGIN_WS_PROTOCOL = 'nt-cloud-login.v1'
+export const GOOGLE_CLOUD_LOGIN_PING_INTERVAL_MS = 20_000
+export const GOOGLE_CLOUD_LOGIN_MOUSE_MOVE_THROTTLE_MS = 45
+export const GOOGLE_CLOUD_LOGIN_MAX_RECONNECT_ATTEMPTS = 3
+export const GOOGLE_CLOUD_LOGIN_DEFAULT_TIMEOUT_SEC = 180
+export const GOOGLE_CLOUD_LOGIN_WARNING_THRESHOLD_SEC = 30
+export const GOOGLE_CLOUD_LOGIN_MAX_TEXT_BYTES = 512
+export const GOOGLE_CLOUD_LOGIN_MAX_CLIENT_FRAME_BYTES = 2048
+export const GOOGLE_CLOUD_LOGIN_MAX_FRAME_BASE64_BYTES = 1_500_000
+export const GOOGLE_CLOUD_LOGIN_MAX_CANVAS_DIM = 4096
+
+export type GeminiPreferredAuthMode = 'cloud_login' | 'extension'
+
+export interface GoogleCloudLoginEndpoints {
+  origin: string
+  capabilitiesUrl: string
+  startUrl: string
+  reconnectUrl: string
+  cancelUrl: string
+  wsUrl: string
+}
+
+export interface GoogleCloudLoginCapabilities {
+  available: boolean
+  timeout_sec: number
+  retry_after_sec: number
+  reason: string
+  active: boolean
+  expires_at: string
+  attempt_no: number
+  max_attempts: number
+}
+
+export interface GoogleCloudLoginStartResult {
+  ws_url: string
+  ws_protocol: string
+  ws_ticket: string
+  expires_at: string
+  timeout_sec: number
+  attempt_no: number
+  max_attempts: number
+}
+
+export interface GoogleCloudLoginReconnectResult {
+  ws_url: string
+  ws_protocol: string
+  ws_ticket: string
+  expires_at: string
+  timeout_sec: number
+}
+
+export interface GoogleCloudLoginCancelResult {
+  ok: true
+  status: 'cancelled'
+}
+
+export interface GoogleCloudLoginErrorDetails {
+  error: string
+  message: string
+  retry_after_sec: number
+  fallback_to_extension: boolean
+}
+
+export class GoogleCloudLoginHttpError extends Error {
+  readonly status: number
+  readonly errorCode: string
+  readonly retryAfterSec: number
+  readonly fallbackToExtension: boolean
+  readonly serverMessage: string
+
+  constructor(status: number, details: Partial<GoogleCloudLoginErrorDetails> = {}) {
+    const code = typeof details.error === 'string' && details.error.trim()
+      ? details.error.trim()
+      : 'cloud_login_request_failed'
+    super(code)
+    this.name = 'GoogleCloudLoginHttpError'
+    this.status = status
+    this.errorCode = code
+    this.retryAfterSec =
+      typeof details.retry_after_sec === 'number' && Number.isFinite(details.retry_after_sec) && details.retry_after_sec > 0
+        ? Math.ceil(details.retry_after_sec)
+        : 0
+    this.fallbackToExtension =
+      details.fallback_to_extension === true || status === 403 || status === 409 || status === 429 || status === 503
+    this.serverMessage = sanitizeCloudLoginMessage(details.message)
+  }
+}
+
+export type GoogleCloudLoginMouseButton = 'left' | 'middle' | 'right'
+
+export type GoogleCloudLoginClientFrame =
+  | {
+      type: 'mouse'
+      action: 'move' | 'down' | 'up'
+      x: number
+      y: number
+      button?: GoogleCloudLoginMouseButton
+      clickCount?: number
+    }
+  | {
+      type: 'wheel'
+      x: number
+      y: number
+      deltaX: number
+      deltaY: number
+    }
+  | {
+      type: 'key'
+      action: 'down' | 'up'
+      key: string
+      modifiers: number
+    }
+  | {
+      type: 'text'
+      text: string
+    }
+  | {
+      type: 'paste'
+      text: string
+    }
+  | {
+      type: 'refresh'
+    }
+  | {
+      type: 'ping'
+      t?: number
+    }
+
+export type GoogleCloudLoginServerFrame =
+  | {
+      type: 'connected'
+      timeoutSec: number
+      expiresAt: string
+      status: string
+      message: string
+    }
+  | {
+      type: 'frame'
+      data: string
+      width: number
+      height: number
+    }
+  | {
+      type: 'login_status'
+      status: string
+      message: string
+    }
+  | {
+      type: 'login_done'
+      email: string
+      message: string
+    }
+  | {
+      type: 'login_timeout'
+      message: string
+    }
+  | {
+      type: 'cancelled'
+      error: string
+      message: string
+    }
+  | {
+      type: 'error'
+      error: string
+      message: string
+    }
+  | {
+      type: 'login_ended'
+      error: string
+      message: string
+    }
+  | {
+      type: 'job_ended'
+      error: string
+      message: string
+    }
+  | {
+      type: 'pong'
+      t?: number
+    }
+
+const CLOUD_LOGIN_WS_PROTOCOL_RE = /^[A-Za-z0-9._-]{1,64}$/
+const CLOUD_LOGIN_WS_TICKET_RE = /^[A-Za-z0-9._-]{8,256}$/
+const CLOUD_LOGIN_BASE64_RE = /^[A-Za-z0-9+/=\s]+$/
+const CLOUD_LOGIN_LEAK_RE = /(?:(?:https?|wss?):\/\/|\b\d{1,3}(?:\.\d{1,3}){3}\b|[a-z0-9-]+\.(?:eu\.cc|com|net|org|io|dev|app|xyz|top|cc|cloud|internal|local)\b|node[-_ ]?\d+)/i
+
+export function sanitizeCloudLoginMessage(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.replace(/[\r\n\t\x00-\x1f]+/g, ' ').trim()
+  if (!trimmed || CLOUD_LOGIN_LEAK_RE.test(trimmed)) return ''
+  return trimmed.slice(0, 200)
+}
+
+function normalizeExpiresAtIso(raw: unknown): string {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    const ms = raw < 1e12 ? raw * 1000 : raw
+    return new Date(ms).toISOString()
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return ''
+    const parsed = Date.parse(trimmed)
+    if (Number.isFinite(parsed)) {
+      return new Date(parsed).toISOString()
+    }
+  }
+  return ''
+}
+
+function normalizePositiveInt(raw: unknown, fallback = 0): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return Math.floor(raw)
+  }
+  return fallback
+}
+
+export function resolveGeminiPreferredAuthMode(
+  eligibility?: {
+    cloud_login_available?: boolean | null
+    preferred_auth_mode?: string | null
+  } | null,
+): {
+  cloudLoginAvailable: boolean
+  defaultMode: GeminiPreferredAuthMode
+  showCloudLoginPrimary: boolean
+} {
+  const cloudLoginAvailable = eligibility?.cloud_login_available === true
+  if (!cloudLoginAvailable) {
+    return {
+      cloudLoginAvailable: false,
+      defaultMode: 'extension',
+      showCloudLoginPrimary: false,
+    }
+  }
+  const defaultMode: GeminiPreferredAuthMode =
+    eligibility?.preferred_auth_mode === 'extension' ? 'extension' : 'cloud_login'
+  return {
+    cloudLoginAvailable: true,
+    defaultMode,
+    showCloudLoginPrimary: defaultMode === 'cloud_login',
+  }
+}
+
+export function resolveGoogleCloudLoginEndpoints(credentialUrl: string): GoogleCloudLoginEndpoints | null {
+  try {
+    const endpoint = new URL(credentialUrl)
+    if (
+      endpoint.protocol !== 'https:' ||
+      !endpoint.hostname ||
+      endpoint.username ||
+      endpoint.password ||
+      endpoint.pathname !== '/api/authorization/v1/credential' ||
+      endpoint.search ||
+      endpoint.hash
+    ) {
+      return null
+    }
+    const origin = endpoint.origin
+    return {
+      origin,
+      capabilitiesUrl: `${origin}/api/authorization/v1/google-cloud-login/capabilities`,
+      startUrl: `${origin}/api/authorization/v1/google-cloud-login/start`,
+      reconnectUrl: `${origin}/api/authorization/v1/google-cloud-login/reconnect`,
+      cancelUrl: `${origin}/api/authorization/v1/google-cloud-login/cancel`,
+      wsUrl: `wss://${endpoint.host}/api/authorization/v1/google-cloud-login/ws`,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function resolveGoogleCloudLoginWsUrl(rawWsUrl: unknown, credentialUrl: string): string | null {
+  const endpoints = resolveGoogleCloudLoginEndpoints(credentialUrl)
+  if (!endpoints) return null
+  const expectedHost = new URL(endpoints.origin).host
+  if (typeof rawWsUrl !== 'string') return null
+  const trimmed = rawWsUrl.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('/')) {
+    if (
+      !trimmed.startsWith('/api/authorization/v1/google-cloud-login/') ||
+      trimmed.includes('?') ||
+      trimmed.includes('#') ||
+      trimmed.includes('..') ||
+      /[\s\x00]/.test(trimmed)
+    ) {
+      return null
+    }
+    return `wss://${expectedHost}${trimmed}`
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (
+      parsed.protocol !== 'wss:' ||
+      parsed.host !== expectedHost ||
+      parsed.username ||
+      parsed.password ||
+      !parsed.pathname.startsWith('/api/authorization/v1/google-cloud-login/') ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return null
+    }
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+export function buildGoogleCloudLoginWsProtocols(
+  wsProtocol: unknown,
+  wsTicket: unknown,
+): [string, string] | null {
+  const proto =
+    typeof wsProtocol === 'string' && wsProtocol.trim()
+      ? wsProtocol.trim()
+      : GOOGLE_CLOUD_LOGIN_WS_PROTOCOL
+  if (!CLOUD_LOGIN_WS_PROTOCOL_RE.test(proto)) return null
+  if (typeof wsTicket !== 'string') return null
+  const ticket = wsTicket.trim()
+  if (!CLOUD_LOGIN_WS_TICKET_RE.test(ticket)) return null
+  return [proto, `ticket.${ticket}`]
+}
+
+export function validateGoogleCloudLoginCapabilities(value: unknown): GoogleCloudLoginCapabilities | null {
+  if (!isPlainRecord(value) || value.ok === false) return null
+  return {
+    available: value.available === true || value.cloud_login_available === true,
+    timeout_sec: normalizePositiveInt(value.timeout_sec, GOOGLE_CLOUD_LOGIN_DEFAULT_TIMEOUT_SEC),
+    retry_after_sec: normalizePositiveInt(value.retry_after_sec, 0),
+    reason: typeof value.reason === 'string' ? value.reason.trim() : '',
+    active: value.active === true || value.awaiting_login === true,
+    expires_at: normalizeExpiresAtIso(value.expires_at),
+    attempt_no: normalizePositiveInt(value.attempt_no, 0),
+    max_attempts: normalizePositiveInt(value.max_attempts, 0),
+  }
+}
+
+export function validateGoogleCloudLoginStartResult(
+  value: unknown,
+  credentialUrl: string,
+): GoogleCloudLoginStartResult | null {
+  if (!isPlainRecord(value) || value.ok === false) return null
+  const wsUrl = resolveGoogleCloudLoginWsUrl(value.ws_url, credentialUrl)
+  const protocols = buildGoogleCloudLoginWsProtocols(value.ws_protocol, value.ws_ticket)
+  const expiresAt = normalizeExpiresAtIso(value.expires_at)
+  if (!wsUrl || !protocols || !expiresAt) return null
+  const timeoutSec = normalizePositiveInt(value.timeout_sec, GOOGLE_CLOUD_LOGIN_DEFAULT_TIMEOUT_SEC)
+  const attemptNo = normalizePositiveInt(value.attempt_no, 1)
+  const maxAttempts = normalizePositiveInt(value.max_attempts, 3)
+  return {
+    ws_url: wsUrl,
+    ws_protocol: protocols[0],
+    ws_ticket: String(value.ws_ticket).trim(),
+    expires_at: expiresAt,
+    timeout_sec: timeoutSec,
+    attempt_no: attemptNo,
+    max_attempts: maxAttempts,
+  }
+}
+
+export function validateGoogleCloudLoginReconnectResult(
+  value: unknown,
+  credentialUrl: string,
+): GoogleCloudLoginReconnectResult | null {
+  if (!isPlainRecord(value) || value.ok === false) return null
+  const wsUrl = resolveGoogleCloudLoginWsUrl(value.ws_url, credentialUrl)
+  const protocols = buildGoogleCloudLoginWsProtocols(value.ws_protocol, value.ws_ticket)
+  const expiresAt = normalizeExpiresAtIso(value.expires_at)
+  if (!wsUrl || !protocols || !expiresAt) return null
+  return {
+    ws_url: wsUrl,
+    ws_protocol: protocols[0],
+    ws_ticket: String(value.ws_ticket).trim(),
+    expires_at: expiresAt,
+    timeout_sec: normalizePositiveInt(value.timeout_sec, GOOGLE_CLOUD_LOGIN_DEFAULT_TIMEOUT_SEC),
+  }
+}
+
+async function parseGoogleCloudLoginErrorResponse(response: Response): Promise<GoogleCloudLoginHttpError> {
+  try {
+    const raw = await response.json()
+    if (isPlainRecord(raw)) {
+      return new GoogleCloudLoginHttpError(response.status, {
+        error: typeof raw.error === 'string' ? raw.error : undefined,
+        message: typeof raw.message === 'string' ? raw.message : undefined,
+        retry_after_sec: typeof raw.retry_after_sec === 'number' ? raw.retry_after_sec : undefined,
+        fallback_to_extension: typeof raw.fallback_to_extension === 'boolean' ? raw.fallback_to_extension : undefined,
+      })
+    }
+  } catch {
+    // ignore malformed error JSON
+  }
+  return new GoogleCloudLoginHttpError(response.status)
+}
+
+export async function fetchGoogleCloudLoginCapabilities(
+  session: SubscriptionSession,
+  options: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<GoogleCloudLoginCapabilities> {
+  const endpoints = resolveGoogleCloudLoginEndpoints(session.credential_url)
+  if (!endpoints) throw new Error('invalid_google_cloud_login_endpoint')
+  const fetchFn = options.fetchImpl ?? fetch
+  const response = await fetchFn(endpoints.capabilitiesUrl, {
+    method: 'GET',
+    credentials: 'omit',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    signal: options.signal,
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${session.session_token}`,
+    },
+  })
+  if (!response.ok) {
+    throw await parseGoogleCloudLoginErrorResponse(response)
+  }
+  const parsed = validateGoogleCloudLoginCapabilities(await response.json())
+  if (!parsed) throw new Error('invalid_google_cloud_login_capabilities')
+  return parsed
+}
+
+export async function startGoogleCloudLogin(
+  session: SubscriptionSession,
+  options: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<GoogleCloudLoginStartResult> {
+  const endpoints = resolveGoogleCloudLoginEndpoints(session.credential_url)
+  if (!endpoints) throw new Error('invalid_google_cloud_login_endpoint')
+  const fetchFn = options.fetchImpl ?? fetch
+  const response = await fetchFn(endpoints.startUrl, {
+    method: 'POST',
+    credentials: 'omit',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    signal: options.signal,
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${session.session_token}`,
+    },
+    body: JSON.stringify({}),
+  })
+  if (!response.ok) {
+    throw await parseGoogleCloudLoginErrorResponse(response)
+  }
+  const parsed = validateGoogleCloudLoginStartResult(await response.json(), session.credential_url)
+  if (!parsed) throw new Error('invalid_google_cloud_login_start')
+  return parsed
+}
+
+export async function reconnectGoogleCloudLogin(
+  session: SubscriptionSession,
+  options: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<GoogleCloudLoginReconnectResult> {
+  const endpoints = resolveGoogleCloudLoginEndpoints(session.credential_url)
+  if (!endpoints) throw new Error('invalid_google_cloud_login_endpoint')
+  const fetchFn = options.fetchImpl ?? fetch
+  const response = await fetchFn(endpoints.reconnectUrl, {
+    method: 'POST',
+    credentials: 'omit',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    signal: options.signal,
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${session.session_token}`,
+    },
+    body: JSON.stringify({}),
+  })
+  if (!response.ok) {
+    throw await parseGoogleCloudLoginErrorResponse(response)
+  }
+  const parsed = validateGoogleCloudLoginReconnectResult(await response.json(), session.credential_url)
+  if (!parsed) throw new Error('invalid_google_cloud_login_reconnect')
+  return parsed
+}
+
+export async function cancelGoogleCloudLogin(
+  session: SubscriptionSession,
+  options: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<GoogleCloudLoginCancelResult> {
+  const endpoints = resolveGoogleCloudLoginEndpoints(session.credential_url)
+  if (!endpoints) throw new Error('invalid_google_cloud_login_endpoint')
+  const fetchFn = options.fetchImpl ?? fetch
+  const response = await fetchFn(endpoints.cancelUrl, {
+    method: 'POST',
+    credentials: 'omit',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    signal: options.signal,
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${session.session_token}`,
+    },
+    body: JSON.stringify({}),
+  })
+  if (!response.ok) {
+    throw await parseGoogleCloudLoginErrorResponse(response)
+  }
+  const body = await response.json()
+  if (!isPlainRecord(body) || body.ok !== true || (body.status !== 'cancelled' && body.status !== 'canceled')) {
+    throw new Error('invalid_google_cloud_login_cancel')
+  }
+  return { ok: true, status: 'cancelled' }
+}
+
+export function encodeKeyboardModifiers(event: {
+  altKey?: boolean
+  ctrlKey?: boolean
+  metaKey?: boolean
+  shiftKey?: boolean
+}): number {
+  let mask = 0
+  if (event.altKey) mask |= 1
+  if (event.ctrlKey) mask |= 2
+  if (event.metaKey) mask |= 4
+  if (event.shiftKey) mask |= 8
+  return mask
+}
+
+export function sanitizeCloudLoginTextPayload(raw: string): string | null {
+  if (typeof raw !== 'string' || !raw || raw.includes('\x00')) return null
+  if (utf8ByteLength(raw) > GOOGLE_CLOUD_LOGIN_MAX_TEXT_BYTES) return null
+  return raw
+}
+
+export function mapClientPointToCanvasCoords(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  canvasWidth: number,
+  canvasHeight: number,
+): { x: number; y: number } | null {
+  if (
+    !Number.isFinite(clientX) ||
+    !Number.isFinite(clientY) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    !Number.isFinite(canvasWidth) ||
+    !Number.isFinite(canvasHeight) ||
+    canvasWidth <= 0 ||
+    canvasHeight <= 0
+  ) {
+    return null
+  }
+  const maxX = Math.max(0, Math.min(GOOGLE_CLOUD_LOGIN_MAX_CANVAS_DIM, Math.floor(canvasWidth)) - 1)
+  const maxY = Math.max(0, Math.min(GOOGLE_CLOUD_LOGIN_MAX_CANVAS_DIM, Math.floor(canvasHeight)) - 1)
+  const rawX = Math.round((clientX - rect.left) * (canvasWidth / rect.width))
+  const rawY = Math.round((clientY - rect.top) * (canvasHeight / rect.height))
+  return {
+    x: Math.max(0, Math.min(maxX, rawX)),
+    y: Math.max(0, Math.min(maxY, rawY)),
+  }
+}
+
+export function createThrottleGate(
+  intervalMs = GOOGLE_CLOUD_LOGIN_MOUSE_MOVE_THROTTLE_MS,
+  nowFn: () => number = Date.now,
+): { allow: () => boolean; reset: () => void } {
+  const effectiveInterval = Math.max(0, intervalMs)
+  let lastAllowed = -Infinity
+  return {
+    allow(): boolean {
+      const now = nowFn()
+      if (now - lastAllowed < effectiveInterval) return false
+      lastAllowed = now
+      return true
+    },
+    reset(): void {
+      lastAllowed = -Infinity
+    },
+  }
+}
+
+export function parseGoogleCloudLoginServerFrame(raw: unknown): GoogleCloudLoginServerFrame | null {
+  if (typeof raw !== 'string' || !raw) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isPlainRecord(parsed) || typeof parsed.type !== 'string') return null
+  switch (parsed.type) {
+    case 'connected':
+      return {
+        type: 'connected',
+        timeoutSec: normalizePositiveInt(parsed.timeoutSec ?? parsed.timeout_sec, 0),
+        expiresAt: normalizeExpiresAtIso(parsed.expiresAt ?? parsed.expires_at),
+        status: typeof parsed.status === 'string' ? parsed.status.trim() : '',
+        message: sanitizeCloudLoginMessage(parsed.message),
+      }
+    case 'frame': {
+      const width = normalizePositiveInt(parsed.width, 0)
+      const height = normalizePositiveInt(parsed.height, 0)
+      const data = typeof parsed.data === 'string' ? parsed.data.trim() : ''
+      if (
+        width < 1 ||
+        width > GOOGLE_CLOUD_LOGIN_MAX_CANVAS_DIM ||
+        height < 1 ||
+        height > GOOGLE_CLOUD_LOGIN_MAX_CANVAS_DIM ||
+        !data ||
+        data.length > GOOGLE_CLOUD_LOGIN_MAX_FRAME_BASE64_BYTES ||
+        !CLOUD_LOGIN_BASE64_RE.test(data)
+      ) {
+        return null
+      }
+      return { type: 'frame', data, width, height }
+    }
+    case 'login_status':
+      return {
+        type: 'login_status',
+        status: typeof parsed.status === 'string' ? parsed.status.trim() : '',
+        message: sanitizeCloudLoginMessage(parsed.message),
+      }
+    case 'login_done':
+      return {
+        type: 'login_done',
+        email: typeof parsed.email === 'string' ? parsed.email.trim().slice(0, 128) : '',
+        message: sanitizeCloudLoginMessage(parsed.message),
+      }
+    case 'login_timeout':
+      return {
+        type: 'login_timeout',
+        message: sanitizeCloudLoginMessage(parsed.message),
+      }
+    case 'cancelled':
+      return {
+        type: 'cancelled',
+        error: typeof parsed.error === 'string' ? parsed.error.trim() : '',
+        message: sanitizeCloudLoginMessage(parsed.message),
+      }
+    case 'error':
+      return {
+        type: 'error',
+        error: typeof parsed.error === 'string' ? parsed.error.trim() : '',
+        message: sanitizeCloudLoginMessage(parsed.message),
+      }
+    case 'login_ended':
+      return {
+        type: 'login_ended',
+        error: typeof parsed.error === 'string' ? parsed.error.trim() : '',
+        message: sanitizeCloudLoginMessage(parsed.message),
+      }
+    case 'job_ended':
+      return {
+        type: 'job_ended',
+        error: typeof parsed.error === 'string' ? parsed.error.trim() : '',
+        message: sanitizeCloudLoginMessage(parsed.message),
+      }
+    case 'pong':
+      return {
+        type: 'pong',
+        t: typeof parsed.t === 'number' && Number.isFinite(parsed.t) ? parsed.t : undefined,
+      }
+    default:
+      return null
+  }
+}
+
+export function serializeGoogleCloudLoginClientFrame(frame: GoogleCloudLoginClientFrame): string | null {
+  let payload: Record<string, unknown>
+  switch (frame.type) {
+    case 'mouse': {
+      const x = Math.max(0, Math.min(GOOGLE_CLOUD_LOGIN_MAX_CANVAS_DIM, Math.round(frame.x)))
+      const y = Math.max(0, Math.min(GOOGLE_CLOUD_LOGIN_MAX_CANVAS_DIM, Math.round(frame.y)))
+      payload = { type: 'mouse', action: frame.action, x, y }
+      if (frame.button) payload.button = frame.button
+      if (frame.clickCount && frame.clickCount >= 1 && frame.clickCount <= 3) {
+        payload.clickCount = Math.round(frame.clickCount)
+      }
+      break
+    }
+    case 'wheel': {
+      const x = Math.max(0, Math.min(GOOGLE_CLOUD_LOGIN_MAX_CANVAS_DIM, Math.round(frame.x)))
+      const y = Math.max(0, Math.min(GOOGLE_CLOUD_LOGIN_MAX_CANVAS_DIM, Math.round(frame.y)))
+      const deltaX = Math.max(-2000, Math.min(2000, Math.round(frame.deltaX)))
+      const deltaY = Math.max(-2000, Math.min(2000, Math.round(frame.deltaY)))
+      payload = { type: 'wheel', x, y, deltaX, deltaY }
+      break
+    }
+    case 'key': {
+      if (!frame.key || utf8ByteLength(frame.key) > 32) return null
+      payload = {
+        type: 'key',
+        action: frame.action,
+        key: frame.key,
+        modifiers: Math.max(0, Math.min(15, Math.floor(frame.modifiers))),
+      }
+      break
+    }
+    case 'text': {
+      const clean = sanitizeCloudLoginTextPayload(frame.text)
+      if (!clean) return null
+      payload = { type: 'text', text: clean }
+      break
+    }
+    case 'paste': {
+      const clean = sanitizeCloudLoginTextPayload(frame.text)
+      if (!clean) return null
+      payload = { type: 'paste', text: clean }
+      break
+    }
+    case 'refresh':
+      payload = { type: 'refresh' }
+      break
+    case 'ping':
+      payload = frame.t !== undefined ? { type: 'ping', t: frame.t } : { type: 'ping' }
+      break
+    default:
+      return null
+  }
+  const encoded = JSON.stringify(payload)
+  if (utf8ByteLength(encoded) > GOOGLE_CLOUD_LOGIN_MAX_CLIENT_FRAME_BYTES) {
+    return null
+  }
+  return encoded
+}
+
+export interface CloudLoginWebSocketLike {
+  readonly readyState: number
+  onopen: ((ev?: unknown) => void) | null
+  onmessage: ((ev: { data: unknown }) => void) | null
+  onerror: ((ev?: unknown) => void) | null
+  onclose: ((ev: { code?: number; reason?: string }) => void) | null
+  send: (data: string) => void
+  close: (code?: number, reason?: string) => void
+}
+
+export const CLOUD_LOGIN_WS_OPEN = 1
+
+export type CloudLoginConnectionState =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected_failed'
+  | 'done'
+  | 'timeout'
+  | 'cancelled'
+  | 'ended'
+
+export interface CloudLoginResumeCheckResult {
+  done: boolean
+  email?: string
+  stillAwaiting: boolean
+  expired?: boolean
+}
+
+export interface GeminiCloudLoginControllerOptions {
+  wsUrl: string
+  wsProtocol: string
+  wsTicket: string
+  expiresAt: string
+  timeoutSec?: number
+  pingIntervalMs?: number
+  mouseMoveThrottleMs?: number
+  maxReconnectAttempts?: number
+  reconnectBackoffBaseMs?: number
+  nowFn?: () => number
+  webSocketFactory?: (url: string, protocols: string[]) => CloudLoginWebSocketLike
+  reconnectSession: () => Promise<GoogleCloudLoginReconnectResult>
+  checkResumeStatus?: () => Promise<CloudLoginResumeCheckResult>
+  onStateChange?: (state: CloudLoginConnectionState) => void
+  onFrame?: (frame: Extract<GoogleCloudLoginServerFrame, { type: 'frame' }>) => void
+  onConnectedMeta?: (meta: { expiresAt?: string; timeoutSec?: number; message?: string }) => void
+  onStatusMessage?: (message: string) => void
+  onLoginDone?: (info: { email: string; message: string }) => void
+  onTimeout?: (message: string) => void
+  onCancelled?: (message: string) => void
+  onError?: (info: { error: string; message: string }) => void
+  onEnded?: (info: { type: 'login_ended' | 'job_ended'; error: string; message: string }) => void
+  onPong?: (t?: number) => void
+}
+
+export function createGeminiCloudLoginController(options: GeminiCloudLoginControllerOptions) {
+  const nowFn = options.nowFn ?? Date.now
+  const pingIntervalMs = options.pingIntervalMs ?? GOOGLE_CLOUD_LOGIN_PING_INTERVAL_MS
+  const maxReconnectAttempts = options.maxReconnectAttempts ?? GOOGLE_CLOUD_LOGIN_MAX_RECONNECT_ATTEMPTS
+  const reconnectBackoffBaseMs = options.reconnectBackoffBaseMs ?? 800
+  const moveGate = createThrottleGate(
+    options.mouseMoveThrottleMs ?? GOOGLE_CLOUD_LOGIN_MOUSE_MOVE_THROTTLE_MS,
+    nowFn,
+  )
+  const wsFactory =
+    options.webSocketFactory ??
+    ((url: string, protocols: string[]) => new WebSocket(url, protocols) as unknown as CloudLoginWebSocketLike)
+
+  let state: CloudLoginConnectionState = 'idle'
+  let ws: CloudLoginWebSocketLike | null = null
+  let pingTimer: ReturnType<typeof setInterval> | undefined
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let reconnectAttempts = 0
+  let reconnectInFlight = false
+  let resumeInFlight = false
+  let destroyed = false
+  let intentionalClose = false
+  let sendRefreshOnNextOpen = false
+  let currentExpiresAt = options.expiresAt
+
+  const setState = (next: CloudLoginConnectionState) => {
+    if (state === next) return
+    state = next
+    options.onStateChange?.(next)
+  }
+
+  const isTerminalState = () =>
+    destroyed || state === 'done' || state === 'timeout' || state === 'cancelled' || state === 'ended'
+
+  const isCountdownExpired = () => {
+    const exp = Date.parse(currentExpiresAt)
+    return Number.isFinite(exp) && exp <= nowFn()
+  }
+
+  const clearPingTimer = () => {
+    if (pingTimer !== undefined) {
+      clearInterval(pingTimer)
+      pingTimer = undefined
+    }
+  }
+
+  const clearReconnectTimer = () => {
+    if (reconnectTimer !== undefined) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = undefined
+    }
+  }
+
+  const closeSocket = (code = 1000, reason = 'client_close') => {
+    clearPingTimer()
+    const active = ws
+    ws = null
+    if (!active) return
+    active.onopen = null
+    active.onmessage = null
+    active.onerror = null
+    active.onclose = null
+    try {
+      active.close(code, reason)
+    } catch {
+      // ignore close errors
+    }
+  }
+
+  const sendFrame = (frame: GoogleCloudLoginClientFrame): boolean => {
+    if (!ws || ws.readyState !== CLOUD_LOGIN_WS_OPEN || isTerminalState()) return false
+    const encoded = serializeGoogleCloudLoginClientFrame(frame)
+    if (!encoded) return false
+    try {
+      ws.send(encoded)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const startPingLoop = () => {
+    clearPingTimer()
+    pingTimer = setInterval(() => {
+      if (!ws || ws.readyState !== CLOUD_LOGIN_WS_OPEN || isTerminalState()) return
+      sendFrame({ type: 'ping', t: nowFn() })
+    }, pingIntervalMs)
+  }
+
+  const connectWithTicket = (wsUrl: string, wsProtocol: string, wsTicket: string, requestRefresh = false) => {
+    if (destroyed) return
+    const protocols = buildGoogleCloudLoginWsProtocols(wsProtocol, wsTicket)
+    if (!protocols) {
+      setState('disconnected_failed')
+      options.onError?.({ error: 'invalid_ws_ticket', message: '' })
+      return
+    }
+    clearReconnectTimer()
+    intentionalClose = true
+    closeSocket(1000, 'replacing_connection')
+    intentionalClose = false
+    sendRefreshOnNextOpen = requestRefresh
+    if (state !== 'reconnecting') {
+      setState('connecting')
+    }
+
+    let socket: CloudLoginWebSocketLike
+    try {
+      socket = wsFactory(wsUrl, protocols)
+    } catch {
+      setState('disconnected_failed')
+      return
+    }
+    ws = socket
+
+    socket.onopen = () => {
+      if (destroyed || ws !== socket) return
+      reconnectAttempts = 0
+      setState('connected')
+      startPingLoop()
+      if (sendRefreshOnNextOpen) {
+        sendRefreshOnNextOpen = false
+        sendFrame({ type: 'refresh' })
+      }
+    }
+
+    socket.onmessage = (event) => {
+      if (destroyed || ws !== socket) return
+      const frame = parseGoogleCloudLoginServerFrame(event.data)
+      if (!frame) return
+      switch (frame.type) {
+        case 'connected':
+          if (frame.expiresAt) currentExpiresAt = frame.expiresAt
+          setState('connected')
+          options.onConnectedMeta?.({
+            expiresAt: frame.expiresAt || undefined,
+            timeoutSec: frame.timeoutSec || undefined,
+            message: frame.message || undefined,
+          })
+          break
+        case 'frame':
+          options.onFrame?.(frame)
+          break
+        case 'login_status':
+          if (frame.message) options.onStatusMessage?.(frame.message)
+          break
+        case 'login_done':
+          intentionalClose = true
+          setState('done')
+          closeSocket(1000, 'login_done')
+          options.onLoginDone?.({ email: frame.email, message: frame.message })
+          break
+        case 'login_timeout':
+          intentionalClose = true
+          setState('timeout')
+          closeSocket(1000, 'login_timeout')
+          options.onTimeout?.(frame.message)
+          break
+        case 'cancelled':
+          intentionalClose = true
+          setState('cancelled')
+          closeSocket(1000, 'cancelled')
+          options.onCancelled?.(frame.message)
+          break
+        case 'error':
+          intentionalClose = true
+          setState('disconnected_failed')
+          closeSocket(1000, 'server_error')
+          options.onError?.({ error: frame.error, message: frame.message })
+          break
+        case 'login_ended':
+        case 'job_ended':
+          intentionalClose = true
+          setState('ended')
+          closeSocket(1000, frame.type)
+          options.onEnded?.({ type: frame.type, error: frame.error, message: frame.message })
+          break
+        case 'pong':
+          options.onPong?.(frame.t)
+          break
+      }
+    }
+
+    socket.onerror = () => {
+      // onclose handles retry transition deterministically
+    }
+
+    socket.onclose = () => {
+      if (ws === socket) {
+        clearPingTimer()
+        ws = null
+      }
+      if (intentionalClose || isTerminalState()) return
+      if (isCountdownExpired()) {
+        setState('timeout')
+        options.onTimeout?.('')
+        return
+      }
+      scheduleAutoReconnect(true)
+    }
+  }
+
+  const executeReconnect = async (requestRefresh: boolean, manual = false) => {
+    if (destroyed || isTerminalState() || reconnectInFlight) return
+    if (isCountdownExpired()) {
+      setState('timeout')
+      options.onTimeout?.('')
+      return
+    }
+    reconnectInFlight = true
+    setState('reconnecting')
+    try {
+      const next = await options.reconnectSession()
+      if (destroyed || isTerminalState()) return
+      if (next.expires_at) currentExpiresAt = next.expires_at
+      options.onConnectedMeta?.({
+        expiresAt: next.expires_at,
+        timeoutSec: next.timeout_sec,
+      })
+      connectWithTicket(next.ws_url, next.ws_protocol, next.ws_ticket, requestRefresh)
+    } catch {
+      if (destroyed || isTerminalState()) return
+      if (!manual && reconnectAttempts < maxReconnectAttempts) {
+        scheduleAutoReconnect(requestRefresh)
+      } else {
+        setState('disconnected_failed')
+      }
+    } finally {
+      reconnectInFlight = false
+    }
+  }
+
+  const scheduleAutoReconnect = (requestRefresh: boolean) => {
+    if (destroyed || isTerminalState()) return
+    if (reconnectAttempts >= maxReconnectAttempts) {
+      setState('disconnected_failed')
+      return
+    }
+    reconnectAttempts += 1
+    setState('reconnecting')
+    const delayMs = reconnectBackoffBaseMs * reconnectAttempts
+    clearReconnectTimer()
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined
+      void executeReconnect(requestRefresh, false)
+    }, delayMs)
+  }
+
+  const start = () => {
+    if (destroyed) return
+    connectWithTicket(options.wsUrl, options.wsProtocol, options.wsTicket, false)
+  }
+
+  const manualReconnect = async () => {
+    if (destroyed) return
+    if (state === 'done' || state === 'cancelled') return
+    clearReconnectTimer()
+    reconnectAttempts = 0
+    if (state === 'disconnected_failed' || state === 'ended' || state === 'idle') {
+      state = 'connecting'
+    }
+    await executeReconnect(true, true)
+  }
+
+  const handleVisibilityResume = async () => {
+    if (destroyed || isTerminalState() || resumeInFlight) return
+    resumeInFlight = true
+    try {
+      if (options.checkResumeStatus) {
+        const status = await options.checkResumeStatus()
+        if (destroyed || isTerminalState()) return
+        if (status.done) {
+          intentionalClose = true
+          setState('done')
+          closeSocket(1000, 'login_done_resume')
+          options.onLoginDone?.({ email: status.email || '', message: '' })
+          return
+        }
+        if (status.expired) {
+          intentionalClose = true
+          setState('timeout')
+          closeSocket(1000, 'login_timeout_resume')
+          options.onTimeout?.('')
+          return
+        }
+        if (!status.stillAwaiting) {
+          intentionalClose = true
+          setState('ended')
+          closeSocket(1000, 'login_ended_resume')
+          options.onEnded?.({ type: 'login_ended', error: '', message: '' })
+          return
+        }
+      }
+      if (ws && ws.readyState === CLOUD_LOGIN_WS_OPEN) {
+        sendFrame({ type: 'refresh' })
+      } else if (!reconnectInFlight) {
+        clearReconnectTimer()
+        reconnectAttempts = 0
+        await executeReconnect(true, false)
+      }
+    } finally {
+      resumeInFlight = false
+    }
+  }
+
+  const sendMouse = (
+    action: 'move' | 'down' | 'up',
+    x: number,
+    y: number,
+    button?: GoogleCloudLoginMouseButton,
+    clickCount?: number,
+  ): boolean => {
+    if (action === 'move' && !moveGate.allow()) return false
+    return sendFrame({ type: 'mouse', action, x, y, button, clickCount })
+  }
+
+  const sendWheel = (x: number, y: number, deltaX: number, deltaY: number): boolean =>
+    sendFrame({ type: 'wheel', x, y, deltaX, deltaY })
+
+  const sendKey = (action: 'down' | 'up', key: string, modifiers = 0): boolean =>
+    sendFrame({ type: 'key', action, key, modifiers })
+
+  const sendText = (text: string): boolean => sendFrame({ type: 'text', text })
+
+  const sendPaste = (text: string): boolean => sendFrame({ type: 'paste', text })
+
+  const sendRefresh = (): boolean => sendFrame({ type: 'refresh' })
+
+  const destroy = () => {
+    if (destroyed) return
+    destroyed = true
+    intentionalClose = true
+    clearReconnectTimer()
+    closeSocket(1000, 'modal_closed')
+    moveGate.reset()
+  }
+
+  return {
+    start,
+    manualReconnect,
+    handleVisibilityResume,
+    sendMouse,
+    sendWheel,
+    sendKey,
+    sendText,
+    sendPaste,
+    sendRefresh,
+    destroy,
+    getState: () => state,
+    getReconnectAttempts: () => reconnectAttempts,
+  }
 }
