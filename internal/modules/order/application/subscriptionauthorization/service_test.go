@@ -660,3 +660,105 @@ func TestGeminiGoogleSessionSlotEligibilityAndStageGuards(t *testing.T) {
 		t.Fatalf("expected openai order with google_session_slot rejected, got %+v err=%v", gotCrossMode, err)
 	}
 }
+
+func TestGeminiCloudLoginPassthroughStagesAndContextDigestStability(t *testing.T) {
+	ctx := context.Background()
+	s, d, b, _, _, _, subject := fixture(t, false)
+	terms := fulfillmentterms.Terms{
+		Version: 1, Platform: "gemini", Route: "policy_routed", RouteVersion: 1,
+		Plan: "pro-monthly", Period: "month", RenewalPolicy: "single_cycle", BudgetMinor: "2500", Currency: "USD",
+	}
+	raw, _ := json.Marshal(map[string]any{"kind": "recharge", "subscription_contract": terms})
+	d.snapshot.Contract = raw
+
+	boolPtr := func(v bool) *bool { return &v }
+
+	// 1. Passthrough cloud_login_available / preferred_auth_mode / cloud_login_timeout_sec
+	b.remote = Context{
+		OrderID:              9,
+		OrderNo:              "UP-9",
+		SnapshotHash:         strings.Repeat("b", 64),
+		Platform:             "gemini",
+		AuthorizationMode:    "google_session_slot",
+		Route:                "policy_routed",
+		Plan:                 "pro-monthly",
+		Period:               "month",
+		CloudLoginAvailable:  boolPtr(true),
+		PreferredAuthMode:    "cloud_login",
+		CloudLoginTimeoutSec: 180,
+		FulfillmentProgress: &FulfillmentProgress{
+			Stage:                  "awaiting_google_session",
+			AuthorizationSubmitted: false,
+			NextAction:             "submit_google_session",
+		},
+	}
+	got, err := s.Eligibility(ctx, subject)
+	if err != nil || !got.Eligible || got.CloudLoginAvailable == nil || !*got.CloudLoginAvailable ||
+		got.PreferredAuthMode != "cloud_login" || got.CloudLoginTimeoutSec != 180 {
+		t.Fatalf("expected cloud login fields passed through, got %+v err=%v", got, err)
+	}
+
+	// Open session while cloud_login is available
+	opID := "auth_gemini_cloud_1"
+	if _, err := s.Open(ctx, subject, SessionRequest{
+		OperationID:          opID,
+		ConsentPurchase:      true,
+		ConsentCancelRenewal: true,
+	}); err != nil {
+		t.Fatalf("expected Open succeeded, got %v", err)
+	}
+
+	// 2. Runtime fluctuation of cloud_login hints must not invalidate already opened Consent digest
+	b.remote.CloudLoginAvailable = boolPtr(false)
+	b.remote.PreferredAuthMode = "extension"
+	b.remote.CloudLoginTimeoutSec = 120
+	if _, err := s.Consent(ctx, opID, Signature{}); err != nil {
+		t.Fatalf("expected Consent stable across cloud login availability changes, got %v", err)
+	}
+
+	// 3. awaiting_cloud_login and cloud_login_timeout remain resubmittable when AuthorizationSubmitted=false
+	for _, stage := range []string{"awaiting_cloud_login", "cloud_login_timeout"} {
+		b.remote.FulfillmentProgress = &FulfillmentProgress{
+			Stage:                  stage,
+			AuthorizationSubmitted: false,
+			NextAction:             "complete_cloud_login",
+		}
+		elig, err := s.Eligibility(ctx, subject)
+		if err != nil || !elig.Eligible || elig.FulfillmentProgress == nil || elig.FulfillmentProgress.Stage != stage {
+			t.Fatalf("expected %s resubmittable when not submitted, got %+v err=%v", stage, elig, err)
+		}
+		if _, err := s.Open(ctx, subject, SessionRequest{
+			OperationID:          "auth_reopen_" + stage,
+			ConsentPurchase:      true,
+			ConsentCancelRenewal: true,
+		}); err != nil {
+			t.Fatalf("expected Open allowed in %s, got %v", stage, err)
+		}
+
+		// When AuthorizationSubmitted=true, reopen must stay blocked
+		b.remote.FulfillmentProgress.AuthorizationSubmitted = true
+		blocked, err := s.Eligibility(ctx, subject)
+		if err != nil || blocked.Eligible || blocked.Reason != stage {
+			t.Fatalf("expected %s blocked when AuthorizationSubmitted=true, got %+v err=%v", stage, blocked, err)
+		}
+	}
+
+	// 4. Invalid preferred_auth_mode and negative timeout_sec normalize safely; nil CloudLoginAvailable omits field
+	b.remote.FulfillmentProgress = &FulfillmentProgress{Stage: "awaiting_google_session", AuthorizationSubmitted: false}
+	b.remote.CloudLoginAvailable = nil
+	b.remote.PreferredAuthMode = "unknown_mode"
+	b.remote.CloudLoginTimeoutSec = -10
+	norm, err := s.Eligibility(ctx, subject)
+	if err != nil || !norm.Eligible || norm.CloudLoginAvailable != nil || norm.PreferredAuthMode != "" || norm.CloudLoginTimeoutSec != 0 {
+		t.Fatalf("expected invalid optional cloud login hints normalized, got %+v err=%v", norm, err)
+	}
+	encoded, err := json.Marshal(norm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"cloud_login_available", "preferred_auth_mode", "cloud_login_timeout_sec"} {
+		if strings.Contains(string(encoded), key) {
+			t.Fatalf("expected %s omitted when unset, got %s", key, string(encoded))
+		}
+	}
+}

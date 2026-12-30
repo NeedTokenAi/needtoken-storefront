@@ -40,6 +40,7 @@ is_high_risk_path() {
       frontend/user/src/i18n/locales/en-US.json | \
       frontend/user/src/i18n/locales/zh-CN.json | \
       frontend/user/src/i18n/locales/zh-TW.json | \
+      frontend/user/tests/geminiCloudLogin.test.ts | \
       frontend/user/tests/moinCashEmbed.test.ts | \
       frontend/user/tests/needtokenAuthConsent.test.ts | \
       frontend/user/tests/needtokenFooterLegal.test.ts | \
@@ -85,6 +86,7 @@ is_high_risk_path() {
       frontend/user/src/api/radar.ts | frontend/user/src/api/wallet.ts | frontend/user/src/api/redemption.ts | frontend/user/src/api/types.ts | frontend/user/src/api/index.ts | \
       frontend/user/src/style.css | frontend/user/src/components/ui/select/SelectContent.vue | \
       frontend/user/src/components/checkout/CheckoutManualForm.vue | \
+      frontend/user/src/components/order/GeminiCloudLoginModal.vue | \
       frontend/user/src/components/order/PostPayManualFormPanel.vue | \
       frontend/user/src/utils/postPayManualForm.ts | \
       frontend/user/src/views/Checkout.vue | \

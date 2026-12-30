@@ -25,7 +25,19 @@ func TestSubscriptionBridgeSignsExactBodyAndNeverFollowsRedirect(t *testing.T) {
 			return
 		}
 		if r.Method == http.MethodGet {
-			json.NewEncoder(w).Encode(map[string]any{"ok": true, "order_id": uint(9), "order_no": "UP-9", "snapshot_hash": strings.Repeat("a", 64), "authorization_platform": "openai", "route": "web_card", "plan": "plus-monthly", "period": "month"})
+			json.NewEncoder(w).Encode(map[string]any{
+				"ok":                      true,
+				"order_id":                uint(9),
+				"order_no":                "UP-9",
+				"snapshot_hash":           strings.Repeat("a", 64),
+				"authorization_platform":  "openai",
+				"route":                   "web_card",
+				"plan":                    "plus-monthly",
+				"period":                  "month",
+				"cloud_login_available":   true,
+				"preferred_auth_mode":     "cloud_login",
+				"cloud_login_timeout_sec": 180,
+			})
 			return
 		}
 		var a subscriptionauth.Assertion
@@ -38,8 +50,8 @@ func TestSubscriptionBridgeSignsExactBodyAndNeverFollowsRedirect(t *testing.T) {
 	a := &DujiaoNextAdapter{baseURL: server.URL, apiKey: "key", apiSecret: "secret", client: server.Client()}
 	ctx := context.Background()
 	v, err := a.SubscriptionAuthorizationContext(ctx, 9)
-	if err != nil || v.Route != "web_card" {
-		t.Fatal(err)
+	if err != nil || v.Route != "web_card" || v.CloudLoginAvailable == nil || !*v.CloudLoginAvailable || v.PreferredAuthMode != "cloud_login" || v.CloudLoginTimeoutSec != 180 {
+		t.Fatalf("unexpected authorization context: %+v err=%v", v, err)
 	}
 	if err = a.OpenSubscriptionAuthorization(ctx, subscriptionauth.Assertion{OperationID: "auth_test", ExecutionScope: "inspection_only"}); err != nil {
 		t.Fatal(err)
